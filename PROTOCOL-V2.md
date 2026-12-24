@@ -25,7 +25,7 @@ freezes it.
 |---|---|
 | `manage` | Actions are served |
 | `observe` | Actions are switched off (`[actions] enabled = false` in `config.toml`); `actions` is empty |
-| `disabled` | The kill switch is set |
+| `disabled` | The kill switch is set (the service checks it at each `hello`) |
 
 `actions` lists the action kinds the service accepts, so a client can offer only those.
 
@@ -125,8 +125,10 @@ the file the action changed.
 ## 6. Undo
 
 `undo` restores the previous contents of every effect of one record, or removes a file that did not exist.
-It refuses with `changed_since` when a target no longer holds what the action wrote (someone edited it, the
-application was removed, the override was deleted by hand), and then writes nothing. An undo is a record, so
+It refuses with `changed_since` when a target no longer holds what the action wrote (someone edited it, or
+the override was deleted by hand), and then writes nothing. A target that already holds the previous contents
+counts as done, so an undo can finish a batch that stopped half way. Uninstalling the application does not block
+an undo: the override comes back as a leftover. An undo is a record, so
 it can be undone. A portal effect undoes by setting the previous value or deleting the grant; `drift_ack` by
 returning the item.
 

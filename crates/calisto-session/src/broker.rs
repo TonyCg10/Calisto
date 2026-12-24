@@ -1,6 +1,7 @@
 //! The broker: one thread that owns every area store and orders publish, subscribe and get.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
@@ -142,11 +143,11 @@ struct Broker {
     subscribers: Vec<Subscriber>,
     pending: Vec<PendingGet>,
     taps: Vec<SyncSender<TapMessage>>,
-    /// Whether `hello` offers actions to a version-2 peer.
-    manage: bool,
+    /// Set when `hello` may offer actions to a version-2 peer: the kill switch to look at.
+    manage: Option<PathBuf>,
 }
 
-pub(crate) fn run(rx: &Receiver<Command>, manage: bool) {
+pub(crate) fn run(rx: &Receiver<Command>, manage: Option<PathBuf>) {
     let mut broker = Broker {
         manage,
         stores: Area::ALL
@@ -232,12 +233,23 @@ impl Broker {
 
     /// A version-1 peer sees what version 1 always showed: no v2 area, no `actions`, mode `observe`.
     fn hello(&self, version: u32) -> Hello {
-        let manage = self.manage && version >= 2;
+        // The kill switch turns Calisto off wherever it is: a peer sees `disabled`, not `manage`.
+        let switched_off = self
+            .manage
+            .as_ref()
+            .is_some_and(|path| std::fs::symlink_metadata(path).is_ok());
+        let manage = self.manage.is_some() && version >= 2 && !switched_off;
         Hello {
             service: "calisto-session".to_owned(),
             calisto_version: env!("CARGO_PKG_VERSION").to_owned(),
             supported_versions: SUPPORTED_VERSIONS.to_vec(),
-            mode: if manage { Mode::Manage } else { Mode::Observe },
+            mode: if switched_off && version >= 2 {
+                Mode::Disabled
+            } else if manage {
+                Mode::Manage
+            } else {
+                Mode::Observe
+            },
             areas: self
                 .stores
                 .iter()

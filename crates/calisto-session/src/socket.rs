@@ -29,8 +29,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A reply from the broker takes at most the 2 s of a waiting `get`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Actions wait for the worker and the permission store (5 s a call).
-const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
+/// Actions wait for the worker: at most 8 store calls of 5 s, and as many to roll back.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CONNECTIONS: usize = 64;
 const SUBSCRIBER_QUEUE: usize = 256;
 /// A subscriber may send nothing useful after its request; more than this ends it.

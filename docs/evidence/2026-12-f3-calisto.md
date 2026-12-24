@@ -14,9 +14,11 @@ Branch `f3-actions` from `1b995ff`. Not merged, not pushed, not installed.
 ## Checks
 
 - Chunks: `cargo check -p` and `cargo test -p <crate> <filter>` only, `CARGO_BUILD_JOBS=3`.
-- Battery (`fmt --check`, `clippy --workspace --all-targets -D warnings`, `test --workspace`): one full
-  pass. Clippy ran three times before it came clean (pedantic findings in C2, C3 and C4 code), tests once
-  after. Final result: fmt clean, clippy clean, all tests pass.
+- Battery (`fmt --check`, `clippy --workspace --all-targets -D warnings`, `test --workspace`): two full
+  passes. #1 after C5 (clippy ran three times before it came clean, pedantic findings in C2, C3, C4 code).
+  #2 after the review fixes (one `too_many_lines` and one doc backtick fix, then clean). Second pass is
+  over the 1-pass target: the review found defects that changed code. Final: fmt clean, clippy clean, all
+  tests pass (core 199, session 63, cli 67, proto 18).
 - `proto/fixtures/v1/` is byte-identical to `1b995ff`; `proto/fixtures/v2/` has six files.
 - No test touches `~/.local/share/flatpak`, `~/.local/state/calisto` or the real permission store. Core tests
   use temporary directories and an in-memory store; the session tests use a temporary directory, an in-memory
@@ -24,6 +26,8 @@ Branch `f3-actions` from `1b995ff`. Not merged, not pushed, not installed.
 
 ## Deviations from the plan
 
+- Journal lock file `journal/.lock`; `JEffect::Override` has `before_mode`/`after_mode` (serde default);
+  portal effects per batch capped at 8; `ACTION_TIMEOUT` 120 s.
 - `Roots` has a fifth field, `enabled`, so `run` and `undo` can answer `refused`/`disabled`.
 - The journal stores the bytes written, not their SHA-256: no new dependency, and the comparison is stronger.
   A record over 1 MiB is refused as `too_large`.
@@ -42,7 +46,29 @@ Branch `f3-actions` from `1b995ff`. Not merged, not pushed, not installed.
   version-1 service for version-2 areas; fixed with `Area::for_version`.
 - Fake store in the first D-Bus test returned a generic error for a missing id; the real store answers
   `org.freedesktop.portal.Error.NotFound`; the test now uses that name.
-- Review rounds: see the end of this file.
+- E1.R round 1 (Opus 5.5, high, manual read-only review; `/code-review` not used because it starts
+  subagents): 15 findings. Fixed by the session, no second reviewer:
+  - Two writers lost journal records (probe: 135 of 296 lost) -> `flock` on `journal/.lock`, taken after a
+    first plan with effects, then re-plan; size check before the lock; undo needs an existing journal dir.
+  - Failed rollback dropped the record -> `Rollback{reason, complete}`; record kept if incomplete; undo
+    accepts targets already at `before`.
+  - Temp file name could equal another override -> `.<name>.<pid>.tmp`.
+  - Whole-id `portal_delete` mixed with sets of the same id in a batch -> refused.
+  - Backslash in entries -> refused.
+  - File modes lost on recreate -> `before_mode`/`after_mode` in the journal effect.
+  - `Warning::Broad` missed reset/default lifting a denial -> computed from effective before/after.
+  - Kill switch was not honoured at `hello` -> v2 hello shows `disabled`, no actions.
+  - Unbounded portal effects and 30 s action timeout -> `MAX_PORTAL_EFFECTS = 8`, `ACTION_TIMEOUT` 120 s.
+  - `undo --all` hid the lines done before a failure -> printed.
+  - Regression tests added for each; one more for the kill-switch hello.
+- Left open from the review (not fixed):
+  - Undo after the app was uninstalled recreates the override. Kept on purpose: Barita's B5 script needs
+    undo of a leftover reset. PROTOCOL-V2 section 6 says so.
+  - `drift.json` written by the worker and by the drift source at once: unique temp names make the file
+    safe, but an undo of an ack can report `changed_since` meanwhile.
+  - Symlink swapped between check and read of an override (`open_regular` follows links, no `O_NOFOLLOW`),
+    and the gap between plan and write.
+  - `overrides/` stays created after a refused batch (nit).
 
 ## Not seen or not tried
 
@@ -53,5 +79,6 @@ Branch `f3-actions` from `1b995ff`. Not merged, not pushed, not installed.
 - Restart of `calisto-session` with the new binary; `scripts/install.sh` was not run.
 - A symlink swapped between the check and the read of an override (a race the code does not close; the write
   side replaces the link instead of following it).
-- Journal and drift acks under two writers at once (service and `calisto undo`): no lock.
+- Journal lock (`journal/.lock`, `flock`) under a real service and a real `calisto undo` at once: tested
+  with threads in one process only.
 - No smoke, no nest, no screenshots.

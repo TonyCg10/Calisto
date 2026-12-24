@@ -8,14 +8,16 @@ const MAX_FIELD_BYTES: usize = 256;
 const CONTEXT: &str = "Context";
 const ENVIRONMENT: &str = "Environment";
 
-/// An entry, bus name or variable name text the service may write: 1..=256 bytes, no `;`, no control characters.
+/// An entry, bus name or variable name text the service may write: 1..=256 bytes, no `;`, no backslash (`GKeyFile` reads it as an escape), no control characters.
 ///
 /// # Errors
 /// `Reason::InvalidTarget` when the text is empty, too long or has a forbidden character.
 pub fn validate_field(text: &str) -> Result<(), Reason> {
     if text.is_empty()
         || text.len() > MAX_FIELD_BYTES
-        || text.chars().any(|c| c == ';' || c.is_control())
+        || text
+            .chars()
+            .any(|c| c == ';' || c == '\\' || c.is_control())
     {
         return Err(Reason::InvalidTarget);
     }

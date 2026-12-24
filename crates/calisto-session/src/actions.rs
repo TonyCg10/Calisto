@@ -77,8 +77,9 @@ impl ActionsBackend {
         }
     }
 
-    pub(crate) fn offered(&self) -> bool {
-        self.roots.enabled
+    /// The kill switch path when the configuration offers actions.
+    pub(crate) fn offered(&self) -> Option<PathBuf> {
+        self.roots.enabled.then(|| self.kill_switch.clone())
     }
 }
 
@@ -489,6 +490,11 @@ mod tests {
         let tmp = TempDir::new("v2-kill");
         std::fs::write(tmp.path().join("kill"), b"").expect("kill switch");
         let service = service(&tmp, "kill");
+        let Message::Hello(hello) = ask_at(&service, 2, Request::Hello) else {
+            panic!("hello")
+        };
+        assert_eq!(hello.mode, Mode::Disabled);
+        assert!(hello.actions.is_empty());
         let Message::Result(result) = ask_at(&service, 2, grant_home()) else {
             panic!("result")
         };

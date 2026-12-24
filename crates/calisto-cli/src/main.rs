@@ -61,7 +61,7 @@ fn undo_ids(
     portal: &dyn calisto_core::PortalStore,
     target: Option<&str>,
     now: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, (Vec<String>, String)> {
     let ids = match target {
         Some(id) => vec![id.to_owned()],
         None => calisto_core::undoable_originals(roots),
@@ -73,7 +73,7 @@ fn undo_ids(
     for id in ids {
         let result = calisto_core::undo_journal(&id, roots, portal, now);
         if result.status != ResultStatus::Applied {
-            return Err(copy::undo_refused(&id, result.reason));
+            return Err((lines, copy::undo_refused(&id, result.reason)));
         }
         lines.push(copy::undone(&id, result.undo_id.as_deref().unwrap_or("-")));
     }
@@ -94,7 +94,12 @@ fn undo_command(target: Option<&str>) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(message) => fail(&message),
+        Err((done, message)) => {
+            for line in &done {
+                println!("{line}");
+            }
+            fail(&message)
+        }
     }
 }
 
@@ -465,7 +470,7 @@ mod tests {
         assert!(result.undo_id.is_some());
         let refused = undo_ids(&roots, &NoBus, Some("j-999999"), "2026-12-24T10:01:00Z")
             .expect_err("unknown id");
-        assert!(refused.contains("j-999999"));
+        assert!(refused.1.contains("j-999999"));
         assert!(copy::undo_refused("j-000001", Some(Reason::Bus)).contains("bus de sesión"));
         let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
     }

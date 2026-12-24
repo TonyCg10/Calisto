@@ -117,6 +117,20 @@ pub(crate) fn check_size(record: &Record) -> Result<(), Fail> {
     encode(record).map(|_| ())
 }
 
+/// Holds the journal for one change or undo: two writers (the service and `calisto undo`) would
+/// otherwise pick the same record number. The lock goes with the file handle.
+pub(crate) fn lock(roots: &Roots) -> Result<std::fs::File, Fail> {
+    create_dir_mode(&roots.journal, DIR_MODE).map_err(|_| failed(Reason::Io))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(roots.journal.join(".lock"))
+        .map_err(|_| failed(Reason::Io))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|_| failed(Reason::Io))?;
+    Ok(file)
+}
+
 fn write_record(roots: &Roots, record: &Record, n: u64) -> Result<(), Fail> {
     let bytes = encode(record)?;
     create_dir_mode(&roots.journal, DIR_MODE).map_err(|_| failed(Reason::Io))?;
@@ -133,9 +147,11 @@ pub(crate) fn commit(
     let next = numbers(roots).map_err(failed)?.last().map_or(1, |n| n + 1);
     record.id = id_of(next);
     write_record(roots, record, next)?;
-    if let Err(reason) = execute(&record.effects, Side::After, roots, portal) {
-        let _ = std::fs::remove_file(record_path(roots, next));
-        return Err(failed(reason));
+    if let Err(stopped) = execute(&record.effects, Side::After, roots, portal) {
+        if stopped.complete {
+            let _ = std::fs::remove_file(record_path(roots, next));
+        }
+        return Err(failed(stopped.reason));
     }
     Ok(())
 }
@@ -231,6 +247,13 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     if !roots.enabled {
         return fail(refused(Reason::Disabled));
     }
+    if !roots.journal.is_dir() {
+        return fail(refused(Reason::InvalidTarget));
+    }
+    let _held = match lock(roots) {
+        Ok(file) => file,
+        Err(f) => return fail(f),
+    };
     let Some(original) = parse_id(id).and_then(|n| read_record(roots, n)) else {
         return fail(refused(Reason::InvalidTarget));
     };
@@ -240,8 +263,15 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     {
         return fail(refused(Reason::InvalidTarget));
     }
+    // A target already at `before` is fine: a batch that stopped half way and could not put
+    // everything back leaves its record behind, and undoing it must finish the job.
     for effect in original.effects.iter().rev() {
-        match matches(effect, Side::After, roots, portal) {
+        let at_after = matches(effect, Side::After, roots, portal);
+        let held = match at_after {
+            Ok(false) => matches(effect, Side::Before, roots, portal),
+            other => other,
+        };
+        match held {
             Ok(true) => {}
             Ok(false) => return fail(refused(Reason::ChangedSince)),
             Err(reason) => return fail(failed(reason)),

@@ -116,7 +116,7 @@ impl Service {
         state_dir: &Path,
         backend: Option<ActionsBackend>,
     ) -> Result<Service, SocketError> {
-        let manage = backend.as_ref().is_some_and(ActionsBackend::offered);
+        let manage = backend.as_ref().and_then(ActionsBackend::offered);
         let BoundSocket { listener, identity } = socket::bind(path)?;
         let (tx, rx) = mpsc::channel();
         let broker = thread::Builder::new()
