@@ -157,9 +157,37 @@ fn dir_str(dir: &Path) -> Result<&str, HashError> {
     })
 }
 
-/// Every component under `dir` must be a real directory and the leaf a regular file.
-/// `Ok(false)`: the path is gone.
-fn check_regular(dir: &Path, relative: &Path) -> Result<bool, HashError> {
+/// What a package path is: a regular file, or a symbolic link that stays inside the package.
+enum Entry {
+    File,
+    Link(String),
+}
+
+/// The target of a link that may count as a package file: relative, and still inside the
+/// package once joined to the link's own directory. Packages link licences this way
+/// (`LICENSES/0BSD.txt -> ../LICENSE`). The files makepkg sources or runs must be real files.
+fn inner_link(dir: &Path, relative: &Path) -> Option<String> {
+    let name = relative.file_name()?.to_str()?;
+    if name == "PKGBUILD" || name == ".SRCINFO" || name.ends_with(".install") {
+        return None;
+    }
+    let target = std::fs::read_link(dir.join(relative)).ok()?;
+    let text = target.to_str()?.to_owned();
+    let mut depth = relative.components().count().checked_sub(1)?;
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => depth = depth.checked_sub(1)?,
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (depth > 0 && text.len() <= 4096).then_some(text)
+}
+
+/// Every component under `dir` must be a real directory and the leaf a regular file or an
+/// [`inner_link`]. `Ok(None)`: the path is gone.
+fn check_entry(dir: &Path, relative: &Path) -> Result<Option<Entry>, HashError> {
     let mut current = dir.to_path_buf();
     let mut components = relative.components().peekable();
     while let Some(component) = components.next() {
@@ -169,19 +197,24 @@ fn check_regular(dir: &Path, relative: &Path) -> Result<bool, HashError> {
         current.push(name);
         let meta = match std::fs::symlink_metadata(&current) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let ok = if components.peek().is_some() {
-            meta.is_dir()
+        if components.peek().is_some() {
+            if !meta.is_dir() {
+                return Err(HashError::NotRegular(relative.to_path_buf()));
+            }
+        } else if meta.is_file() {
+            return Ok(Some(Entry::File));
+        } else if meta.file_type().is_symlink() {
+            return inner_link(dir, relative)
+                .map(|target| Some(Entry::Link(target)))
+                .ok_or_else(|| HashError::NotRegular(relative.to_path_buf()));
         } else {
-            meta.is_file()
-        };
-        if !ok {
             return Err(HashError::NotRegular(relative.to_path_buf()));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn git_files(dir: &Path, shutdown: &AtomicBool) -> Result<Vec<PathBuf>, HashError> {
@@ -244,7 +277,7 @@ fn walk_files(dir: &Path, named: &Named) -> Result<Vec<PathBuf>, HashError> {
                     return Err(HashError::TooMany);
                 }
                 stack.push((path, depth + 1));
-            } else if kind.is_file() {
+            } else if kind.is_file() || kind.is_symlink() {
                 files.push(path);
                 if files.len() > MAX_FILES {
                     return Err(HashError::TooMany);
@@ -265,10 +298,15 @@ fn walk_files(dir: &Path, named: &Named) -> Result<Vec<PathBuf>, HashError> {
 /// A non-regular file, more than [`MAX_FILES`], a download name that clashes with a package
 /// file, or a failing `git`.
 pub fn package_files(dir: &Path) -> Result<Vec<PathBuf>, HashError> {
-    package_files_with(dir, &AtomicBool::new(false))
+    Ok(package_files_with(dir, &AtomicBool::new(false))?
+        .into_keys()
+        .collect())
 }
 
-fn package_files_with(dir: &Path, shutdown: &AtomicBool) -> Result<Vec<PathBuf>, HashError> {
+fn package_files_with(
+    dir: &Path,
+    shutdown: &AtomicBool,
+) -> Result<BTreeMap<PathBuf, Entry>, HashError> {
     let named = named(dir);
     // Every tracked file counts, whatever its name: a PKGBUILD may run a tracked `helper.log`.
     let listed = if is_git_tree(dir) {
@@ -276,23 +314,23 @@ fn package_files_with(dir: &Path, shutdown: &AtomicBool) -> Result<Vec<PathBuf>,
     } else {
         walk_files(dir, &named)?
     };
-    let mut files = BTreeSet::new();
+    let mut files = BTreeMap::new();
     for path in listed {
-        if check_regular(dir, &path)? {
-            files.insert(path);
+        if let Some(entry) = check_entry(dir, &path)? {
+            files.insert(path, entry);
         }
     }
     for name in &named.local {
         let path = PathBuf::from(name);
         let single = path.components().count() == 1 && top_name(&path).is_some();
-        if single && check_regular(dir, &path)? {
-            files.insert(path);
+        if single && let Some(entry) = check_entry(dir, &path)? {
+            files.insert(path, entry);
         }
     }
     if files.len() > MAX_FILES {
         return Err(HashError::TooMany);
     }
-    Ok(files.into_iter().collect())
+    Ok(files)
 }
 
 /// SHA-256 of each package file, by path relative to `dir`, from one `sha256sum` child.
@@ -303,8 +341,20 @@ pub fn hash_files(
     dir: &Path,
     shutdown: &AtomicBool,
 ) -> Result<BTreeMap<String, String>, HashError> {
-    let files = package_files_with(dir, shutdown)?;
+    let entries = package_files_with(dir, shutdown)?;
     let mut map = BTreeMap::new();
+    let mut files = Vec::new();
+    for (path, entry) in entries {
+        match entry {
+            Entry::File => files.push(path),
+            // A link is hashed as where it points; what it points to is a file of its own.
+            Entry::Link(target) => {
+                let key = path.to_str().ok_or(HashError::BadOutput)?;
+                let digest = sha256(format!("symlink:{target}").as_bytes(), shutdown)?;
+                map.insert(key.to_owned(), digest);
+            }
+        }
+    }
     if files.is_empty() {
         return Ok(map);
     }
@@ -583,6 +633,50 @@ mod tests {
             matches!(err, HashError::DownloadName(ref n) if n == "PKGBUILD"),
             "{err}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_inside_the_package_counts_as_where_it_points() {
+        let dir = package("innerlink");
+        std::fs::create_dir_all(dir.join("LICENSES")).unwrap();
+        std::fs::write(dir.join("LICENSE"), "text").unwrap();
+        std::os::unix::fs::symlink("../LICENSE", dir.join("LICENSES/0BSD.txt")).unwrap();
+        let never = AtomicBool::new(false);
+        let before = hash_files(&dir, &never).unwrap();
+        assert!(before.contains_key("LICENSES/0BSD.txt"));
+        std::fs::remove_file(dir.join("LICENSES/0BSD.txt")).unwrap();
+        std::os::unix::fs::symlink("../PKGBUILD", dir.join("LICENSES/0BSD.txt")).unwrap();
+        let after = hash_files(&dir, &never).unwrap();
+        assert_ne!(before["LICENSES/0BSD.txt"], after["LICENSES/0BSD.txt"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_that_leaves_the_package_or_stands_for_the_pkgbuild_is_refused() {
+        let never = AtomicBool::new(false);
+        for (name, target) in [
+            ("up", "../outside"),
+            ("deep/up", "../../outside"),
+            ("abs", "/etc/passwd"),
+            ("x.install", "PKGBUILD"),
+        ] {
+            let dir = package("badlink");
+            std::fs::create_dir_all(dir.join("deep")).unwrap();
+            std::os::unix::fs::symlink(target, dir.join(name)).unwrap();
+            assert!(
+                matches!(hash_files(&dir, &never), Err(HashError::NotRegular(_))),
+                "{name} -> {target}"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let dir = package("linkedpkgbuild");
+        std::fs::rename(dir.join("PKGBUILD"), dir.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.join("PKGBUILD")).unwrap();
+        assert!(matches!(
+            hash_files(&dir, &never),
+            Err(HashError::NotRegular(_))
+        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 
