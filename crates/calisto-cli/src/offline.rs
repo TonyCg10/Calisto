@@ -1,8 +1,6 @@
 //! Direct reading for a stopped service: the session library's collectors, run in-process.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
 use std::time::SystemTime;
 
 use calisto_core::overview;
@@ -39,20 +37,11 @@ fn stored_drift() -> Result<Vec<Value>, String> {
     let path = state_dir()
         .ok_or_else(|| copy::NO_STATE_DIR.to_owned())?
         .join("drift.json");
-    let file = match File::open(path) {
-        Ok(file) => file,
+    let bytes = match calisto_core::read_capped(&path, MAX_DRIFT_BYTES) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(copy::DRIFT_UNREADABLE.to_owned()),
     };
-    let mut bytes = Vec::new();
-    if file
-        .take(MAX_DRIFT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() as u64 > MAX_DRIFT_BYTES
-    {
-        return Err(copy::DRIFT_UNREADABLE.to_owned());
-    }
     let items: Vec<DriftItem> =
         serde_json::from_slice(&bytes).map_err(|_| copy::DRIFT_UNREADABLE.to_owned())?;
     Ok(values(&items))

@@ -4,6 +4,7 @@ pub mod advisories;
 pub mod config;
 pub mod drift;
 pub mod flatpak;
+pub mod fsutil;
 pub mod identity;
 pub mod overview;
 pub mod pipewire;
@@ -27,6 +28,7 @@ pub use flatpak::{
     EffectivePermission, KeyFile, effective, flatpak_app, flatpak_items, is_broad, is_valid_app_id,
     orphan_item, parse_keyfile,
 };
+pub use fsutil::{read_capped, write_atomic};
 pub use identity::{Identity, identify};
 pub use overview::overview;
 pub use pipewire::{Graph, SensorUse, parse_stream};

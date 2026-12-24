@@ -1,7 +1,6 @@
 //! Drift: changes to the machine's standing state since the baseline, and the files that hold them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -279,20 +278,11 @@ pub enum Stored<T> {
 /// Reads a JSON state file (at most 4 MiB). A bad file is renamed to `<name>.broken`.
 #[must_use]
 pub fn read_state<T: DeserializeOwned>(path: &Path) -> Stored<T> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
+    let bytes = match crate::fsutil::read_capped(path, MAX_STATE_BYTES) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Stored::Missing,
         Err(_) => return set_aside(path),
     };
-    let mut bytes = Vec::new();
-    if file
-        .take(MAX_STATE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() as u64 > MAX_STATE_BYTES
-    {
-        return set_aside(path);
-    }
     match serde_json::from_slice(&bytes) {
         Ok(value) => Stored::Found(value),
         Err(_) => set_aside(path),
@@ -313,14 +303,7 @@ fn set_aside<T>(path: &Path) -> Stored<T> {
 /// The directory or the file cannot be written.
 pub fn write_state<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut name = path.as_os_str().to_owned();
-    name.push(".tmp");
-    let temporary = PathBuf::from(name);
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path)
+    crate::fsutil::write_atomic(path, &bytes)
 }
 
 #[cfg(test)]

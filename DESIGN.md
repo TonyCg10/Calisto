@@ -34,7 +34,7 @@ unprivileged user namespaces.
   login and every application keep working as if it had never been installed.
 - **Reversible from a terminal.** Each change records its inverse first.
 - **Reuse.** Calisto composes bubblewrap, xdg-dbus-proxy, the portals,
-  systemd, nftables, eBPF, ClamAV, arch-audit and paru. It writes the glue,
+  systemd, nftables, eBPF, ClamAV, curl, pacman and paru. It writes the glue,
   the rules and the views.
 - **Explainable rules.** A warning names the rule that fired and the evidence.
   No learned scoring.
@@ -247,6 +247,9 @@ the profile model. Bubblejail is the design reference, not a dependency.
   by the screen-cast portal with a consumer is a screen share. For cameras
   opened through V4L2 directly, Calisto checks which of the user's processes
   hold a video device open.
+- **Portal tables read.** `devices`, `location`, `notifications`,
+  `background` and `screencast`. The `documents` table holds file grants in
+  another shape and waits for F5.
 - **Unsandboxed applications** hold every permission the user has. The view
   says so instead of showing an empty list.
 
@@ -298,11 +301,15 @@ systemd-resolved.
 
 ### 6.7 Vulnerabilities
 
-Calisto runs arch-audit and reads its machine output; if a version offers
-none, Calisto fetches the tracker's public JSON and compares it with the
-local package database. It adds what the tracker does not cover: AUR packages
-flagged out of date or orphaned, and Flatpak applications on an end-of-life
-runtime. Each finding says whether a fixed version is available.
+Calisto fetches the tracker's public JSON (`issues/all.json`) with a `curl`
+child, reads the installed packages with `pacman -Q` and compares versions
+with its own port of alpm's `vercmp`. It does not depend on `arch-audit`. It
+adds what the tracker does not cover: AUR packages flagged out of date or
+orphaned, and Flatpak applications on an end-of-life runtime.
+
+A finding is *fixable* when a fixed version exists and the installed one is
+older; otherwise it is *unfixed*. Notices fire only for fixable findings: on
+the reference machine most groups that apply have no fix and are old.
 
 The Arch security tracker receives updates irregularly. The view shows the
 age of its data.
@@ -326,6 +333,14 @@ age of its data.
 
 ClamAV detects by signature and its signatures lean toward Windows malware.
 This area is last in the roadmap for that reason.
+
+### 6.9 Drift
+
+Drift is a change to the machine's standing state since Calisto first
+recorded it: a new unit file or one that starts at boot, a new listener, an
+autostart entry, a foreign package, a setuid file, a portal grant. Listener
+drift ignores loopback addresses and ports inside `ip_local_port_range`:
+development tools open random loopback ports all day.
 
 ## 7. Application identity
 

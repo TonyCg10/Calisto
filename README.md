@@ -29,7 +29,7 @@ implementation phase is F1 in [ROADMAP.md](ROADMAP.md).
 | Antivirus | ClamAV run for you: new downloads when they arrive, the rest in quiet hours, quarantine with restore |
 
 Calisto reuses bubblewrap, the XDG portals, systemd, nftables, eBPF, ClamAV,
-arch-audit and paru. [DESIGN.md](DESIGN.md) says, per area, what it integrates
+curl, pacman and paru. [DESIGN.md](DESIGN.md) says, per area, what it integrates
 and what it writes.
 
 ## What it promises

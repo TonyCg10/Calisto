@@ -72,21 +72,12 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 fn read_cache(state_dir: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let file = std::fs::File::open(cache_path(state_dir)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BODY as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() <= MAX_BODY).then_some(bytes)
+    calisto_core::read_capped(&cache_path(state_dir), MAX_BODY as u64).ok()
 }
 
 /// Written beside the cache and renamed, so a reader never sees half a file.
 fn write_cache(state_dir: &Path, body: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(state_dir)?;
-    let temporary = state_dir.join(format!("{CACHE_FILE}.tmp"));
-    std::fs::write(&temporary, body)?;
-    std::fs::rename(&temporary, cache_path(state_dir))
+    calisto_core::write_atomic(&cache_path(state_dir), body)
 }
 
 /// The last good groups and when they were fetched.

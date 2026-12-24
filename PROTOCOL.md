@@ -76,7 +76,7 @@ version can add one where its document says so.
   "areas":{
     "overview":{"state":"ready"},
     "sensors":{"state":"ready"},
-    "vulnerabilities":{"state":"unavailable","reason":"arch-audit is not installed"},
+    "vulnerabilities":{"state":"unavailable","reason":"advisory list not fetched"},
     "listeners":{"state":"ready","detail":"own_only"}}}}
 ```
 
@@ -159,11 +159,15 @@ cannot tell apart two applications that share an interpreter.
 One item with key `overview`:
 
 ```json
-{"key":"overview","vulnerabilities":{"total":3,"fixable":2},"sensors":{"camera":0,"microphone":1,"screen":0},
- "listeners":{"any":2,"lan":0,"loopback":14},"permissions":{"broad":12,"orphan":7},"drift":{"last_day":4}}
+{"key":"overview","vulnerabilities":{"total":3,"fixable":2,"data_as_of":"2026-12-23T00:00:00Z"},
+ "sensors":{"camera":0,"microphone":1,"screen":0},"listeners":{"any":2,"lan":0,"loopback":14},
+ "permissions":{"broad":12,"orphan":7},"drift":{"last_day":4},"services":{"system_at_boot":12,"user_at_boot":4}}
 ```
 
-A count is `null` when its area is not `ready`.
+A count is `null` when its area is not `ready`. `permissions.broad` counts
+applications with at least one broad permission. `vulnerabilities.data_as_of`
+is the newest `data_as_of` among the findings, or the cache's time when there
+are none.
 
 ### `vulnerabilities`
 
@@ -214,7 +218,8 @@ it. The example is in section 5.
 ```
 
 `source` is `flatpak` (static permissions and overrides) or `portal` (the
-permission store). `set_by` is `app` (the application's own metadata),
+permission store; tables `devices`, `location`, `notifications`,
+`background` and `screencast`). `set_by` is `app` (the application's own metadata),
 `user` (an override or a grant) or `global` (the global override).
 `installed` is `false` for an override or a grant whose application is gone.
 `broad` marks the grants DESIGN.md section 6.4 lists.

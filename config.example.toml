@@ -1,0 +1,18 @@
+# Calisto configuration: ~/.config/calisto/config.toml
+# Every key is optional; the values below are the defaults.
+# An unknown key is an error that names it. Check with: calisto check-config
+
+[vulnerabilities]
+enabled = true        # false: the area reports "disabled"
+fetch = true          # false: use the cached advisory list only, no request
+interval_hours = 24   # 1 to 168
+
+[notifications]
+advisories = true     # a new advisory with a fix available
+drift = true          # a new change to the system's standing state
+
+[drift]
+setuid_scan = true    # walk /usr/bin, /usr/lib and /usr/local/bin once a day
+
+[sensors]
+v4l2_scan = true      # find processes holding /dev/video* every 10 s

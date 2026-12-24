@@ -5,7 +5,7 @@ merged once, with all its parts done, and each ends in something a person
 uses. Every area becomes visible in one phase and gains actions in a later
 one.
 
-- **Active phase:** F1 (not started; its plan comes first)
+- **Active phase:** F1 (built; in the author's trial)
 - **Design:** [DESIGN.md](DESIGN.md), approved 2026-12-24
 
 ## Sequence
@@ -36,7 +36,7 @@ author's decisions D1–D11.
 
 ## F1: See, without root (0.1)
 
-**Status:** next.
+**Status:** built, in the author's trial.
 
 ### Outcome
 
@@ -67,7 +67,7 @@ and nothing changes the system.
 ### Exit
 
 - The checks in AGENTS.md pass.
-- With `arch-audit`, PipeWire or Flatpak missing, the matching area reports
+- With `curl`, `pw-dump` or Flatpak missing, the matching area reports
   `unavailable` and the rest work.
 - A client that connects during a burst of changes ends with the same state
   as one that connected before it.

@@ -51,7 +51,7 @@ Read when the trigger applies, before acting on that matter:
 
 ## Checks
 
-There is no code yet. From F1 on:
+The workspace has four crates. Run:
 
 ```sh
 cargo fmt --all --check

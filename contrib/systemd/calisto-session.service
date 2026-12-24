@@ -1,0 +1,18 @@
+[Unit]
+Description=Calisto session service (read-only security overview)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/calisto-session
+Restart=on-failure
+RestartSec=2s
+Nice=10
+NoNewPrivileges=yes
+# Deliberately minimal. ProtectSystem=, PrivateTmp= and similar options need a
+# mount or user namespace in a user unit, and nobody has checked under systemd
+# that the service still reads /proc/<pid>/fd and exe of the user's other
+# processes from inside one; listeners and sensors need that. Hardening this
+# unit is a follow-up after the first live run.
+
+[Install]
+WantedBy=default.target

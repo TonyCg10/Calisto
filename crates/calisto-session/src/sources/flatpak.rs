@@ -1,8 +1,6 @@
 //! The `permissions` area: Flatpak metadata and overrides plus the portal store, one source.
 
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -25,20 +23,17 @@ const TICK: Duration = Duration::from_millis(250);
 
 /// One text file, capped; a non-regular file, a read error or a file over the cap is skipped.
 fn read_capped(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.by_ref()
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        warn(&format!("{} is over 256 KiB; skipped", path.display()));
-        return None;
+    match calisto_core::read_capped(path, MAX_FILE_BYTES) {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            warn(&format!("{} is over 256 KiB; skipped", path.display()));
+            None
+        }
+        Err(_) => None,
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn read_keyfile(path: &Path) -> Option<KeyFile> {

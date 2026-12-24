@@ -1,7 +1,6 @@
 //! `config.toml`: all keys optional, unknown keys refused.
 
 use std::fmt;
-use std::io::Read;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -106,21 +105,11 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, ConfigError> {
     let Some(path) = path else {
         return Ok(Config::default());
     };
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
+    let bytes = match crate::fsutil::read_capped(path, MAX_CONFIG_BYTES) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
         Err(e) => return Err(ConfigError(format!("{}: {e}", path.display()))),
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(ConfigError(format!(
-            "{}: larger than 64 KiB",
-            path.display()
-        )));
-    }
     let text = String::from_utf8(bytes)
         .map_err(|_| ConfigError(format!("{}: not valid UTF-8", path.display())))?;
     parse_config(&text).map_err(|e| ConfigError(format!("{}: {e}", path.display())))
