@@ -1,0 +1,19 @@
+[package]
+name = "calisto-session"
+description = "Calisto user service: area sources, the ordering broker and the session socket"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+calisto-proto = { path = "../calisto-proto" }
+calisto-core = { path = "../calisto-core" }
+# serde_json: area items travel between sources and the broker as JSON values.
+serde_json.workspace = true
+# rustix: process-group signals for children and getuid, without unsafe.
+rustix.workspace = true
+
+[lints]
+workspace = true

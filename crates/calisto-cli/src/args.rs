@@ -1,0 +1,221 @@
+//! Command-line parsing for `calisto`: no arguments, flags and the area words.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use calisto_proto::Area;
+
+use crate::copy;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Status,
+    Area(Area),
+    Watch(Vec<Area>),
+    CheckConfig,
+    Version,
+    Help,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Args {
+    pub command: Command,
+    pub json: bool,
+    pub config: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgsError {
+    UnknownCommand(String),
+    UnknownArea(String),
+    UnknownFlag(String),
+    MissingValue(&'static str),
+    UnexpectedArgument(String),
+}
+
+impl fmt::Display for ArgsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&copy::args_error(self))
+    }
+}
+
+impl std::error::Error for ArgsError {}
+
+/// The area a word names; `vulns` and `status` are the short forms of two areas.
+fn area_word(word: &str) -> Option<Area> {
+    match word {
+        "vulns" => Some(Area::Vulnerabilities),
+        "status" => Some(Area::Overview),
+        other => Area::from_name(other),
+    }
+}
+
+/// Parses the arguments after the program name.
+///
+/// # Errors
+/// An unknown command, area or flag, a flag without its value, or a stray argument.
+pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError> {
+    let mut json = false;
+    let mut config = None;
+    let mut help = false;
+    let mut version = false;
+    let mut words: Vec<String> = Vec::new();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "-h" | "--help" => help = true,
+            "-V" | "--version" => version = true,
+            "--config" => {
+                config = Some(PathBuf::from(
+                    args.next().ok_or(ArgsError::MissingValue("--config"))?,
+                ));
+            }
+            flag if flag.starts_with("--config=") => {
+                config = Some(PathBuf::from(&flag["--config=".len()..]));
+            }
+            flag if flag.starts_with('-') && flag.len() > 1 => {
+                return Err(ArgsError::UnknownFlag(arg));
+            }
+            _ => words.push(arg),
+        }
+    }
+    let command = if help {
+        Command::Help
+    } else if version {
+        Command::Version
+    } else {
+        command_of(&words)?
+    };
+    Ok(Args {
+        command,
+        json,
+        config,
+    })
+}
+
+fn command_of(words: &[String]) -> Result<Command, ArgsError> {
+    let Some((first, rest)) = words.split_first() else {
+        return Ok(Command::Status);
+    };
+    if first == "watch" {
+        let mut areas = Vec::new();
+        for word in rest {
+            let area = area_word(word).ok_or_else(|| ArgsError::UnknownArea(word.clone()))?;
+            if !areas.contains(&area) {
+                areas.push(area);
+            }
+        }
+        if areas.is_empty() {
+            areas = Area::ALL.to_vec();
+        }
+        return Ok(Command::Watch(areas));
+    }
+    let command = match first.as_str() {
+        "status" | "overview" => Command::Status,
+        "check-config" => Command::CheckConfig,
+        "version" => Command::Version,
+        "help" => Command::Help,
+        other => match area_word(other) {
+            Some(area) => Command::Area(area),
+            None => return Err(ArgsError::UnknownCommand(other.to_owned())),
+        },
+    };
+    match rest.first() {
+        Some(extra) => Err(ArgsError::UnexpectedArgument(extra.clone())),
+        None => Ok(command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Args, ArgsError> {
+        parse_args(line.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn no_arguments_is_status() {
+        assert_eq!(
+            parse("").unwrap(),
+            Args {
+                command: Command::Status,
+                json: false,
+                config: None
+            }
+        );
+    }
+
+    #[test]
+    fn an_area_word_with_json() {
+        let args = parse("vulns --json").unwrap();
+        assert_eq!(args.command, Command::Area(Area::Vulnerabilities));
+        assert!(args.json);
+        assert_eq!(
+            parse("--json sensors").unwrap().command,
+            Command::Area(Area::Sensors)
+        );
+        assert_eq!(
+            parse("vulnerabilities").unwrap().command,
+            Command::Area(Area::Vulnerabilities)
+        );
+    }
+
+    #[test]
+    fn watch_takes_areas() {
+        assert_eq!(
+            parse("watch sensors listeners").unwrap().command,
+            Command::Watch(vec![Area::Sensors, Area::Listeners])
+        );
+        assert_eq!(
+            parse("watch sensors sensors").unwrap().command,
+            Command::Watch(vec![Area::Sensors])
+        );
+        assert_eq!(
+            parse("watch").unwrap().command,
+            Command::Watch(Area::ALL.to_vec())
+        );
+    }
+
+    #[test]
+    fn watch_nonsense_is_a_usage_error() {
+        assert_eq!(
+            parse("watch nonsense"),
+            Err(ArgsError::UnknownArea("nonsense".to_owned()))
+        );
+    }
+
+    #[test]
+    fn other_commands_and_flags() {
+        assert_eq!(
+            parse("check-config --config /x/c.toml").unwrap().config,
+            Some(PathBuf::from("/x/c.toml"))
+        );
+        assert_eq!(
+            parse("check-config --config=/y.toml").unwrap().config,
+            Some(PathBuf::from("/y.toml"))
+        );
+        assert_eq!(parse("version").unwrap().command, Command::Version);
+        assert_eq!(parse("--version").unwrap().command, Command::Version);
+        assert_eq!(parse("services --help").unwrap().command, Command::Help);
+        assert_eq!(parse("help").unwrap().command, Command::Help);
+    }
+
+    #[test]
+    fn bad_input_is_refused() {
+        assert_eq!(
+            parse("frobnicate"),
+            Err(ArgsError::UnknownCommand("frobnicate".to_owned()))
+        );
+        assert_eq!(
+            parse("--nope"),
+            Err(ArgsError::UnknownFlag("--nope".to_owned()))
+        );
+        assert_eq!(parse("--config"), Err(ArgsError::MissingValue("--config")));
+        assert_eq!(
+            parse("drift extra"),
+            Err(ArgsError::UnexpectedArgument("extra".to_owned()))
+        );
+    }
+}

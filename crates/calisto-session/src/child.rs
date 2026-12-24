@@ -1,0 +1,348 @@
+//! Bounded child processes: fixed argv, capped output, deadline, own process group.
+
+use std::fmt;
+use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
+
+const POLL: Duration = Duration::from_millis(25);
+/// Time between `SIGTERM` and `SIGKILL`.
+const TERM_GRACE: Duration = Duration::from_secs(2);
+const CHUNK: usize = 16 * 1024;
+/// Chunks the reader may run ahead of the consumer; the child blocks past it.
+const READ_AHEAD: usize = 16;
+
+pub struct ChildSpec<'a> {
+    pub argv: &'a [&'a str],
+    pub stdout_cap: usize,
+    pub deadline: Duration,
+}
+
+#[derive(Debug)]
+pub enum ChildError {
+    /// The program is not installed.
+    Missing,
+    /// Exit status not zero (`None`: ended by a signal), or a stream that ended.
+    Failed {
+        code: Option<i32>,
+    },
+    TooLarge,
+    TimedOut,
+    /// The caller's shutdown flag was set while the child ran.
+    Interrupted,
+    Io(io::Error),
+}
+
+impl fmt::Display for ChildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChildError::Missing => f.write_str("program not found"),
+            ChildError::Failed { code: Some(code) } => write!(f, "exited with status {code}"),
+            ChildError::Failed { code: None } => f.write_str("ended by a signal"),
+            ChildError::TooLarge => f.write_str("output larger than its cap"),
+            ChildError::TimedOut => f.write_str("deadline passed"),
+            ChildError::Interrupted => f.write_str("interrupted by shutdown"),
+            ChildError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ChildError {}
+
+pub struct Output {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+}
+
+fn spawn_child(argv: &[&str]) -> Result<(Child, Receiver<Vec<u8>>), ChildError> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err(ChildError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty argv",
+        )));
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => ChildError::Missing,
+            _ => ChildError::Io(e),
+        })?;
+    let Some(mut stdout) = child.stdout.take() else {
+        terminate(&mut child);
+        return Err(ChildError::Io(io::Error::other("child has no stdout")));
+    };
+    let (tx, rx) = mpsc::sync_channel(READ_AHEAD);
+    thread::spawn(move || {
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            match stdout.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buffer[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Ok((child, rx))
+}
+
+fn signal_group(child: &Child, signal: Signal) {
+    let pid = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    if let Some(pid) = pid {
+        // The group id equals the child's pid (`process_group(0)`). ESRCH means it is gone.
+        let _ = kill_process_group(pid, signal);
+    }
+}
+
+/// `SIGTERM` to the group, `SIGKILL` if the leader outlives the grace period; always reaps.
+fn terminate(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    signal_group(child, Signal::TERM);
+    let end = Instant::now() + TERM_GRACE;
+    while Instant::now() < end {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    signal_group(child, Signal::KILL);
+    let _ = child.wait();
+}
+
+/// Runs a child to its end and returns its exit code with the output it wrote.
+///
+/// # Errors
+/// `Missing`, `TooLarge`, `TimedOut`, `Interrupted` or `Io`; the group is gone when it returns.
+pub fn run_child_output(spec: &ChildSpec, shutdown: &AtomicBool) -> Result<Output, ChildError> {
+    let started = Instant::now();
+    let (mut child, rx) = spawn_child(spec.argv)?;
+    let mut stdout = Vec::new();
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            terminate(&mut child);
+            return Err(ChildError::Interrupted);
+        }
+        let remaining = spec.deadline.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            terminate(&mut child);
+            return Err(ChildError::TimedOut);
+        }
+        match rx.recv_timeout(remaining.min(POLL)) {
+            Ok(chunk) => {
+                if stdout.len() + chunk.len() > spec.stdout_cap {
+                    terminate(&mut child);
+                    return Err(ChildError::TooLarge);
+                }
+                stdout.extend_from_slice(&chunk);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(Output {
+                    code: status.code(),
+                    stdout,
+                });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                terminate(&mut child);
+                return Err(ChildError::Io(e));
+            }
+        }
+        if shutdown.load(Ordering::Acquire) {
+            terminate(&mut child);
+            return Err(ChildError::Interrupted);
+        }
+        if started.elapsed() >= spec.deadline {
+            terminate(&mut child);
+            return Err(ChildError::TimedOut);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Like [`run_child_output`], and a non-zero exit is an error.
+///
+/// # Errors
+/// Those of [`run_child_output`], and `Failed` for a non-zero exit.
+pub fn run_child(spec: &ChildSpec, shutdown: &AtomicBool) -> Result<Vec<u8>, ChildError> {
+    let output = run_child_output(spec, shutdown)?;
+    if output.code == Some(0) {
+        Ok(output.stdout)
+    } else {
+        Err(ChildError::Failed { code: output.code })
+    }
+}
+
+/// A long-lived child read in pieces (`pw-dump --monitor`). Dropping it stops the group.
+pub struct StreamChild {
+    child: Child,
+    pieces: Receiver<Vec<u8>>,
+}
+
+impl StreamChild {
+    /// # Errors
+    /// `Missing` or `Io`.
+    pub fn spawn(argv: &[&str]) -> Result<Self, ChildError> {
+        let (child, pieces) = spawn_child(argv)?;
+        Ok(StreamChild { child, pieces })
+    }
+
+    /// Appends at most one piece (16 KiB) to `buffer` and returns its size; `Ok(0)` when
+    /// nothing came within `wait`.
+    ///
+    /// # Errors
+    /// `Failed` once the child has closed its output.
+    pub fn read(&mut self, buffer: &mut Vec<u8>, wait: Duration) -> Result<usize, ChildError> {
+        match self.pieces.recv_timeout(wait) {
+            Ok(piece) => {
+                buffer.extend_from_slice(&piece);
+                Ok(piece.len())
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(0),
+            Err(RecvTimeoutError::Disconnected) => {
+                let code = self
+                    .child
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .and_then(|status| status.code());
+                Err(ChildError::Failed { code })
+            }
+        }
+    }
+
+    pub fn stop(self) {
+        drop(self);
+    }
+}
+
+impl Drop for StreamChild {
+    fn drop(&mut self) {
+        terminate(&mut self.child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec<'a>(argv: &'a [&'a str], cap: usize, deadline_ms: u64) -> ChildSpec<'a> {
+        ChildSpec {
+            argv,
+            stdout_cap: cap,
+            deadline: Duration::from_millis(deadline_ms),
+        }
+    }
+
+    #[test]
+    fn run_child_returns_the_output() {
+        let never = AtomicBool::new(false);
+        let out = run_child(&spec(&["echo", "hello"], 1024, 5000), &never).unwrap();
+        assert_eq!(out, b"hello\n");
+    }
+
+    #[test]
+    fn run_child_reports_a_failing_exit() {
+        let never = AtomicBool::new(false);
+        let err = run_child(&spec(&["false"], 1024, 5000), &never).unwrap_err();
+        assert!(matches!(err, ChildError::Failed { code: Some(1) }), "{err}");
+    }
+
+    #[test]
+    fn run_child_kills_a_child_past_its_deadline() {
+        let never = AtomicBool::new(false);
+        let started = Instant::now();
+        let err = run_child(&spec(&["sleep", "30"], 1024, 200), &never).unwrap_err();
+        assert!(matches!(err, ChildError::TimedOut), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn run_child_refuses_output_past_the_cap() {
+        let never = AtomicBool::new(false);
+        let err = run_child(&spec(&["yes"], 1024, 10_000), &never).unwrap_err();
+        assert!(matches!(err, ChildError::TooLarge), "{err}");
+    }
+
+    #[test]
+    fn a_missing_program_is_missing() {
+        let never = AtomicBool::new(false);
+        let err = run_child(&spec(&["calisto-no-such-program"], 1024, 1000), &never).unwrap_err();
+        assert!(matches!(err, ChildError::Missing), "{err}");
+    }
+
+    #[test]
+    fn the_shutdown_flag_interrupts_a_child() {
+        let flag = AtomicBool::new(true);
+        let err = run_child(&spec(&["sleep", "30"], 1024, 10_000), &flag).unwrap_err();
+        assert!(matches!(err, ChildError::Interrupted), "{err}");
+    }
+
+    #[test]
+    fn a_child_runs_with_lc_all_c_and_no_stdin() {
+        let never = AtomicBool::new(false);
+        let out = run_child(
+            &spec(&["sh", "-c", "echo $LC_ALL; cat"], 1024, 5000),
+            &never,
+        )
+        .unwrap();
+        assert_eq!(out, b"C\n");
+    }
+
+    #[test]
+    fn a_stream_child_delivers_pieces_and_stops() {
+        let mut child =
+            StreamChild::spawn(&["sh", "-c", "echo a; sleep 0.2; echo b; sleep 30"]).unwrap();
+        let mut buffer = Vec::new();
+        let started = Instant::now();
+        while buffer != b"a\nb\n" && started.elapsed() < Duration::from_secs(5) {
+            child.read(&mut buffer, Duration::from_millis(100)).unwrap();
+        }
+        assert_eq!(buffer, b"a\nb\n");
+        assert_eq!(
+            child.read(&mut buffer, Duration::from_millis(20)).unwrap(),
+            0
+        );
+        let stopping = Instant::now();
+        child.stop();
+        assert!(stopping.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_stream_child_that_exits_reports_it() {
+        let mut child = StreamChild::spawn(&["echo", "x"]).unwrap();
+        let mut buffer = Vec::new();
+        let mut result = Ok(0);
+        for _ in 0..50 {
+            result = child.read(&mut buffer, Duration::from_millis(100));
+            if result.is_err() {
+                break;
+            }
+        }
+        assert_eq!(buffer, b"x\n");
+        assert!(matches!(result, Err(ChildError::Failed { .. })));
+    }
+}

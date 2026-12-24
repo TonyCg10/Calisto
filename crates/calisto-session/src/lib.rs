@@ -1,0 +1,178 @@
+//! Calisto session service: area sources, the ordering broker and the session socket.
+
+mod broker;
+mod child;
+mod desktop;
+mod log;
+mod pacman;
+mod proc;
+mod socket;
+pub mod sources;
+#[cfg(test)]
+mod testutil;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use calisto_core::Config;
+use calisto_proto::Area;
+
+pub use broker::Publisher;
+pub use child::{ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output};
+pub use desktop::{default_data_dirs, display_name};
+pub use pacman::{
+    foreign_packages, installed_packages, package_owners, parse_owner_lines, parse_package_list,
+};
+pub use proc::{app_of_pid, fd_links, own_pids};
+pub use socket::{SOCKET_ENV, SocketError, socket_path};
+pub use sources::sources;
+
+use broker::Command;
+use socket::{BoundSocket, SocketIdentity};
+
+/// What a source gets when the service starts it.
+pub struct Context {
+    pub config: Config,
+    pub publisher: Publisher,
+    /// Set when the service stops; a source's loop ends and its children are killed.
+    pub shutdown: Arc<AtomicBool>,
+    pub state_dir: PathBuf,
+}
+
+/// One area's producer: a thread that publishes through `ctx.publisher`.
+pub trait Source {
+    fn area(&self) -> Area;
+    fn spawn(self: Box<Self>, ctx: Context) -> JoinHandle<()>;
+}
+
+fn xdg_dir(variable: &str, home_suffix: &str) -> Option<PathBuf> {
+    let absolute =
+        |value: std::ffi::OsString| Some(PathBuf::from(value)).filter(|p| p.is_absolute());
+    std::env::var_os(variable).and_then(absolute).or_else(|| {
+        std::env::var_os("HOME")
+            .and_then(absolute)
+            .map(|home| home.join(home_suffix))
+    })
+}
+
+/// `$XDG_CONFIG_HOME/calisto/config.toml`.
+#[must_use]
+pub fn config_path() -> Option<PathBuf> {
+    xdg_dir("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("calisto/config.toml"))
+}
+
+/// `$XDG_STATE_HOME/calisto`: the only directory F1 writes besides the socket.
+#[must_use]
+pub fn state_dir() -> Option<PathBuf> {
+    xdg_dir("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("calisto"))
+}
+
+/// The running service: socket, accept loop, broker and the sources' threads.
+/// Dropping it stops them and removes the socket it made.
+pub struct Service {
+    path: PathBuf,
+    tx: Sender<Command>,
+    running: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    identity: SocketIdentity,
+    accept: Option<JoinHandle<()>>,
+    broker: Option<JoinHandle<()>>,
+}
+
+impl Service {
+    /// Binds `path`, starts the broker and every source. An area without a source is
+    /// reported `unavailable`; the others stay `starting` until their source publishes.
+    ///
+    /// # Errors
+    /// The socket path is taken by a file or a live service, or the filesystem fails.
+    pub fn start(
+        path: &Path,
+        sources: Vec<Box<dyn Source>>,
+        config: Config,
+        state_dir: PathBuf,
+    ) -> Result<Service, SocketError> {
+        let BoundSocket { listener, identity } = socket::bind(path)?;
+        let (tx, rx) = mpsc::channel();
+        let broker = thread::Builder::new()
+            .name("calisto-broker".to_owned())
+            .spawn(move || broker::run(&rx))
+            .map_err(|source| SocketError::Io {
+                path: path.to_owned(),
+                action: "start the broker for",
+                source,
+            })?;
+        let publisher = Publisher::new(tx.clone());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut covered = Vec::new();
+        for source in sources {
+            covered.push(source.area());
+            // Sources end with the process; the shutdown flag is their cue, not a join.
+            drop(source.spawn(Context {
+                config: config.clone(),
+                publisher: publisher.clone(),
+                shutdown: Arc::clone(&shutdown),
+                state_dir: state_dir.clone(),
+            }));
+        }
+        for area in Area::ALL.into_iter().filter(|area| !covered.contains(area)) {
+            publisher.unavailable(area, "no source for this area");
+        }
+        let running = Arc::new(AtomicBool::new(true));
+        let accept = thread::Builder::new()
+            .name("calisto-accept".to_owned())
+            .spawn({
+                let (tx, running) = (tx.clone(), Arc::clone(&running));
+                move || socket::accept_loop(&listener, &tx, &running)
+            });
+        Ok(Service {
+            path: path.to_owned(),
+            tx,
+            running,
+            shutdown,
+            identity,
+            accept: accept.ok(),
+            broker: Some(broker),
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn publisher(&self) -> Publisher {
+        Publisher::new(self.tx.clone())
+    }
+
+    /// Live subscribers, as the broker counts them.
+    #[must_use]
+    pub fn subscriber_count(&self) -> usize {
+        let (reply, wait) = mpsc::channel();
+        if self.tx.send(Command::Count { reply }).is_err() {
+            return 0;
+        }
+        wait.recv_timeout(Duration::from_secs(5)).unwrap_or(0)
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.running.store(false, Ordering::Release);
+        if let Some(handle) = self.accept.take() {
+            let _ = handle.join();
+        }
+        let _ = self.tx.send(Command::Shutdown);
+        if let Some(handle) = self.broker.take() {
+            let _ = handle.join();
+        }
+        if SocketIdentity::read(&self.path).ok() == Some(self.identity) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}

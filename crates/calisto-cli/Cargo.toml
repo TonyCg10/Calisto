@@ -1,0 +1,21 @@
+[package]
+name = "calisto-cli"
+description = "The `calisto` command line: reads the session service and prints it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "calisto"
+path = "src/main.rs"
+
+[dependencies]
+calisto-proto = { path = "../calisto-proto" }
+calisto-core = { path = "../calisto-core" }
+# The session library: the offline fallback (F1.9) runs its sources in-process.
+calisto-session = { path = "../calisto-session" }
+
+[lints]
+workspace = true
