@@ -1,0 +1,8 @@
+[
+  {"name":"AVG-1","packages":["foo"],"status":"Vulnerable","severity":"High","type":"denial of service","affected":"1.0-1","fixed":null,"ticket":null,"issues":["CVE-2026-0001"],"advisories":[]},
+  {"name":"AVG-2","packages":["bar"],"status":"Vulnerable","severity":"Critical","type":"arbitrary code execution","affected":"2.0-1","fixed":"2.1-1","ticket":null,"issues":["CVE-2026-0002","CVE-2026-0003"],"advisories":["ASA-202612-1"]},
+  {"name":"AVG-3","packages":["baz"],"status":"Fixed","severity":"Medium","type":"information disclosure","affected":"2.9-1","fixed":"3.0-1","ticket":null,"issues":["CVE-2026-0004"],"advisories":["ASA-202611-1"]},
+  {"name":"AVG-4","packages":["ghost"],"status":"Vulnerable","severity":"Low","type":"multiple issues","affected":"1","fixed":null,"ticket":null,"issues":["CVE-2026-0005"],"advisories":[]},
+  {"name":"AVG-5","packages":["foo"],"status":"Not affected","severity":"High","type":"denial of service","affected":"0.9","fixed":null,"ticket":null,"issues":["CVE-2026-0006"],"advisories":[]},
+  {"name":"AVG-6","packages":["foo","bar"],"status":"Fixed","severity":"Weird","type":"","affected":"1.0-1","fixed":"1.0-2","ticket":null,"issues":["CVE-2026-0007"],"advisories":[]}
+]

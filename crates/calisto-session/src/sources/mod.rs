@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::Source;
 
+pub mod advisories;
 pub mod flatpak;
 pub mod portal;
 pub mod sensors;
@@ -36,6 +37,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     vec![
         Box::new(flatpak::PermissionsSource),
         Box::new(sensors::SensorsSource),
+        Box::new(advisories::AdvisoriesSource),
     ]
 }
 

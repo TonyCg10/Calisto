@@ -1,0 +1,3 @@
+[
+  {"name":"AVG-1","packages":["foo"],"status":"Vulnerable","severity":"High","type":"denial of service","affected":"1.0-1","fixed":null,"ticket":null,"issues":["CVE-2026-0001"],"advisories":[]},
+  {"name":"AVG-2","packages":["bar"],"status":"Vulnerable","severity":"Critical","type":"arbitrary code
