@@ -1,6 +1,7 @@
 //! Calisto core: pure rules shared by the service and the command line.
 
 pub mod advisories;
+pub mod aur;
 pub mod config;
 pub mod drift;
 pub mod flatpak;
