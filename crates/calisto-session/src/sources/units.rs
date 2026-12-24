@@ -297,6 +297,16 @@ impl Source for ServicesSource {
     }
 }
 
+/// One read of both buses, for the offline command line.
+///
+/// # Errors
+/// No bus could be reached.
+pub fn collect_units_once() -> Result<Vec<ServiceItem>, SourceError> {
+    let system = connect(true);
+    let user = connect(false);
+    collect_units(system.as_ref(), user.as_ref())
+}
+
 fn run(ctx: &Context) {
     let system = connect(true);
     let user = connect(false);

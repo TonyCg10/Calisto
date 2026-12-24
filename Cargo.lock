@@ -177,6 +177,8 @@ dependencies = [
  "calisto-core",
  "calisto-proto",
  "calisto-session",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

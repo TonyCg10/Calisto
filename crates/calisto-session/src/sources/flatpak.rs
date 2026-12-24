@@ -151,6 +151,32 @@ impl Source for PermissionsSource {
     }
 }
 
+/// One read of Flatpak metadata and the portal store, for the offline command line.
+///
+/// # Errors
+/// No Flatpak installation and no session bus.
+pub fn collect_permissions_once() -> Result<Vec<PermissionItem>, super::SourceError> {
+    let layout = Layout::discover();
+    let connection = zbus::blocking::Connection::session().ok();
+    if layout.installations.is_empty() && connection.is_none() {
+        return Err(super::SourceError(
+            "no Flatpak installation and no session bus".to_owned(),
+        ));
+    }
+    let installed_ids: BTreeSet<String> = layout
+        .installations
+        .iter()
+        .flat_map(|inst| app_ids(&inst.join("app")))
+        .collect();
+    let mut items = collect_flatpak(&layout.installations, &layout.overrides);
+    if let Some(connection) = &connection {
+        if let Ok(portal) = collect_portal(connection, &|id| installed_ids.contains(id)) {
+            items.extend(name_portal_apps(portal, &layout));
+        }
+    }
+    Ok(items)
+}
+
 fn run(ctx: &Context) {
     let layout = Layout::discover();
     let connection = zbus::blocking::Connection::session().ok();

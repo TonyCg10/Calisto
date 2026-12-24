@@ -17,5 +17,9 @@ calisto-core = { path = "../calisto-core" }
 # The session library: the offline fallback (F1.9) runs its sources in-process.
 calisto-session = { path = "../calisto-session" }
 
+# serde and serde_json: the offline reader and the views decode the items of each area.
+serde.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

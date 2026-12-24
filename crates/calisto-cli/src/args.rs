@@ -21,6 +21,7 @@ pub enum Command {
 pub struct Args {
     pub command: Command,
     pub json: bool,
+    pub all: bool,
     pub config: Option<PathBuf>,
 }
 
@@ -56,6 +57,7 @@ fn area_word(word: &str) -> Option<Area> {
 /// An unknown command, area or flag, a flag without its value, or a stray argument.
 pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError> {
     let mut json = false;
+    let mut all = false;
     let mut config = None;
     let mut help = false;
     let mut version = false;
@@ -64,6 +66,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--all" => all = true,
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
             "--config" => {
@@ -90,6 +93,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     Ok(Args {
         command,
         json,
+        all,
         config,
     })
 }
@@ -142,6 +146,7 @@ mod tests {
             Args {
                 command: Command::Status,
                 json: false,
+                all: false,
                 config: None
             }
         );
@@ -160,6 +165,14 @@ mod tests {
             parse("vulnerabilities").unwrap().command,
             Command::Area(Area::Vulnerabilities)
         );
+    }
+
+    #[test]
+    fn all_is_a_flag() {
+        let args = parse("services --all").unwrap();
+        assert_eq!(args.command, Command::Area(Area::Services));
+        assert!(args.all);
+        assert!(!parse("services").unwrap().all);
     }
 
     #[test]

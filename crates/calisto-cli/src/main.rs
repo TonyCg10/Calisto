@@ -3,26 +3,32 @@
 mod args;
 mod client;
 mod copy;
+mod offline;
+mod views;
 
+use std::collections::BTreeMap;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use calisto_core::load_config;
-use calisto_proto::{Area, Message, PROTOCOL_VERSION, Request, encode_message};
+use calisto_proto::{
+    Area, Change, Message, OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions,
+    OverviewSensors, OverviewServices, OverviewVulnerabilities, Request,
+};
+use serde_json::Value;
 
 use args::{Args, Command, parse_args};
 use client::{ClientError, request, request_line, subscribe, subscribe_lines};
+use views::{RenderOptions, StatusParts};
 
 const EXIT_ERROR: u8 = 1;
 const EXIT_USAGE: u8 = 2;
+const DEFAULT_WIDTH: usize = 80;
 
 fn print_line(line: &[u8]) {
     println!("{}", String::from_utf8_lossy(line).trim_end());
-}
-
-/// The seam where each area's view plugs in; until then a message prints as its JSON line.
-fn render(message: &Message) {
-    print_line(&encode_message(PROTOCOL_VERSION, message));
 }
 
 fn fail(message: &str) -> ExitCode {
@@ -46,25 +52,221 @@ fn check_config(config: Option<&Path>) -> ExitCode {
     }
 }
 
-fn talk(args: &Args) -> Result<(), ClientError> {
-    let socket = calisto_session::socket_path().map_err(|_| ClientError::NoSocket)?;
-    let get = |area| Request::Get { area };
-    match (&args.command, args.json) {
-        (Command::Status, true) => print_line(&request_line(&socket, &get(Area::Overview))?),
-        (Command::Status, false) => render(&request(&socket, &get(Area::Overview))?),
-        (Command::Area(area), true) => print_line(&request_line(&socket, &get(*area))?),
-        (Command::Area(area), false) => render(&request(&socket, &get(*area))?),
-        (Command::Watch(areas), true) => subscribe_lines(&socket, areas, &mut |line| {
-            print_line(line);
-            true
-        })?,
-        (Command::Watch(areas), false) => subscribe(&socket, areas, &mut |message| {
-            render(&message);
-            true
-        })?,
-        (Command::CheckConfig | Command::Version | Command::Help, _) => {}
+fn terminal_width() -> usize {
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|width| *width >= 20)
+        .unwrap_or(DEFAULT_WIDTH)
+}
+
+fn render_options(args: &Args) -> RenderOptions {
+    RenderOptions {
+        width: terminal_width(),
+        colour: std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+        now: SystemTime::now(),
+        all: args.all,
     }
-    Ok(())
+}
+
+fn not_running(error: &ClientError) -> bool {
+    matches!(error, ClientError::NotRunning | ClientError::NoSocket)
+}
+
+fn items_of(socket: &Path, area: Area) -> Vec<Value> {
+    match request(socket, &Request::Get { area }) {
+        Ok(Message::Snapshot { items, .. }) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn empty_overview() -> OverviewItem {
+    OverviewItem {
+        key: OverviewItem::KEY.to_owned(),
+        vulnerabilities: OverviewVulnerabilities {
+            total: None,
+            fixable: None,
+            data_as_of: None,
+        },
+        sensors: OverviewSensors {
+            camera: None,
+            microphone: None,
+            screen: None,
+        },
+        listeners: OverviewListeners {
+            any: None,
+            lan: None,
+            loopback: None,
+        },
+        permissions: OverviewPermissions {
+            broad: None,
+            orphan: None,
+        },
+        drift: OverviewDrift { last_day: None },
+        services: OverviewServices {
+            system_at_boot: None,
+            user_at_boot: None,
+        },
+    }
+}
+
+fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientError> {
+    let Message::Hello(hello) = request(socket, &Request::Hello)? else {
+        return Err(ClientError::BadMessage("expected a hello".to_owned()));
+    };
+    let overview = items_of(socket, Area::Overview)
+        .first()
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_else(empty_overview);
+    let parts = StatusParts {
+        running: true,
+        sensors: views::decode(&items_of(socket, Area::Sensors)),
+        listeners: views::decode(&items_of(socket, Area::Listeners)),
+        drift: views::decode(&items_of(socket, Area::Drift)),
+    };
+    Ok(views::render_status(&overview, &hello, &parts, options))
+}
+
+fn area_live(socket: &Path, area: Area, options: &RenderOptions) -> Result<String, ClientError> {
+    match request(socket, &Request::Get { area })? {
+        Message::Snapshot { items, .. } => {
+            Ok(views::render_area(area, &items, options).unwrap_or_default())
+        }
+        Message::Unavailable { reason, .. } => Ok(copy::unavailable_area(&reason)),
+        Message::Error(e) => Err(ClientError::Protocol(e)),
+        _ => Err(ClientError::BadMessage("unexpected message".to_owned())),
+    }
+}
+
+fn area_offline(area: Area, options: &RenderOptions) -> String {
+    let body = match offline::read_area(area) {
+        Ok(items) => views::render_area(area, &items, options).unwrap_or_default(),
+        Err(reason) => copy::unavailable_area(&reason),
+    };
+    format!("{}\n\n{body}", copy::SERVICE_STOPPED_NOTE)
+}
+
+/// Applies a service message to what is held for its area and prints the area again.
+fn watch_print(
+    held: &mut BTreeMap<Area, BTreeMap<String, Value>>,
+    message: &Message,
+    options: &RenderOptions,
+) {
+    let area = match message {
+        Message::Snapshot { area, items, .. } => {
+            let map = items
+                .iter()
+                .filter_map(|v| Some((v.get("key")?.as_str()?.to_owned(), v.clone())))
+                .collect();
+            held.insert(*area, map);
+            *area
+        }
+        Message::Changes { area, changes, .. } => {
+            let map = held.entry(*area).or_default();
+            for change in changes {
+                match change {
+                    Change::Upsert { key, item } => {
+                        map.insert(key.clone(), item.clone());
+                    }
+                    Change::Remove { key } => {
+                        map.remove(key);
+                    }
+                }
+            }
+            *area
+        }
+        Message::Unavailable { area, reason, .. } => {
+            println!("{}\n{}\n", area.name(), copy::unavailable_area(reason));
+            return;
+        }
+        Message::Error(e) => {
+            eprintln!("calisto: {}", e.message);
+            return;
+        }
+        Message::Hello(_) => return,
+    };
+    let items: Vec<Value> = held
+        .get(&area)
+        .map(|map| map.values().cloned().collect())
+        .unwrap_or_default();
+    if let Some(text) = views::render_area(area, &items, options) {
+        println!("{text}\n");
+    } else {
+        println!("{}\n", area.name());
+    }
+}
+
+/// Why a command failed: the service said so, or the command needs one that is not there.
+enum Failure {
+    Client(ClientError),
+    NeedsService(&'static str),
+}
+
+impl From<ClientError> for Failure {
+    fn from(error: ClientError) -> Self {
+        Failure::Client(error)
+    }
+}
+
+fn talk(args: &Args) -> Result<(), Failure> {
+    let options = render_options(args);
+    let socket = calisto_session::socket_path().map_err(|_| ClientError::NoSocket);
+    let get = |area| Request::Get { area };
+    let live = |result: Result<(), ClientError>, needs: &'static str| match result {
+        Err(e) if not_running(&e) => Err(Failure::NeedsService(needs)),
+        other => other.map_err(Failure::from),
+    };
+    match (&args.command, args.json) {
+        (Command::Watch(areas), json) => {
+            let socket = socket?;
+            let mut held = BTreeMap::new();
+            let result = if json {
+                subscribe_lines(&socket, areas, &mut |line| {
+                    print_line(line);
+                    true
+                })
+            } else {
+                subscribe(&socket, areas, &mut |message| {
+                    watch_print(&mut held, &message, &options);
+                    true
+                })
+            };
+            live(result, copy::WATCH_NEEDS_SERVICE)
+        }
+        (Command::Status | Command::Area(Area::Overview), true) => live(
+            request_line(&socket?, &get(Area::Overview)).map(|line| print_line(&line)),
+            copy::JSON_NEEDS_SERVICE,
+        ),
+        (Command::Area(area), true) => live(
+            request_line(&socket?, &get(*area)).map(|line| print_line(&line)),
+            copy::JSON_NEEDS_SERVICE,
+        ),
+        (Command::Status | Command::Area(Area::Overview), false) => {
+            let live = socket.and_then(|socket| status_live(&socket, &options));
+            match live {
+                Ok(text) => println!("{text}"),
+                Err(e) if not_running(&e) => {
+                    let (overview, hello, parts) = offline::status(options.now);
+                    println!(
+                        "{}",
+                        views::render_status(&overview, &hello, &parts, &options)
+                    );
+                }
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
+        }
+        (Command::Area(area), false) => {
+            let live = socket.and_then(|socket| area_live(&socket, *area, &options));
+            match live {
+                Ok(text) => println!("{text}"),
+                Err(e) if not_running(&e) => println!("{}", area_offline(*area, &options)),
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
+        }
+        (Command::CheckConfig | Command::Version | Command::Help, _) => Ok(()),
+    }
 }
 
 fn main() -> ExitCode {
@@ -88,7 +290,8 @@ fn main() -> ExitCode {
         Command::CheckConfig => check_config(args.config.as_deref()),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) => fail(&e.to_string()),
+            Err(Failure::Client(e)) => fail(&e.to_string()),
+            Err(Failure::NeedsService(why)) => fail(why),
         },
     }
 }

@@ -1,0 +1,304 @@
+//! `calisto status`: one line per area, with the names the counts alone do not give.
+
+use calisto_proto::{
+    Area, DriftItem, Exposure, Hello, ListenerItem, OverviewItem, SensorItem, SensorKind,
+};
+
+use super::{RenderOptions, app_name, relative, short_date};
+use crate::copy;
+
+const MAX_SENSORS: usize = 3;
+const MAX_PORT_NAMES: usize = 3;
+
+/// What the overview's counts cannot name.
+#[derive(Debug, Clone, Default)]
+pub struct StatusParts {
+    pub running: bool,
+    pub sensors: Vec<SensorItem>,
+    pub listeners: Vec<ListenerItem>,
+    pub drift: Vec<DriftItem>,
+}
+
+fn why(hello: &Hello, area: Area) -> String {
+    hello.areas.get(&area).map_or_else(
+        || copy::area_state_reason(calisto_proto::AreaState::Unavailable, None),
+        |status| copy::area_state_reason(status.state, status.reason.as_deref()),
+    )
+}
+
+fn line(label: &str, text: &str) -> String {
+    format!("{label:<width$}{text}", width = copy::LABEL_WIDTH)
+}
+
+fn vulns(overview: &OverviewItem) -> Option<String> {
+    let v = &overview.vulnerabilities;
+    let (total, fixable) = (v.total?, v.fixable?);
+    let date = v.data_as_of.as_deref().and_then(short_date);
+    Some(copy::status_vulns(fixable, total, date.as_deref()))
+}
+
+fn sensors(
+    overview: &OverviewItem,
+    parts: &StatusParts,
+    options: &RenderOptions,
+) -> Option<String> {
+    let s = &overview.sensors;
+    let counts = [
+        (SensorKind::Microphone, s.microphone?),
+        (SensorKind::Camera, s.camera?),
+        (SensorKind::Screen, s.screen?),
+    ];
+    if counts.iter().all(|&(_, n)| n == 0) {
+        return Some(copy::STATUS_NO_SENSORS.to_owned());
+    }
+    let named: Vec<String> = parts
+        .sensors
+        .iter()
+        .take(MAX_SENSORS)
+        .map(|item| {
+            copy::status_sensor(
+                item.kind,
+                &app_name(&item.app),
+                &relative(&item.since, options.now),
+            )
+        })
+        .collect();
+    if named.is_empty() {
+        let counted: Vec<String> = counts
+            .iter()
+            .filter(|&&(_, n)| n > 0)
+            .map(|&(kind, n)| copy::status_sensor_counts(kind, n))
+            .collect();
+        return Some(counted.join(" · "));
+    }
+    Some(named.join(" · "))
+}
+
+fn listeners(overview: &OverviewItem, parts: &StatusParts) -> Option<String> {
+    let l = &overview.listeners;
+    let (any, lan, local) = (l.any?, l.lan?, l.loopback?);
+    let mut exposed: Vec<&ListenerItem> = parts
+        .listeners
+        .iter()
+        .filter(|item| item.exposure != Exposure::Loopback)
+        .collect();
+    exposed.sort_by_key(|item| item.exposure != Exposure::Any);
+    let mut names: Vec<String> = Vec::new();
+    for item in exposed {
+        let name = item.app.as_ref().map(app_name);
+        let text = name.map_or_else(|| item.port.to_string(), |n| format!("{n} {}", item.port));
+        if !names.contains(&text) {
+            names.push(text);
+        }
+        if names.len() == MAX_PORT_NAMES {
+            break;
+        }
+    }
+    Some(copy::status_listeners(
+        any.saturating_add(lan),
+        &names,
+        local,
+    ))
+}
+
+fn drift(overview: &OverviewItem, parts: &StatusParts) -> Option<String> {
+    let count = overview.drift.last_day?;
+    let newest = parts
+        .drift
+        .iter()
+        .max_by(|a, b| a.first_seen.cmp(&b.first_seen));
+    Some(copy::status_drift(
+        count,
+        newest.map(|item| (item.kind, item.subject.as_str())),
+    ))
+}
+
+/// The summary. Lines are not cut to the width: the preview's longest is 82 characters.
+pub fn render_status(
+    overview: &OverviewItem,
+    hello: &Hello,
+    parts: &StatusParts,
+    options: &RenderOptions,
+) -> String {
+    let rows = [
+        (copy::LABEL_VULNS, Area::Vulnerabilities, vulns(overview)),
+        (
+            copy::LABEL_SENSORS,
+            Area::Sensors,
+            sensors(overview, parts, options),
+        ),
+        (
+            copy::LABEL_PERMISSIONS,
+            Area::Permissions,
+            overview
+                .permissions
+                .broad
+                .zip(overview.permissions.orphan)
+                .map(|(broad, orphan)| copy::status_permissions(broad, orphan)),
+        ),
+        (
+            copy::LABEL_LISTENERS,
+            Area::Listeners,
+            listeners(overview, parts),
+        ),
+        (
+            copy::LABEL_SERVICES,
+            Area::Services,
+            overview
+                .services
+                .system_at_boot
+                .zip(overview.services.user_at_boot)
+                .map(|(system, user)| copy::status_services(system, user)),
+        ),
+        (copy::LABEL_DRIFT, Area::Drift, drift(overview, parts)),
+    ];
+    let mut out = vec![
+        copy::status_header(&hello.calisto_version, hello.mode, parts.running),
+        String::new(),
+    ];
+    for (label, area, text) in rows {
+        let text = text.unwrap_or_else(|| copy::unavailable_status(&why(hello, area)));
+        out.push(line(label, &text));
+    }
+    out.push(String::new());
+    out.push(copy::STATUS_FOOTER.to_owned());
+    out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use calisto_proto::{
+        AreaState, AreaStatus, Attribution, DriftKind, Mode, OverviewDrift, OverviewListeners,
+        OverviewPermissions, OverviewSensors, OverviewServices, OverviewVulnerabilities, Proto,
+    };
+
+    use super::super::fixtures::options;
+    use super::super::sensors::tests::{app, sensor};
+    use super::*;
+
+    fn hello(areas: BTreeMap<Area, AreaStatus>) -> Hello {
+        Hello {
+            service: "calisto-session".to_owned(),
+            calisto_version: "0.1.0".to_owned(),
+            supported_versions: vec![1],
+            mode: Mode::Observe,
+            areas,
+        }
+    }
+
+    fn overview() -> OverviewItem {
+        OverviewItem {
+            key: "overview".to_owned(),
+            vulnerabilities: OverviewVulnerabilities {
+                total: Some(22),
+                fixable: Some(3),
+                data_as_of: Some("2026-12-23T08:00:00Z".to_owned()),
+            },
+            sensors: OverviewSensors {
+                camera: Some(0),
+                microphone: Some(1),
+                screen: Some(0),
+            },
+            listeners: OverviewListeners {
+                any: Some(2),
+                lan: Some(0),
+                loopback: Some(14),
+            },
+            permissions: OverviewPermissions {
+                broad: Some(12),
+                orphan: Some(7),
+            },
+            drift: OverviewDrift { last_day: Some(1) },
+            services: OverviewServices {
+                system_at_boot: Some(12),
+                user_at_boot: Some(4),
+            },
+        }
+    }
+
+    fn listener(port: u16, name: &str) -> ListenerItem {
+        ListenerItem {
+            key: format!("tcp:{port}"),
+            proto: Proto::Tcp,
+            address: "0.0.0.0".to_owned(),
+            port,
+            exposure: Exposure::Any,
+            app: Some(app(name)),
+            pid: None,
+            attribution: Attribution::OwnOnly,
+        }
+    }
+
+    fn parts() -> StatusParts {
+        StatusParts {
+            running: true,
+            sensors: vec![sensor(
+                SensorKind::Microphone,
+                "Floorp",
+                "2026-12-24T11:48:00Z",
+            )],
+            listeners: vec![listener(27036, "Steam"), listener(1760, "magnetitad")],
+            drift: vec![DriftItem {
+                key: "k".to_owned(),
+                kind: DriftKind::UnitEnabled,
+                subject: "example.service".to_owned(),
+                detail: String::new(),
+                first_seen: "2026-12-24T10:00:00Z".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn status_matches_the_preview() {
+        let expected = "\
+Calisto 0.1.0 · solo lectura · servicio activo
+
+Vulnerabilidades   3 con arreglo disponible · 19 sin arreglo (datos del 23 dic)
+Cámara y micro     Micrófono: Floorp, desde hace 12 min
+Permisos Flatpak   12 apps con permisos amplios · 7 ajustes huérfanos
+Puertos            2 abiertos a la red (Steam 27036, magnetitad 1760) · 14 locales
+Inicio             12 servicios de sistema · 4 de usuario
+Cambios (24 h)     1 nuevo: «example.service» arranca al inicio
+
+Detalle: calisto vulns | sensors | permissions | listeners | services | drift";
+        assert_eq!(
+            render_status(&overview(), &hello(BTreeMap::new()), &parts(), &options(80)),
+            expected
+        );
+    }
+
+    #[test]
+    fn status_names_an_unavailable_area() {
+        let mut o = overview();
+        o.listeners = OverviewListeners {
+            any: None,
+            lan: None,
+            loopback: None,
+        };
+        let areas = BTreeMap::from([(
+            Area::Listeners,
+            AreaStatus {
+                state: AreaState::Unavailable,
+                reason: Some("no /proc/net".to_owned()),
+                detail: None,
+            },
+        )]);
+        let out = render_status(&o, &hello(areas), &parts(), &options(80));
+        assert!(
+            out.contains("Puertos            no disponible: no /proc/net\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_stopped_service_says_so() {
+        let mut p = parts();
+        p.running = false;
+        let out = render_status(&overview(), &hello(BTreeMap::new()), &p, &options(80));
+        assert!(
+            out.starts_with("Calisto 0.1.0 · solo lectura · servicio parado, lectura directa\n")
+        );
+    }
+}

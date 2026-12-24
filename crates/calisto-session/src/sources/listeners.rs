@@ -79,6 +79,12 @@ pub fn collect_listeners(proc_root: &Path, uid: u32) -> Vec<ListenerItem> {
     listener_items(&sockets, &owners)
 }
 
+/// One read of `/proc` as the current user, for the offline command line.
+#[must_use]
+pub fn collect_listeners_once() -> Vec<ListenerItem> {
+    collect_listeners(Path::new("/proc"), rustix::process::getuid().as_raw())
+}
+
 /// Rescans `/proc/net` every 10 s.
 pub struct ListenersSource;
 
