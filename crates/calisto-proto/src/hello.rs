@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Area;
+use crate::{ActionKind, Area};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Observe,
+    /// Protocol v2: actions are served.
+    Manage,
     Disabled,
 }
 
@@ -38,4 +40,7 @@ pub struct Hello {
     pub supported_versions: Vec<u32>,
     pub mode: Mode,
     pub areas: BTreeMap<Area, AreaStatus>,
+    /// Action kinds accepted; empty (and absent on the wire) at v1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionKind>,
 }

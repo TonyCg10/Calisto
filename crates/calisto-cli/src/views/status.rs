@@ -203,6 +203,7 @@ mod tests {
             supported_versions: vec![1],
             mode: Mode::Observe,
             areas,
+            actions: Vec::new(),
         }
     }
 

@@ -204,7 +204,7 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
             }
         }
         if areas.is_empty() {
-            areas = Area::ALL.to_vec();
+            areas = Area::for_version(calisto_proto::PROTOCOL_VERSION);
         }
         return Ok(Command::Watch(areas));
     }
@@ -280,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             parse("watch").unwrap().command,
-            Command::Watch(Area::ALL.to_vec())
+            Command::Watch(Area::for_version(calisto_proto::PROTOCOL_VERSION))
         );
     }
 

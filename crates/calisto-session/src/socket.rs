@@ -301,6 +301,10 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, _guard: &LiveGuard) {
             subscribe(stream, tx, areas);
             return;
         }
+        Request::Act { .. } | Request::Undo { .. } => Some(Message::Error(ProtocolError::new(
+            ErrorCode::Unavailable,
+            "actions are not served yet",
+        ))),
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(

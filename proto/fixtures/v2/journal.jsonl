@@ -1,0 +1,3 @@
+{"version":2,"request":{"type":"get","area":"journal"}}
+{"version":2,"message":{"type":"snapshot","area":"journal","revision":2,"truncated":false,"items":[{"key":"j-000041","at":"2026-12-24T10:02:11Z","summary":[{"kind":"flatpak_reset","app":"net.lutris.Lutris"}],"state":"undone","undoable":true},{"key":"j-000042","at":"2026-12-24T10:05:40Z","summary":[{"kind":"flatpak_entry","app":"com.example.Chat"},{"kind":"drift_ack"}],"state":"applied","undoable":true}]}}
+{"version":2,"message":{"type":"changes","area":"journal","revision":3,"changes":[{"type":"upsert","key":"j-000043","item":{"key":"j-000043","at":"2026-12-24T10:07:00Z","summary":[{"kind":"portal_delete","app":"com.example.Chat"}],"state":"applied","undoable":true}}]}}

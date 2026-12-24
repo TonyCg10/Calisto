@@ -70,6 +70,8 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         Area::Reviews => reviews::collect_reviews_once()
             .map(|items| values(&items))
             .map_err(failed),
+        // Read in the delivery's last chunk.
+        Area::Flatpak | Area::Journal => Err("not available offline yet".to_owned()),
     }
 }
 
@@ -113,6 +115,7 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         supported_versions: vec![PROTOCOL_VERSION],
         mode: Mode::Observe,
         areas: statuses,
+        actions: Vec::new(),
     };
     (overview, hello, parts)
 }

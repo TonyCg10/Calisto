@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Area, Hello, SUPPORTED_VERSIONS};
+use crate::{ActionResult, Area, Hello, SUPPORTED_VERSIONS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +88,8 @@ pub enum Message {
         revision: u64,
         reason: String,
     },
+    /// Protocol v2: the answer to `act` and `undo`.
+    Result(ActionResult),
     Error(ProtocolError),
 }
 

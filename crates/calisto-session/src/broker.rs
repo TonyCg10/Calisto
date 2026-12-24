@@ -230,6 +230,7 @@ impl Broker {
                 .iter()
                 .map(|(area, store)| (*area, store.status()))
                 .collect(),
+            actions: Vec::new(),
         }
     }
 

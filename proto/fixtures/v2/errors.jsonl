@@ -1,0 +1,4 @@
+{"version":2,"message":{"type":"error","code":"invalid_request","message":"act takes one to 64 actions"}}
+{"version":2,"message":{"type":"error","code":"invalid_request","message":"area flatpak needs protocol version 2"}}
+{"version":2,"message":{"type":"error","code":"unavailable","message":"area journal is not ready"}}
+{"version":2,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 7; supported version is 1, 2","supported_versions":[1,2]}}

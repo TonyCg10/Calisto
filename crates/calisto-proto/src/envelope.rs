@@ -4,15 +4,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Area, ErrorCode, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS, ProtocolError, SUPPORTED_VERSIONS,
+    Action, Area, ErrorCode, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS, ProtocolError,
+    SUPPORTED_VERSIONS,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Hello,
-    Get { area: Area },
-    Subscribe { areas: Vec<Area> },
+    Get {
+        area: Area,
+    },
+    Subscribe {
+        areas: Vec<Area>,
+    },
+    /// Protocol v2: 1 to 64 actions applied as one change.
+    Act {
+        dry_run: bool,
+        actions: Vec<Action>,
+    },
+    /// Protocol v2: undo one journal record.
+    Undo {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -37,19 +51,28 @@ enum RawRequest {
     Hello {},
     Get { area: String },
     Subscribe { areas: Vec<String> },
+    Act { dry_run: bool, actions: Vec<Action> },
+    Undo { id: String },
 }
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(ErrorCode::InvalidRequest, message)
 }
 
-fn area_of(name: &str) -> Result<Area, ProtocolError> {
-    Area::from_name(name).ok_or_else(|| {
+fn area_of(name: &str, version: u32) -> Result<Area, ProtocolError> {
+    let area = Area::from_name(name).ok_or_else(|| {
         ProtocolError::new(
             ErrorCode::UnknownArea,
             format!("no area named {}", crate::bound_text(name)),
         )
-    })
+    })?;
+    if area.min_version() > version {
+        return Err(invalid(format!(
+            "area {name} needs protocol version {}",
+            area.min_version()
+        )));
+    }
+    Ok(area)
 }
 
 /// Decodes one request line.
@@ -78,7 +101,7 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
     let request = match raw.request {
         RawRequest::Hello {} => Request::Hello,
         RawRequest::Get { area } => Request::Get {
-            area: area_of(&area)?,
+            area: area_of(&area, version)?,
         },
         RawRequest::Subscribe { areas } => {
             if areas.is_empty() || areas.len() > MAX_SUBSCRIBE_AREAS {
@@ -86,13 +109,28 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             }
             let mut parsed: Vec<Area> = Vec::with_capacity(areas.len());
             for name in &areas {
-                let area = area_of(name)?;
+                let area = area_of(name, version)?;
                 if parsed.contains(&area) {
                     return Err(invalid("subscribe areas must be distinct"));
                 }
                 parsed.push(area);
             }
             Request::Subscribe { areas: parsed }
+        }
+        RawRequest::Act { dry_run, actions } => {
+            if version < 2 {
+                return Err(invalid("act needs protocol version 2"));
+            }
+            if actions.is_empty() || actions.len() > MAX_ACTIONS {
+                return Err(invalid("act takes one to 64 actions"));
+            }
+            Request::Act { dry_run, actions }
+        }
+        RawRequest::Undo { id } => {
+            if version < 2 {
+                return Err(invalid("undo needs protocol version 2"));
+            }
+            Request::Undo { id }
         }
     };
     Ok(RequestEnvelope { version, request })
@@ -118,7 +156,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1]);
+        assert_eq!(e.supported_versions, vec![1, 2]);
     }
 
     #[test]

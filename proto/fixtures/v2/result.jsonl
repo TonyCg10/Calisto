@@ -1,0 +1,7 @@
+{"version":2,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000042","warnings":["broad"],"effects":[{"target":"flatpak_override","app":"com.example.Chat","path":"/home/u/.local/share/flatpak/overrides/com.example.Chat","before":"[Context]\nsockets=x11;\n","after":"[Context]\nsockets=x11;\nfilesystems=home;\n"}]}}
+{"version":2,"message":{"type":"result","status":"applied","dry_run":true,"undo_id":null,"warnings":[],"effects":[{"target":"portal","table":"devices","id":"camera","app":"com.example.Chat","before":["yes"],"after":null},{"target":"drift","key":"unit_added:foo.service"}]}}
+{"version":2,"message":{"type":"result","status":"already","dry_run":false,"undo_id":null,"warnings":[],"effects":[]}}
+{"version":2,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"changed_since","warnings":[],"effects":[]}}
+{"version":2,"message":{"type":"result","status":"failed","dry_run":false,"undo_id":null,"reason":"bus","warnings":[],"effects":[]}}
+{"version":2,"message":{"type":"result","status":"denied","dry_run":false,"undo_id":null,"warnings":[],"effects":[]}}
+{"version":2,"message":{"type":"result","status":"no_agent","dry_run":false,"undo_id":null,"warnings":[],"effects":[]}}

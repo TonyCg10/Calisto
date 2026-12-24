@@ -302,6 +302,7 @@ pub const LABEL_WIDTH: usize = 19;
 pub fn status_header(version: &str, mode: Mode, running: bool) -> String {
     let mode = match mode {
         Mode::Observe => "solo lectura",
+        Mode::Manage => "con cambios",
         Mode::Disabled => "desactivado",
     };
     let service = if running {

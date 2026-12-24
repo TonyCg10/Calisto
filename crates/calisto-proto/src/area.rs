@@ -1,4 +1,4 @@
-//! The eight areas of protocol v1 and their wire names.
+//! The areas of protocols v1 and v2 and their wire names.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +13,14 @@ pub enum Area {
     Permissions,
     Drift,
     Reviews,
+    /// Protocol v2.
+    Flatpak,
+    /// Protocol v2.
+    Journal,
 }
 
 impl Area {
-    pub const ALL: [Area; 8] = [
+    pub const ALL: [Area; 10] = [
         Area::Overview,
         Area::Vulnerabilities,
         Area::Services,
@@ -25,6 +29,8 @@ impl Area {
         Area::Permissions,
         Area::Drift,
         Area::Reviews,
+        Area::Flatpak,
+        Area::Journal,
     ];
 
     #[must_use]
@@ -38,7 +44,27 @@ impl Area {
             Area::Permissions => "permissions",
             Area::Drift => "drift",
             Area::Reviews => "reviews",
+            Area::Flatpak => "flatpak",
+            Area::Journal => "journal",
         }
+    }
+
+    /// The first protocol version that serves the area.
+    #[must_use]
+    pub fn min_version(self) -> u32 {
+        match self {
+            Area::Flatpak | Area::Journal => 2,
+            _ => 1,
+        }
+    }
+
+    /// The areas a peer at `version` may ask for.
+    #[must_use]
+    pub fn for_version(version: u32) -> Vec<Area> {
+        Area::ALL
+            .into_iter()
+            .filter(|area| area.min_version() <= version)
+            .collect()
     }
 
     #[must_use]
@@ -61,5 +87,8 @@ mod tests {
             );
         }
         assert_eq!(Area::from_name("sensor"), None);
+        assert_eq!(Area::Flatpak.min_version(), 2);
+        assert_eq!(Area::Journal.min_version(), 2);
+        assert_eq!(Area::Reviews.min_version(), 1);
     }
 }

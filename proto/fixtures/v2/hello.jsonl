@@ -1,0 +1,4 @@
+{"version":2,"request":{"type":"hello"}}
+{"version":2,"request":{"type":"subscribe","areas":["flatpak","journal","drift"]}}
+{"version":2,"message":{"type":"hello","service":"calisto-session","calisto_version":"0.3.0","supported_versions":[1,2],"mode":"manage","areas":{"overview":{"state":"ready"},"vulnerabilities":{"state":"ready"},"services":{"state":"ready"},"listeners":{"state":"ready","detail":"own_only"},"sensors":{"state":"ready"},"permissions":{"state":"ready"},"drift":{"state":"ready"},"reviews":{"state":"ready"},"flatpak":{"state":"ready"},"journal":{"state":"ready"}},"actions":["flatpak_entry","flatpak_bus","flatpak_env","flatpak_reset","portal_set","portal_delete","drift_ack"]}}
+{"version":2,"message":{"type":"hello","service":"calisto-session","calisto_version":"0.3.0","supported_versions":[1,2],"mode":"observe","areas":{"flatpak":{"state":"ready"},"journal":{"state":"disabled"}}}}

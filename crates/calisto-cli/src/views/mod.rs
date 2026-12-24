@@ -191,7 +191,7 @@ pub fn decode<T: DeserializeOwned>(values: &[Value]) -> Vec<T> {
 /// The view of one non-overview area from its raw items.
 pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Option<String> {
     Some(match area {
-        Area::Overview => return None,
+        Area::Overview | Area::Flatpak | Area::Journal => return None,
         Area::Vulnerabilities => render_vulns(&decode(values), options),
         Area::Services => render_services(&decode(values), options),
         Area::Listeners => render_listeners(&decode(values), options),

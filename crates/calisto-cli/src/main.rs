@@ -190,7 +190,7 @@ fn watch_print(
             eprintln!("calisto: {}", e.message);
             return;
         }
-        Message::Hello(_) => return,
+        Message::Hello(_) | Message::Result(_) => return,
     };
     let items: Vec<Value> = held
         .get(&area)
