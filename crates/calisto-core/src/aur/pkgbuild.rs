@@ -265,7 +265,10 @@ mod tests {
             check()\n{\n  true\n}\n";
         let scan = scan_pkgbuild(text);
         let names: Vec<_> = scan.functions.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["build", "package_x-y", "prepare", "build2", "check"]);
+        assert_eq!(
+            names,
+            ["build", "package_x-y", "prepare", "build2", "check"]
+        );
         let build = &scan.functions[0];
         assert_eq!(build.first_line, 2);
         assert_eq!(build.lines.len(), 5, "heredoc body is left out");

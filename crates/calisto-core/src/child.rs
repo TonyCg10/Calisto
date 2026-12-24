@@ -1,7 +1,7 @@
 //! Bounded child processes: fixed argv, capped output, deadline, own process group.
 
 use std::fmt;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,7 +60,10 @@ pub struct Output {
     pub stdout: Vec<u8>,
 }
 
-fn spawn_child(argv: &[&str]) -> Result<(Child, Receiver<Vec<u8>>), ChildError> {
+fn spawn_child(
+    argv: &[&str],
+    input: Option<&[u8]>,
+) -> Result<(Child, Receiver<Vec<u8>>), ChildError> {
     let Some((program, rest)) = argv.split_first() else {
         return Err(ChildError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -70,7 +73,11 @@ fn spawn_child(argv: &[&str]) -> Result<(Child, Receiver<Vec<u8>>), ChildError> 
     let mut child = Command::new(program)
         .args(rest)
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
@@ -83,6 +90,18 @@ fn spawn_child(argv: &[&str]) -> Result<(Child, Receiver<Vec<u8>>), ChildError> 
         terminate(&mut child);
         return Err(ChildError::Io(io::Error::other("child has no stdout")));
     };
+    if let Some(input) = input {
+        let Some(mut stdin) = child.stdin.take() else {
+            terminate(&mut child);
+            return Err(ChildError::Io(io::Error::other("child has no stdin")));
+        };
+        // A writer thread: a child that fills its stdout before reading stdin must not deadlock us.
+        // A write error (the child closed stdin early) shows in its exit status, not here.
+        let input = input.to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
     let (tx, rx) = mpsc::sync_channel(READ_AHEAD);
     thread::spawn(move || {
         let mut buffer = vec![0u8; CHUNK];
@@ -134,8 +153,33 @@ fn terminate(child: &mut Child) {
 /// # Errors
 /// `Missing`, `TooLarge`, `TimedOut`, `Interrupted` or `Io`; the group is gone when it returns.
 pub fn run_child_output(spec: &ChildSpec, shutdown: &AtomicBool) -> Result<Output, ChildError> {
+    run_output(spec, None, shutdown)
+}
+
+/// Like [`run_child`], with `input` written to the child's stdin, which then closes.
+///
+/// # Errors
+/// Those of [`run_child`].
+pub fn run_child_with_input(
+    spec: &ChildSpec,
+    input: &[u8],
+    shutdown: &AtomicBool,
+) -> Result<Vec<u8>, ChildError> {
+    let output = run_output(spec, Some(input), shutdown)?;
+    if output.code == Some(0) {
+        Ok(output.stdout)
+    } else {
+        Err(ChildError::Failed { code: output.code })
+    }
+}
+
+fn run_output(
+    spec: &ChildSpec,
+    input: Option<&[u8]>,
+    shutdown: &AtomicBool,
+) -> Result<Output, ChildError> {
     let started = Instant::now();
-    let (mut child, rx) = spawn_child(spec.argv)?;
+    let (mut child, rx) = spawn_child(spec.argv, input)?;
     let mut stdout = Vec::new();
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -208,7 +252,7 @@ impl StreamChild {
     /// # Errors
     /// `Missing` or `Io`.
     pub fn spawn(argv: &[&str]) -> Result<Self, ChildError> {
-        let (child, pieces) = spawn_child(argv)?;
+        let (child, pieces) = spawn_child(argv, None)?;
         Ok(StreamChild { child, pieces })
     }
 
@@ -312,6 +356,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, b"C\n");
+    }
+
+    #[test]
+    fn input_reaches_the_child_stdin() {
+        let never = AtomicBool::new(false);
+        let out = run_child_with_input(&spec(&["cat"], 1024, 5000), b"abc", &never).unwrap();
+        assert_eq!(out, b"abc");
     }
 
     #[test]

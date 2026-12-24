@@ -171,6 +171,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "calisto-aur"
+version = "0.1.0"
+dependencies = [
+ "calisto-core",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "calisto-cli"
 version = "0.1.0"
 dependencies = [

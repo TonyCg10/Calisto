@@ -1,7 +1,7 @@
 //! Calisto session service: area sources, the ordering broker and the session socket.
 
 mod broker;
-mod child;
+use calisto_core::child;
 mod copy;
 mod desktop;
 mod follow;

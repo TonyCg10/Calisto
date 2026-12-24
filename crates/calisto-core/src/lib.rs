@@ -2,6 +2,7 @@
 
 pub mod advisories;
 pub mod aur;
+pub mod child;
 pub mod config;
 pub mod drift;
 pub mod flatpak;
@@ -18,6 +19,9 @@ pub mod units;
 pub mod vercmp;
 
 pub use advisories::{AdvisoryError, Group, MAX_GROUPS, findings, parse_tracker};
+pub use child::{
+    ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output, run_child_with_input,
+};
 pub use config::{
     Config, ConfigError, DriftConfig, NoticeConfig, SensorConfig, VulnConfig, load_config,
     parse_config,

@@ -1,0 +1,20 @@
+[package]
+name = "calisto-aur"
+description = "Calisto AUR gate: content hash, approval record, AUR lookup, makepkg wrapper and build sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The pure AUR rules, the bounded child runner and atomic file helpers.
+calisto-core = { path = "../calisto-core" }
+# serde and serde_json: the approval record on disk and the AUR RPC reply.
+serde.workspace = true
+serde_json.workspace = true
+# rustix: `flock` on the record's lock file, without unsafe.
+rustix.workspace = true
+
+[lints]
+workspace = true
