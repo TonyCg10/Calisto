@@ -1,6 +1,8 @@
 //! Spanish views of each area: plain-text tables, relative times and optional colour.
 
 mod drift;
+mod flatpak;
+mod journal;
 mod listeners;
 mod permissions;
 mod reviews;
@@ -21,6 +23,8 @@ use crate::copy;
 pub use status::{StatusParts, render_status};
 
 pub use drift::render as render_drift;
+pub use flatpak::render as render_flatpak;
+pub use journal::render as render_journal;
 pub use listeners::render as render_listeners;
 pub use permissions::render as render_permissions;
 pub use sensors::render as render_sensors;
@@ -191,7 +195,9 @@ pub fn decode<T: DeserializeOwned>(values: &[Value]) -> Vec<T> {
 /// The view of one non-overview area from its raw items.
 pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Option<String> {
     Some(match area {
-        Area::Overview | Area::Flatpak | Area::Journal => return None,
+        Area::Overview => return None,
+        Area::Flatpak => render_flatpak(&decode(values), options),
+        Area::Journal => render_journal(&decode(values), options),
         Area::Vulnerabilities => render_vulns(&decode(values), options),
         Area::Services => render_services(&decode(values), options),
         Area::Listeners => render_listeners(&decode(values), options),

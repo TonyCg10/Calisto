@@ -43,7 +43,7 @@ pub use flatpak_edit::{OverrideDoc, validate_field};
 pub use flatpak_view::flatpak_item;
 pub use fsutil::{create_dir_mode, open_regular, read_capped, write_atomic, write_atomic_mode};
 pub use identity::{Identity, identify};
-pub use journal::{list as list_journal, undo as undo_journal};
+pub use journal::{list as list_journal, undo as undo_journal, undoable_originals};
 pub use overview::overview;
 pub use pipewire::{Graph, SensorUse, parse_stream};
 pub use portal::{PORTAL_TABLES, portal_items};

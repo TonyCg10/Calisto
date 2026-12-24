@@ -200,6 +200,21 @@ pub fn list(roots: &Roots) -> Vec<JournalItem> {
         .collect()
 }
 
+/// Ids `undo --all` walks: applied records that keep their bytes and are not themselves an undo,
+/// newest first. Undoing an undo would put a change back.
+#[must_use]
+pub fn undoable_originals(roots: &Roots) -> Vec<String> {
+    let all = numbers(roots).unwrap_or_default();
+    let start = all.len().saturating_sub(MAX_LISTED);
+    all[start..]
+        .iter()
+        .rev()
+        .filter_map(|&n| read_record(roots, n))
+        .filter(|r| r.retained && r.state == JournalState::Applied && r.undo_of.is_none())
+        .map(|r| r.id)
+        .collect()
+}
+
 fn set_state(roots: &Roots, id: &str, state: JournalState) {
     let Some(n) = parse_id(id) else { return };
     if let Some(mut record) = read_record(roots, n) {

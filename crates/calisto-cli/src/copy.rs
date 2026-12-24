@@ -18,6 +18,9 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   sensors                micrófono, cámara y pantalla en uso
   permissions            permisos concedidos a las aplicaciones
   drift                  cambios respecto a la línea base
+  flatpak                permisos de Flatpak por aplicación, con tus cambios
+  journal                cambios hechos por Calisto, para deshacerlos
+  undo ID | undo --all   deshace un cambio del diario, o todos
   watch [ÁREA…]          sigue los cambios de una o varias áreas
   check-config           comprueba el archivo de configuración
   aur gate               revisa el paquete AUR del directorio actual (lo llama paru)
@@ -107,6 +110,30 @@ pub const EMPTY_LISTENERS: &str = "Ningún puerto a la escucha.";
 pub const EMPTY_SERVICES: &str = "No hay servicios que mostrar.";
 pub const EMPTY_SERVICES_BOOT: &str = "Ningún servicio arranca al inicio.";
 pub const EMPTY_DRIFT: &str = "Sin cambios desde la línea base.";
+pub const EMPTY_FLATPAK: &str = "No hay aplicaciones Flatpak ni cambios guardados.";
+pub const EMPTY_JOURNAL: &str = "El diario está vacío: Calisto no ha hecho cambios.";
+pub const NO_JOURNAL_DIR: &str =
+    "no se encuentra el directorio de datos de Flatpak ni el de estado";
+pub const NOTHING_TO_UNDO: &str = "No hay cambios que deshacer.";
+pub const NO_SESSION_BUS: &str = "este cambio toca el almacén de permisos y no hay bus de sesión; vuelve a intentarlo en una sesión";
+
+pub fn undone(id: &str, new_id: &str) -> String {
+    format!("Deshecho {id} (anotado como {new_id}).")
+}
+
+pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
+    use calisto_proto::Reason;
+    let why = match reason {
+        Some(Reason::ChangedSince) => "el destino cambió después; no se toca nada",
+        Some(Reason::InvalidTarget) => "no existe, ya está deshecho o su contenido ya no se guarda",
+        Some(Reason::TooLarge) => "el archivo es demasiado grande",
+        Some(Reason::Disabled) => "las acciones están desactivadas",
+        Some(Reason::Bus) => NO_SESSION_BUS,
+        Some(Reason::Io) | None => "error de lectura o escritura",
+    };
+    format!("No se pudo deshacer {id}: {why}.")
+}
+
 pub const EMPTY_REVIEWS: &str = "No hay paquetes del AUR instalados.";
 
 pub const HEAD_VULNS: [&str; 5] = ["Paquete", "Instalado", "Arreglo", "Gravedad", "Aviso"];
@@ -122,6 +149,8 @@ pub const HEAD_SERVICES: [&str; 6] = [
     "Qué hace",
 ];
 pub const HEAD_DRIFT: [&str; 3] = ["Cuándo", "Qué", "Detalle"];
+pub const HEAD_FLATPAK: [&str; 4] = ["Aplicación", "Estado", "Cambios tuyos", "Amplios"];
+pub const HEAD_JOURNAL: [&str; 4] = ["Id", "Cuándo", "Qué", "Estado"];
 pub const HEAD_REVIEWS: [&str; 4] = ["Paquete", "Instalado", "Aprobado", "Estado"];
 
 #[must_use]
@@ -593,5 +622,32 @@ pub mod aur {
 
     pub fn setup_too_big(path: &str) -> String {
         format!("{path} es demasiado grande o no se puede leer")
+    }
+}
+
+pub const JOURNAL_APPLIED: &str = "aplicado";
+pub const JOURNAL_KEPT: &str = "aplicado, sin contenido previo";
+pub const JOURNAL_UNDONE: &str = "deshecho";
+
+pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
+    use calisto_proto::ActionKind;
+    match kind {
+        ActionKind::FlatpakEntry => "Permiso Flatpak",
+        ActionKind::FlatpakBus => "Bus Flatpak",
+        ActionKind::FlatpakEnv => "Entorno Flatpak",
+        ActionKind::FlatpakReset => "Restablecer Flatpak",
+        ActionKind::PortalSet => "Permiso del portal",
+        ActionKind::PortalDelete => "Quitar permiso del portal",
+        ActionKind::DriftAck => "Cambio visto",
+    }
+}
+
+pub fn flatpak_state(item: &calisto_proto::FlatpakItem) -> &'static str {
+    if item.key == "global" {
+        "global"
+    } else if item.installed {
+        "instalada"
+    } else {
+        "sobrante"
     }
 }

@@ -78,6 +78,13 @@ pub fn collect_flatpak_items(installations: &[PathBuf], overrides: &Path) -> Vec
     items
 }
 
+/// One read of the user's installations and overrides, for the command line.
+#[must_use]
+pub fn collect_flatpak_once() -> Vec<FlatpakItem> {
+    let layout = Layout::discover();
+    collect_flatpak_items(&layout.installations, &layout.overrides)
+}
+
 pub struct FlatpakAppsSource;
 
 impl Source for FlatpakAppsSource {

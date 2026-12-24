@@ -13,6 +13,8 @@ pub enum Command {
     Area(Area),
     Watch(Vec<Area>),
     CheckConfig,
+    /// `calisto undo ID`; `None` is `undo --all`.
+    Undo(Option<String>),
     Aur(AurCommand),
     Version,
     Help,
@@ -115,6 +117,13 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     } else {
         command_of(&words, &setup_flags)?
     };
+    let command = match command {
+        Command::Undo(Some(_)) if all => {
+            return Err(ArgsError::UnexpectedArgument("--all".to_owned()));
+        }
+        Command::Undo(None) if !all => return Err(ArgsError::MissingValue("undo")),
+        other => other,
+    };
     Ok(Args {
         command,
         json,
@@ -194,6 +203,13 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
     }
     if let Some(flag) = setup_flags.first() {
         return Err(ArgsError::UnexpectedArgument(flag.clone()));
+    }
+    if first == "undo" {
+        return match rest {
+            [] => Ok(Command::Undo(None)),
+            [id] => Ok(Command::Undo(Some(id.clone()))),
+            [_, extra, ..] => Err(ArgsError::UnexpectedArgument(extra.clone())),
+        };
     }
     if first == "watch" {
         let mut areas = Vec::new();
@@ -281,6 +297,30 @@ mod tests {
         assert_eq!(
             parse("watch").unwrap().command,
             Command::Watch(Area::for_version(calisto_proto::PROTOCOL_VERSION))
+        );
+    }
+
+    #[test]
+    fn undo_takes_an_id_or_all() {
+        assert_eq!(
+            parse("undo j-000042").unwrap().command,
+            Command::Undo(Some("j-000042".to_owned()))
+        );
+        assert_eq!(parse("undo --all").unwrap().command, Command::Undo(None));
+        assert!(parse("undo").is_err());
+        assert!(parse("undo j-000042 --all").is_err());
+        assert!(parse("undo a b").is_err());
+    }
+
+    #[test]
+    fn journal_and_flatpak_are_areas() {
+        assert_eq!(
+            parse("journal --json").unwrap().command,
+            Command::Area(Area::Journal)
+        );
+        assert_eq!(
+            parse("flatpak").unwrap().command,
+            Command::Area(Area::Flatpak)
         );
     }
 

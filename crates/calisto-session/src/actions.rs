@@ -28,6 +28,23 @@ pub(crate) struct Job {
     pub(crate) reply: Sender<Message>,
 }
 
+/// The user's Flatpak directories and Calisto's state under `state_dir`. `None` without a data
+/// directory: a relative override path must never be built.
+#[must_use]
+pub fn user_roots(state_dir: &Path, enabled: bool) -> Option<Roots> {
+    let layout = Layout::discover();
+    if layout.overrides.as_os_str().is_empty() {
+        return None;
+    }
+    Some(Roots {
+        overrides: layout.overrides,
+        installations: layout.installations,
+        journal: state_dir.join("journal"),
+        drift_state: state_dir.join("drift.json"),
+        enabled,
+    })
+}
+
 /// What the worker acts on: the directories, the permission store and the switches.
 pub struct ActionsBackend {
     roots: Roots,
@@ -40,18 +57,8 @@ impl ActionsBackend {
     /// override path must never be built.
     #[must_use]
     pub fn discover(config: &Config, state_dir: &Path) -> Option<ActionsBackend> {
-        let layout = Layout::discover();
-        if layout.overrides.as_os_str().is_empty() {
-            return None;
-        }
         Some(ActionsBackend::new(
-            Roots {
-                overrides: layout.overrides,
-                installations: layout.installations,
-                journal: state_dir.join("journal"),
-                drift_state: state_dir.join("drift.json"),
-                enabled: config.actions.enabled,
-            },
+            user_roots(state_dir, config.actions.enabled)?,
             Arc::new(DbusPortalStore::default()),
             PathBuf::from(KILL_SWITCH),
         ))

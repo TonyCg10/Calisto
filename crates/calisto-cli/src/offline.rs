@@ -26,6 +26,11 @@ const AREAS: [Area; 7] = [
     Area::Reviews,
 ];
 
+/// The user's roots with actions on: the command line reads and undoes with the service stopped.
+pub fn journal_roots() -> Option<calisto_core::Roots> {
+    calisto_session::user_roots(&state_dir()?, true)
+}
+
 fn values<T: Serialize>(items: &[T]) -> Vec<Value> {
     items
         .iter()
@@ -70,8 +75,13 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         Area::Reviews => reviews::collect_reviews_once()
             .map(|items| values(&items))
             .map_err(failed),
-        // Read in the delivery's last chunk.
-        Area::Flatpak | Area::Journal => Err("not available offline yet".to_owned()),
+        Area::Flatpak => Ok(values(
+            &calisto_session::sources::flatpak_apps::collect_flatpak_once(),
+        )),
+        Area::Journal => {
+            let roots = journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
+            Ok(values(&calisto_core::list_journal(&roots)))
+        }
     }
 }
 

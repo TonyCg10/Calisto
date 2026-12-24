@@ -172,7 +172,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "calisto-aur"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "calisto-core",
  "rustix",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "calisto-aur",
  "calisto-core",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "calisto-proto",
  "rustix",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-session"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "calisto-aur",
  "calisto-core",

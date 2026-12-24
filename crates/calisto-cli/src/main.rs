@@ -22,6 +22,7 @@ use calisto_proto::{
 use serde_json::Value;
 
 use args::{Args, Command, parse_args};
+use calisto_proto::ResultStatus;
 use client::{ClientError, request, request_line, subscribe, subscribe_lines};
 use views::{RenderOptions, StatusParts};
 
@@ -51,6 +52,47 @@ fn check_config(config: Option<&Path>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(&copy::config_invalid(&e)),
+    }
+}
+
+/// Undoes `target` (or every original change, newest first); the lines to print, or the failure.
+fn undo_ids(
+    roots: &calisto_core::Roots,
+    portal: &dyn calisto_core::PortalStore,
+    target: Option<&str>,
+    now: &str,
+) -> Result<Vec<String>, String> {
+    let ids = match target {
+        Some(id) => vec![id.to_owned()],
+        None => calisto_core::undoable_originals(roots),
+    };
+    if ids.is_empty() {
+        return Ok(vec![copy::NOTHING_TO_UNDO.to_owned()]);
+    }
+    let mut lines = Vec::new();
+    for id in ids {
+        let result = calisto_core::undo_journal(&id, roots, portal, now);
+        if result.status != ResultStatus::Applied {
+            return Err(copy::undo_refused(&id, result.reason));
+        }
+        lines.push(copy::undone(&id, result.undo_id.as_deref().unwrap_or("-")));
+    }
+    Ok(lines)
+}
+
+/// `calisto undo ID` and `undo --all`: the journal and the files are read here, so the service may be stopped.
+fn undo_command(target: Option<&str>) -> ExitCode {
+    let Some(roots) = offline::journal_roots() else {
+        return fail(copy::NO_JOURNAL_DIR);
+    };
+    let portal = calisto_session::DbusPortalStore::default();
+    let now = calisto_core::rfc3339(SystemTime::now());
+    match undo_ids(&roots, &portal, target, &now) {
+        Ok(lines) => {
+            lines.iter().for_each(|line| println!("{line}"));
+            ExitCode::SUCCESS
+        }
+        Err(message) => fail(&message),
     }
 }
 
@@ -240,6 +282,18 @@ fn talk(args: &Args) -> Result<(), Failure> {
             };
             live(result, copy::WATCH_NEEDS_SERVICE)
         }
+        (Command::Area(Area::Journal), json) => {
+            let items = offline::read_area(Area::Journal).map_err(|_| ClientError::NoSocket)?;
+            if json {
+                println!("{}", Value::Array(items));
+            } else {
+                println!(
+                    "{}",
+                    views::render_area(Area::Journal, &items, &options).unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
         (Command::Status | Command::Area(Area::Overview), true) => live(
             request_line(&socket?, &get(Area::Overview)).map(|line| print_line(&line)),
             copy::JSON_NEEDS_SERVICE,
@@ -272,7 +326,14 @@ fn talk(args: &Args) -> Result<(), Failure> {
             }
             Ok(())
         }
-        (Command::CheckConfig | Command::Version | Command::Help | Command::Aur(_), _) => Ok(()),
+        (
+            Command::CheckConfig
+            | Command::Version
+            | Command::Help
+            | Command::Aur(_)
+            | Command::Undo(_),
+            _,
+        ) => Ok(()),
     }
 }
 
@@ -299,11 +360,110 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::CheckConfig => check_config(args.config.as_deref()),
+        Command::Undo(ref target) => undo_command(target.as_deref()),
         Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(Failure::Client(e)) => fail(&e.to_string()),
             Err(Failure::NeedsService(why)) => fail(why),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use calisto_core::{PortalStore, Roots, run_actions};
+    use calisto_proto::{Action, EntryState, Permission, Reason};
+
+    use super::*;
+
+    struct NoBus;
+
+    impl PortalStore for NoBus {
+        fn lookup(&self, _: &str, _: &str) -> Result<BTreeMap<String, Vec<String>>, Reason> {
+            Err(Reason::Bus)
+        }
+        fn set(&self, _: &str, _: &str, _: &str, _: &[String]) -> Result<(), Reason> {
+            Err(Reason::Bus)
+        }
+        fn delete(&self, _: &str, _: &str, _: &str) -> Result<(), Reason> {
+            Err(Reason::Bus)
+        }
+    }
+
+    fn roots(tag: &str) -> Roots {
+        let base: PathBuf =
+            std::env::temp_dir().join(format!("calisto-cli-undo-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        Roots {
+            overrides: base.join("overrides"),
+            installations: Vec::new(),
+            journal: base.join("state/journal"),
+            drift_state: base.join("state/drift.json"),
+            enabled: true,
+        }
+    }
+
+    fn grant(app: &str) -> Action {
+        Action::FlatpakEntry {
+            app: app.to_owned(),
+            permission: Permission::Filesystems,
+            entry: "home".to_owned(),
+            mode: None,
+            state: EntryState::Grant,
+        }
+    }
+
+    #[test]
+    fn undo_restores_the_file_with_the_service_stopped() {
+        let roots = roots("one");
+        let result = run_actions(
+            &[grant("com.example.Chat")],
+            false,
+            &roots,
+            &NoBus,
+            "2026-12-24T10:00:00Z",
+        );
+        let id = result.undo_id.expect("a record");
+        let lines = undo_ids(&roots, &NoBus, Some(&id), "2026-12-24T10:01:00Z").expect("undone");
+        assert!(lines[0].contains(&id));
+        assert!(!roots.overrides.join("com.example.Chat").exists());
+        let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
+    }
+
+    #[test]
+    fn undo_all_walks_originals_newest_first_and_skips_undos() {
+        let roots = roots("all");
+        for app in ["com.example.A", "com.example.B"] {
+            let _ = run_actions(&[grant(app)], false, &roots, &NoBus, "2026-12-24T10:00:00Z");
+        }
+        let lines = undo_ids(&roots, &NoBus, None, "2026-12-24T10:01:00Z").expect("undone");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("j-000002"), "{lines:?}");
+        assert!(!roots.overrides.join("com.example.A").exists());
+        let again = undo_ids(&roots, &NoBus, None, "2026-12-24T10:02:00Z").expect("nothing");
+        assert_eq!(again, [copy::NOTHING_TO_UNDO]);
+        let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
+    }
+
+    #[test]
+    fn a_portal_effect_without_a_bus_says_so_in_one_line() {
+        let roots = roots("bus");
+        let result = run_actions(
+            &[grant("com.example.Chat")],
+            false,
+            &roots,
+            &NoBus,
+            "2026-12-24T10:00:00Z",
+        );
+        assert!(result.undo_id.is_some());
+        let refused = undo_ids(&roots, &NoBus, Some("j-999999"), "2026-12-24T10:01:00Z")
+            .expect_err("unknown id");
+        assert!(refused.contains("j-999999"));
+        assert!(copy::undo_refused("j-000001", Some(Reason::Bus)).contains("bus de sesión"));
+        let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
     }
 }

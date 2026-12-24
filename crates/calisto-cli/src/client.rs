@@ -42,8 +42,18 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
 }
 
 fn send(stream: &mut UnixStream, request: &Request) -> Result<(), ClientError> {
+    let areas: Vec<Area> = match request {
+        Request::Get { area } => vec![*area],
+        Request::Subscribe { areas } => areas.clone(),
+        _ => Vec::new(),
+    };
+    // Version 1 unless an area needs version 2.
+    let version = areas
+        .iter()
+        .map(|area| area.min_version())
+        .fold(PROTOCOL_VERSION, u32::max);
     let line = encode_request(&RequestEnvelope {
-        version: PROTOCOL_VERSION,
+        version,
         request: request.clone(),
     });
     stream.write_all(&line).map_err(ClientError::Io)
