@@ -1,10 +1,10 @@
 //! Portal permission store over D-Bus: read the grant tables and wait for `Changed`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::sync::mpsc::Sender;
 use std::thread;
 
+use super::SourceError;
 use calisto_core::{PORTAL_TABLES, portal_items};
 use calisto_proto::PermissionItem;
 use zbus::blocking::{Connection, MessageIterator};
@@ -15,17 +15,6 @@ const PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 /// Ids read per table and applications kept per id; the store is not ours to trust.
 const MAX_IDS: usize = 1024;
 const MAX_APPS: usize = 256;
-
-#[derive(Debug)]
-pub struct SourceError(String);
-
-impl fmt::Display for SourceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for SourceError {}
 
 fn list(connection: &Connection, table: &str) -> Result<Vec<String>, zbus::Error> {
     let reply = connection.call_method(Some(STORE), PATH, Some(STORE), "List", &(table,))?;

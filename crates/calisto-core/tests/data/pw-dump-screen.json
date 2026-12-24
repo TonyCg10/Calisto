@@ -1,0 +1,7 @@
+[
+  {"id": 33, "type": "PipeWire:Interface:Client", "info": {"props": {"application.name": "Share", "application.process.id": 4503, "application.process.binary": "sharer"}}},
+  {"id": 20, "type": "PipeWire:Interface:Client", "info": {"props": {"application.name": "xdg-desktop-portal-example", "application.process.id": 900, "application.process.binary": "xdg-desktop-portal-example"}}},
+  {"id": 43, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Video/Source", "client.id": 20, "node.name": "screencast.example"}}},
+  {"id": 52, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Input/Video", "client.id": 33, "node.name": "sharer.video"}}},
+  {"id": 62, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 43, "input-node-id": 52, "state": "active"}}
+]

@@ -3,6 +3,7 @@
 pub mod config;
 pub mod flatpak;
 pub mod identity;
+pub mod pipewire;
 pub mod portal;
 pub mod protected;
 pub mod store;
@@ -17,6 +18,7 @@ pub use flatpak::{
     orphan_item, parse_keyfile,
 };
 pub use identity::{Identity, identify};
+pub use pipewire::{Graph, SensorUse, parse_stream};
 pub use portal::{PORTAL_TABLES, portal_items};
 pub use protected::is_protected;
 pub use store::{AreaStore, Replaced, to_entries};

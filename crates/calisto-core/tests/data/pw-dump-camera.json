@@ -1,0 +1,6 @@
+[
+  {"id": 32, "type": "PipeWire:Interface:Client", "info": {"props": {"application.name": "Meeting", "application.process.id": "4402", "application.process.binary": "meeting"}}},
+  {"id": 40, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Video/Source", "node.name": "camera.example", "node.description": "Example camera"}}},
+  {"id": 51, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Input/Video", "client.id": 32, "node.name": "meeting.video"}}},
+  {"id": 61, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 40, "input-node-id": 51, "state": "paused"}}
+]

@@ -2,10 +2,25 @@
 
 use calisto_core::Config;
 
-pub mod flatpak;
-pub mod portal;
+use std::fmt;
 
 use crate::Source;
+
+pub mod flatpak;
+pub mod portal;
+pub mod sensors;
+
+/// A source's collection failed; the text is a diagnostic, not words for a person.
+#[derive(Debug)]
+pub struct SourceError(pub(crate) String);
+
+impl fmt::Display for SourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SourceError {}
 
 /// Sources for this configuration. Each area chunk adds its line below; an area with no
 /// source is reported `unavailable` rather than left `starting`.
@@ -18,7 +33,10 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // vulnerabilities: advisories (security tracker, arch-audit-style matching)
     // drift:       baseline and setuid scan
     // overview:    folds the others; added last
-    vec![Box::new(flatpak::PermissionsSource)]
+    vec![
+        Box::new(flatpak::PermissionsSource),
+        Box::new(sensors::SensorsSource),
+    ]
 }
 
 #[cfg(test)]
