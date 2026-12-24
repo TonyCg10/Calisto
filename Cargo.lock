@@ -204,6 +204,7 @@ dependencies = [
  "calisto-core",
  "calisto-proto",
  "rustix",
+ "serde",
  "serde_json",
  "zbus",
 ]

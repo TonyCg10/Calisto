@@ -2,8 +2,10 @@
 
 pub mod advisories;
 pub mod config;
+pub mod drift;
 pub mod flatpak;
 pub mod identity;
+pub mod overview;
 pub mod pipewire;
 pub mod portal;
 pub mod procnet;
@@ -18,11 +20,15 @@ pub use config::{
     Config, ConfigError, DriftConfig, NoticeConfig, SensorConfig, VulnConfig, load_config,
     parse_config,
 };
+pub use drift::{
+    Baseline, Observed, Stored, advance, diff, expire, listener_key, merge, read_state, write_state,
+};
 pub use flatpak::{
     EffectivePermission, KeyFile, effective, flatpak_app, flatpak_items, is_broad, is_valid_app_id,
     orphan_item, parse_keyfile,
 };
 pub use identity::{Identity, identify};
+pub use overview::overview;
 pub use pipewire::{Graph, SensorUse, parse_stream};
 pub use portal::{PORTAL_TABLES, portal_items};
 pub use procnet::{BoundSocket, exposure, listener_items, parse_tcp, parse_udp};

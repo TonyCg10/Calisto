@@ -12,6 +12,8 @@ calisto-proto = { path = "../calisto-proto" }
 calisto-core = { path = "../calisto-core" }
 # serde_json: area items travel between sources and the broker as JSON values.
 serde_json.workspace = true
+# serde: the noticed-keys state file and trait bounds on state files read from disk.
+serde.workspace = true
 # rustix: process-group signals for children and getuid, without unsafe.
 rustix.workspace = true
 

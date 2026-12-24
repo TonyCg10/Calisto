@@ -1,0 +1,261 @@
+//! The overview: counts folded from every area's current items.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime};
+
+use calisto_proto::{
+    Area, AreaState, DriftItem, Exposure, ListenerItem, OverviewDrift, OverviewItem,
+    OverviewListeners, OverviewPermissions, OverviewSensors, OverviewServices,
+    OverviewVulnerabilities, PermSource, PermissionItem, Scope, SensorItem, SensorKind,
+    ServiceItem, VulnerabilityItem,
+};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::time::parse_rfc3339;
+
+const DAY: Duration = Duration::from_secs(24 * 3600);
+
+/// The items of `area` when it is ready; an item that does not parse is skipped.
+fn ready<T: DeserializeOwned>(
+    states: &BTreeMap<Area, (AreaState, Vec<Value>)>,
+    area: Area,
+) -> Option<Vec<T>> {
+    let (state, items) = states.get(&area)?;
+    (*state == AreaState::Ready).then(|| {
+        items
+            .iter()
+            .filter_map(|value| serde_json::from_value(value.clone()).ok())
+            .collect()
+    })
+}
+
+fn count<T>(items: &[T], keep: impl Fn(&T) -> bool) -> u32 {
+    u32::try_from(items.iter().filter(|item| keep(item)).count()).unwrap_or(u32::MAX)
+}
+
+/// Counts for `calisto status` and the shell. `cache_as_of` is when the advisory list was
+/// fetched: the date shown when there are no findings. A count is `None` when its area is not
+/// ready.
+#[must_use]
+pub fn overview(
+    states: &BTreeMap<Area, (AreaState, Vec<Value>)>,
+    now: SystemTime,
+    cache_as_of: Option<&str>,
+) -> OverviewItem {
+    let vulnerabilities = ready::<VulnerabilityItem>(states, Area::Vulnerabilities);
+    let sensors = ready::<SensorItem>(states, Area::Sensors);
+    let listeners = ready::<ListenerItem>(states, Area::Listeners);
+    let permissions = ready::<PermissionItem>(states, Area::Permissions);
+    let drift = ready::<DriftItem>(states, Area::Drift);
+    let services = ready::<ServiceItem>(states, Area::Services);
+
+    let sensor_count = |kind: SensorKind| {
+        sensors
+            .as_deref()
+            .map(|items| count(items, |item| item.kind == kind))
+    };
+    let exposure_count = |exposure: Exposure| {
+        listeners
+            .as_deref()
+            .map(|items| count(items, |item| item.exposure == exposure))
+    };
+    let at_boot = |scope: Scope| {
+        services
+            .as_deref()
+            .map(|items| count(items, |item| item.scope == scope && item.at_boot))
+    };
+    let newest = vulnerabilities.as_deref().map(|items| {
+        items
+            .iter()
+            .map(|item| item.data_as_of.as_str())
+            .max()
+            .map(str::to_owned)
+            .or_else(|| cache_as_of.map(str::to_owned))
+    });
+    OverviewItem {
+        key: OverviewItem::KEY.to_owned(),
+        vulnerabilities: OverviewVulnerabilities {
+            total: vulnerabilities
+                .as_deref()
+                .map(|items| count(items, |_| true)),
+            fixable: vulnerabilities
+                .as_deref()
+                .map(|items| count(items, |item| item.fixed.is_some())),
+            data_as_of: newest.flatten(),
+        },
+        sensors: OverviewSensors {
+            camera: sensor_count(SensorKind::Camera),
+            microphone: sensor_count(SensorKind::Microphone),
+            screen: sensor_count(SensorKind::Screen),
+        },
+        listeners: OverviewListeners {
+            any: exposure_count(Exposure::Any),
+            lan: exposure_count(Exposure::Lan),
+            loopback: exposure_count(Exposure::Loopback),
+        },
+        permissions: OverviewPermissions {
+            broad: permissions.as_deref().map(|items| {
+                let apps: BTreeSet<(String, &str)> = items
+                    .iter()
+                    .filter(|item| item.broad)
+                    .map(|item| (format!("{:?}", item.app.kind), item.app.id.as_str()))
+                    .collect();
+                u32::try_from(apps.len()).unwrap_or(u32::MAX)
+            }),
+            orphan: permissions.as_deref().map(|items| {
+                count(items, |item| {
+                    item.source == PermSource::Flatpak
+                        && item.permission == "override"
+                        && !item.installed
+                })
+            }),
+        },
+        drift: OverviewDrift {
+            last_day: drift.as_deref().map(|items| {
+                count(items, |item| {
+                    parse_rfc3339(&item.first_seen)
+                        .is_some_and(|seen| now.duration_since(seen).map_or(true, |age| age <= DAY))
+                })
+            }),
+        },
+        services: OverviewServices {
+            system_at_boot: at_boot(Scope::System),
+            user_at_boot: at_boot(Scope::User),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn states(
+        entries: Vec<(Area, AreaState, Vec<Value>)>,
+    ) -> BTreeMap<Area, (AreaState, Vec<Value>)> {
+        entries
+            .into_iter()
+            .map(|(area, state, items)| (area, (state, items)))
+            .collect()
+    }
+
+    fn drift_json(key: &str, first_seen: &str) -> Value {
+        json!({"key": key, "kind": "unit_added", "subject": "s", "detail": "", "first_seen": first_seen})
+    }
+
+    fn app(id: &str) -> Value {
+        json!({"kind": "flatpak", "id": id, "name": id, "exe": null, "unit": null, "package": null})
+    }
+
+    fn perm(key: &str, id: &str, permission: &str, broad: bool, installed: bool) -> Value {
+        json!({"key": key, "app": app(id), "source": "flatpak", "permission": permission,
+               "value": [], "set_by": "user", "broad": broad, "installed": installed})
+    }
+
+    #[test]
+    fn overview_counts_are_null_for_an_unready_area() {
+        let item = overview(
+            &states(vec![
+                (Area::Sensors, AreaState::Unavailable, vec![]),
+                (Area::Drift, AreaState::Ready, vec![]),
+            ]),
+            SystemTime::UNIX_EPOCH,
+            None,
+        );
+        assert_eq!(item.key, "overview");
+        assert_eq!(item.sensors.camera, None);
+        assert_eq!(item.listeners.any, None, "an area never seen");
+        assert_eq!(item.vulnerabilities.total, None);
+        assert_eq!(item.vulnerabilities.data_as_of, None);
+        assert_eq!(item.drift.last_day, Some(0));
+        let json = serde_json::to_value(&item).unwrap_or_default();
+        assert!(json["sensors"]["camera"].is_null());
+    }
+
+    #[test]
+    fn drift_last_day_counts_only_the_last_24_hours() {
+        let now = parse_rfc3339("2026-12-24T12:00:00Z").unwrap_or(SystemTime::UNIX_EPOCH);
+        let item = overview(
+            &states(vec![(
+                Area::Drift,
+                AreaState::Ready,
+                vec![
+                    drift_json("a", "2026-12-24T11:00:00Z"),
+                    drift_json("b", "2026-12-23T12:00:00Z"),
+                    drift_json("c", "2026-12-23T11:59:59Z"),
+                    drift_json("d", "2026-12-01T00:00:00Z"),
+                ],
+            )]),
+            now,
+            None,
+        );
+        assert_eq!(item.drift.last_day, Some(2));
+    }
+
+    #[test]
+    fn counts_follow_each_area() {
+        let vuln = |key: &str, fixed: Value, as_of: &str| {
+            json!({"key": key, "package": "p", "installed": "1", "fixed": fixed,
+                   "severity": "high", "kinds": [], "advisories": [], "source": "arch_tracker",
+                   "data_as_of": as_of})
+        };
+        let svc = |key: &str, scope: &str, at_boot: bool| {
+            json!({"key": key, "unit": key, "scope": scope, "description": "", "package": null,
+                   "enabled": "enabled", "active": "active", "at_boot": at_boot,
+                   "required_by": [], "listens": [], "protected": false})
+        };
+        let item = overview(
+            &states(vec![
+                (
+                    Area::Vulnerabilities,
+                    AreaState::Ready,
+                    vec![
+                        vuln("a", json!("2"), "2026-12-23T00:00:00Z"),
+                        vuln("b", Value::Null, "2026-12-24T00:00:00Z"),
+                    ],
+                ),
+                (
+                    Area::Services,
+                    AreaState::Ready,
+                    vec![
+                        svc("s1", "system", true),
+                        svc("s2", "user", true),
+                        svc("s3", "system", false),
+                    ],
+                ),
+                (
+                    Area::Permissions,
+                    AreaState::Ready,
+                    vec![
+                        perm("1", "a.b.C", "filesystems", true, true),
+                        perm("2", "a.b.C", "sockets", true, true),
+                        perm("flatpak:x:override", "x.y.Z", "override", false, false),
+                    ],
+                ),
+            ]),
+            SystemTime::UNIX_EPOCH,
+            Some("2026-01-01T00:00:00Z"),
+        );
+        assert_eq!(item.vulnerabilities.total, Some(2));
+        assert_eq!(item.vulnerabilities.fixable, Some(1));
+        assert_eq!(
+            item.vulnerabilities.data_as_of.as_deref(),
+            Some("2026-12-24T00:00:00Z")
+        );
+        assert_eq!(item.services.system_at_boot, Some(1));
+        assert_eq!(item.services.user_at_boot, Some(1));
+        assert_eq!(item.permissions.broad, Some(1));
+        assert_eq!(item.permissions.orphan, Some(1));
+        let none = overview(
+            &states(vec![(Area::Vulnerabilities, AreaState::Ready, vec![])]),
+            SystemTime::UNIX_EPOCH,
+            Some("2026-01-01T00:00:00Z"),
+        );
+        assert_eq!(none.vulnerabilities.total, Some(0));
+        assert_eq!(
+            none.vulnerabilities.data_as_of.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+    }
+}

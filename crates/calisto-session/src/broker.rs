@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use calisto_core::{AreaStore, Replaced, to_entries};
 use calisto_proto::{
-    Area, Hello, Item, MAX_MESSAGE_BYTES, Message, Mode, PROTOCOL_VERSION, SUPPORTED_VERSIONS,
-    encode_message,
+    Area, AreaState, Hello, Item, MAX_MESSAGE_BYTES, Message, Mode, PROTOCOL_VERSION,
+    SUPPORTED_VERSIONS, encode_message,
 };
 use serde_json::Value;
 
@@ -17,6 +17,12 @@ const GET_WAIT: Duration = Duration::from_secs(2);
 
 /// One encoded message line, shared by every subscriber it goes to.
 pub(crate) type Line = Arc<Vec<u8>>;
+
+/// What a tap receives: an area, its state and all its current items (none unless `ready`).
+pub type TapMessage = (Area, AreaState, Vec<Value>);
+
+/// Messages a tap may have waiting; past this the broker drops it rather than wait.
+const TAP_QUEUE: usize = 64;
 
 pub(crate) enum Command {
     Publish {
@@ -47,6 +53,9 @@ pub(crate) enum Command {
         queue: SyncSender<Line>,
     },
     Drop(u64),
+    Tap {
+        queue: SyncSender<TapMessage>,
+    },
     Count {
         reply: Sender<usize>,
     },
@@ -89,6 +98,28 @@ impl Publisher {
     pub fn disabled(&self, area: Area) {
         let _ = self.tx.send(Command::Disabled { area });
     }
+
+    /// A feed of every area's whole current list: the state of each area now, then one message
+    /// after each change. A reader that falls 64 messages behind is dropped (one line on
+    /// stderr) and its receiver disconnects; call `tap` again to resynchronise.
+    #[must_use]
+    pub fn tap(&self) -> Receiver<TapMessage> {
+        let (queue, receiver) = mpsc::sync_channel(TAP_QUEUE);
+        let _ = self.tx.send(Command::Tap { queue });
+        receiver
+    }
+}
+
+/// False when the tap is gone or too far behind; a slow one is reported once.
+fn deliver(queue: &SyncSender<TapMessage>, message: TapMessage) -> bool {
+    match queue.try_send(message) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
+            crate::log::warn("a tap fell behind and was dropped");
+            false
+        }
+        Err(TrySendError::Disconnected(_)) => false,
+    }
 }
 
 struct Subscriber {
@@ -107,6 +138,7 @@ struct Broker {
     stores: BTreeMap<Area, AreaStore>,
     subscribers: Vec<Subscriber>,
     pending: Vec<PendingGet>,
+    taps: Vec<SyncSender<TapMessage>>,
 }
 
 pub(crate) fn run(rx: &Receiver<Command>) {
@@ -117,6 +149,7 @@ pub(crate) fn run(rx: &Receiver<Command>) {
             .collect(),
         subscribers: Vec::new(),
         pending: Vec::new(),
+        taps: Vec::new(),
     };
     loop {
         broker.expire_pending(Instant::now());
@@ -173,6 +206,7 @@ impl Broker {
             }
             Command::Get { area, reply } => self.get(area, reply),
             Command::Subscribe { id, areas, queue } => self.subscribe(id, areas, queue),
+            Command::Tap { queue } => self.tap(queue),
             Command::Drop(id) => self.subscribers.retain(|s| s.id != id),
             Command::Count { reply } => {
                 let _ = reply.send(self.subscribers.len());
@@ -221,6 +255,7 @@ impl Broker {
             }
         };
         self.broadcast(area, &message);
+        self.feed_taps(area);
         self.resolve_pending(area);
     }
 
@@ -230,7 +265,34 @@ impl Broker {
             let message = status_message(store, area);
             self.broadcast(area, &message);
         }
+        self.feed_taps(area);
         self.resolve_pending(area);
+    }
+
+    fn tap_message(&self, area: Area) -> Option<TapMessage> {
+        let store = self.stores.get(&area)?;
+        Some((area, store.state(), store.items()))
+    }
+
+    fn feed_taps(&mut self, area: Area) {
+        if self.taps.is_empty() {
+            return;
+        }
+        let Some(message) = self.tap_message(area) else {
+            return;
+        };
+        self.taps.retain(|queue| deliver(queue, message.clone()));
+    }
+
+    fn tap(&mut self, queue: SyncSender<TapMessage>) {
+        for area in Area::ALL {
+            if let Some(message) = self.tap_message(area) {
+                if !deliver(&queue, message) {
+                    return;
+                }
+            }
+        }
+        self.taps.push(queue);
     }
 
     fn broadcast(&mut self, area: Area, message: &Message) {
@@ -715,5 +777,47 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_tap_gets_the_current_state_then_each_change() {
+        let (_tmp, service) = start(vec![idle(Area::Sensors)]);
+        let publisher = service.publisher();
+        publisher.publish(&[sensor("pw:1", 1, 1)]);
+        let tap = publisher.tap();
+        let mut states = BTreeMap::new();
+        for _ in 0..Area::ALL.len() {
+            let (area, state, items) = tap.recv_timeout(Duration::from_secs(5)).expect("initial");
+            states.insert(area, (state, items.len()));
+        }
+        assert_eq!(states[&Area::Sensors], (AreaState::Ready, 1));
+        assert_eq!(states[&Area::Drift].0, AreaState::Unavailable);
+        publisher.publish(&[sensor("pw:1", 1, 1), sensor("pw:2", 2, 1)]);
+        let (area, state, items) = tap.recv_timeout(Duration::from_secs(5)).expect("change");
+        assert_eq!(
+            (area, state, items.len()),
+            (Area::Sensors, AreaState::Ready, 2)
+        );
+        publisher.unavailable(Area::Sensors, "gone");
+        let (_, state, items) = tap.recv_timeout(Duration::from_secs(5)).expect("state");
+        assert_eq!((state, items.len()), (AreaState::Unavailable, 0));
+    }
+
+    #[test]
+    fn a_stuck_tap_is_dropped_and_the_broker_keeps_working() {
+        let (_tmp, service) = start(vec![idle(Area::Sensors)]);
+        let publisher = service.publisher();
+        let tap = publisher.tap();
+        for n in 0..200 {
+            publisher.publish(&[sensor("pw:1", n, 1)]);
+        }
+        let Message::Hello(_) = ask(&service, Request::Hello) else {
+            panic!("broker stuck")
+        };
+        let mut received = 0;
+        while tap.recv_timeout(Duration::from_millis(200)).is_ok() {
+            received += 1;
+        }
+        assert!(received <= super::TAP_QUEUE, "{received}");
     }
 }
