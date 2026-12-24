@@ -1,0 +1,4 @@
+{"version":1,"request":{"type":"hello"}}
+{"version":1,"request":{"type":"get","area":"sensors"}}
+{"version":1,"request":{"type":"subscribe","areas":["sensors","listeners"]}}
+{"version":1,"message":{"type":"hello","service":"calisto-session","calisto_version":"0.1.0","supported_versions":[1],"mode":"observe","areas":{"overview":{"state":"ready"},"vulnerabilities":{"state":"unavailable","reason":"advisory list not fetched"},"services":{"state":"ready"},"listeners":{"state":"ready","detail":"own_only"},"sensors":{"state":"ready"},"permissions":{"state":"starting"},"drift":{"state":"disabled"}}}}

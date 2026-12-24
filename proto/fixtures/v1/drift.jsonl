@@ -1,0 +1,1 @@
+{"version":1,"message":{"type":"snapshot","area":"drift","revision":2,"truncated":false,"items":[{"key":"unit_enabled:system:example.service","kind":"unit_enabled","subject":"example.service","detail":"enabled, starts at boot","first_seen":"2026-12-24T09:15:00Z"}]}}

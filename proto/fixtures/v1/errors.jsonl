@@ -1,0 +1,6 @@
+{"version":1,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 7; supported version is 1","supported_versions":[1]}}
+{"version":1,"message":{"type":"error","code":"invalid_request","message":"unknown field"}}
+{"version":1,"message":{"type":"error","code":"unknown_area","message":"no area named sensor"}}
+{"version":1,"message":{"type":"error","code":"unavailable","message":"area sensors is not ready"}}
+{"version":1,"message":{"type":"error","code":"unauthorized","message":"polkit refused the request"}}
+{"version":1,"message":{"type":"error","code":"busy","message":"too many connections"}}

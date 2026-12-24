@@ -1,0 +1,3 @@
+{"version":1,"request":{"type":"get","area":"vulnerabilities"}}
+{"version":1,"message":{"type":"snapshot","area":"vulnerabilities","revision":2,"truncated":false,"items":[{"key":"AVG-0000:examplepkg","package":"examplepkg","installed":"1.2.3-1","fixed":"1.2.4-1","severity":"high","kinds":["arbitrary code execution"],"advisories":["CVE-2026-00000"],"source":"arch_tracker","data_as_of":"2026-12-23T00:00:00Z"},{"key":"AVG-0001:otherpkg","package":"otherpkg","installed":"2.0-1","fixed":null,"severity":"unknown","kinds":["denial of service"],"advisories":[],"source":"arch_tracker","data_as_of":"2026-12-23T00:00:00Z"}]}}
+{"version":1,"message":{"type":"unavailable","area":"vulnerabilities","revision":3,"reason":"advisory list not fetched"}}

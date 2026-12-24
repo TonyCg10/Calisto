@@ -1,0 +1,209 @@
+//! Requests and their decoding: version probe first, then strict fields.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    Area, ErrorCode, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS, ProtocolError, SUPPORTED_VERSIONS,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    Hello,
+    Get { area: Area },
+    Subscribe { areas: Vec<Area> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RequestEnvelope {
+    pub version: u32,
+    pub request: Request,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEnvelope {
+    // Already checked by the probe.
+    #[allow(dead_code)]
+    version: u32,
+    request: RawRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum RawRequest {
+    // A struct variant: serde ignores deny_unknown_fields on unit variants.
+    Hello {},
+    Get { area: String },
+    Subscribe { areas: Vec<String> },
+}
+
+fn invalid(message: impl Into<String>) -> ProtocolError {
+    ProtocolError::new(ErrorCode::InvalidRequest, message)
+}
+
+fn area_of(name: &str) -> Result<Area, ProtocolError> {
+    Area::from_name(name).ok_or_else(|| {
+        ProtocolError::new(
+            ErrorCode::UnknownArea,
+            format!("no area named {}", crate::bound_text(name)),
+        )
+    })
+}
+
+/// Decodes one request line.
+///
+/// # Errors
+/// `invalid_request`, `incompatible_version` or `unknown_area`.
+pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    if line.len() > MAX_REQUEST_BYTES {
+        return Err(invalid("request is larger than 64 KiB"));
+    }
+    let probe: Value =
+        serde_json::from_slice(line).map_err(|e| invalid(format!("bad JSON: {e}")))?;
+    let version = probe
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("missing or non-numeric version"))?;
+    let supported = u32::try_from(version)
+        .ok()
+        .filter(|v| SUPPORTED_VERSIONS.contains(v));
+    let Some(version) = supported else {
+        return Err(ProtocolError::incompatible(version));
+    };
+    let raw: RawEnvelope =
+        serde_json::from_slice(line).map_err(|e| invalid(format!("bad request: {e}")))?;
+    let request = match raw.request {
+        RawRequest::Hello {} => Request::Hello,
+        RawRequest::Get { area } => Request::Get {
+            area: area_of(&area)?,
+        },
+        RawRequest::Subscribe { areas } => {
+            if areas.is_empty() || areas.len() > MAX_SUBSCRIBE_AREAS {
+                return Err(invalid("subscribe takes one to eight areas"));
+            }
+            let mut parsed: Vec<Area> = Vec::with_capacity(areas.len());
+            for name in &areas {
+                let area = area_of(name)?;
+                if parsed.contains(&area) {
+                    return Err(invalid("subscribe areas must be distinct"));
+                }
+                parsed.push(area);
+            }
+            Request::Subscribe { areas: parsed }
+        }
+    };
+    Ok(RequestEnvelope { version, request })
+}
+
+/// One line, ending in `\n`.
+#[must_use]
+pub fn encode_request(envelope: &RequestEnvelope) -> Vec<u8> {
+    let mut line = serde_json::to_vec(envelope).unwrap_or_default();
+    line.push(b'\n');
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code(line: &str) -> ProtocolError {
+        decode_request(line.as_bytes()).unwrap_err()
+    }
+
+    #[test]
+    fn version_is_probed_before_the_request() {
+        let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
+        assert_eq!(e.code, ErrorCode::IncompatibleVersion);
+        assert_eq!(e.supported_versions, vec![1]);
+    }
+
+    #[test]
+    fn valid_requests_decode() {
+        let r =
+            decode_request(br#"{"version":1,"request":{"type":"get","area":"sensors"}}"#).unwrap();
+        assert_eq!(
+            r.request,
+            Request::Get {
+                area: Area::Sensors
+            }
+        );
+        let r = decode_request(br#"{"version":1,"request":{"type":"hello"}}"#).unwrap();
+        assert_eq!(r.request, Request::Hello);
+    }
+
+    #[test]
+    fn unknown_field_is_refused() {
+        assert_eq!(
+            code(r#"{"version":1,"request":{"type":"hello","x":1}}"#).code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            code(r#"{"version":1,"extra":1,"request":{"type":"hello"}}"#).code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            code(r#"{"version":1,"request":{"type":"nonsense"}}"#).code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn unknown_area_has_its_own_code() {
+        assert_eq!(
+            code(r#"{"version":1,"request":{"type":"get","area":"sensor"}}"#).code,
+            ErrorCode::UnknownArea
+        );
+    }
+
+    #[test]
+    fn subscribe_refuses_none_nine_and_repeated_areas() {
+        assert_eq!(
+            code(r#"{"version":1,"request":{"type":"subscribe","areas":[]}}"#).code,
+            ErrorCode::InvalidRequest
+        );
+        let nine = vec!["sensors"; 9];
+        let line = format!(
+            r#"{{"version":1,"request":{{"type":"subscribe","areas":{}}}}}"#,
+            serde_json::to_string(&nine).unwrap()
+        );
+        assert_eq!(code(&line).code, ErrorCode::InvalidRequest);
+        assert_eq!(
+            code(r#"{"version":1,"request":{"type":"subscribe","areas":["sensors","sensors"]}}"#)
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        let ok = decode_request(
+            br#"{"version":1,"request":{"type":"subscribe","areas":["sensors","drift"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.request,
+            Request::Subscribe {
+                areas: vec![Area::Sensors, Area::Drift]
+            }
+        );
+    }
+
+    #[test]
+    fn oversized_request_is_refused() {
+        let mut line = br#"{"version":1,"request":{"type":"hello"}}"#.to_vec();
+        line.resize(MAX_REQUEST_BYTES + 1, b' ');
+        assert_eq!(
+            decode_request(&line).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn malformed_json_is_invalid() {
+        assert_eq!(code("{").code, ErrorCode::InvalidRequest);
+        assert_eq!(
+            code(r#"{"request":{"type":"hello"}}"#).code,
+            ErrorCode::InvalidRequest
+        );
+    }
+}
