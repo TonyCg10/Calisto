@@ -5,9 +5,11 @@ pub mod flatpak;
 pub mod identity;
 pub mod pipewire;
 pub mod portal;
+pub mod procnet;
 pub mod protected;
 pub mod store;
 pub mod time;
+pub mod units;
 
 pub use config::{
     Config, ConfigError, DriftConfig, NoticeConfig, SensorConfig, VulnConfig, load_config,
@@ -20,6 +22,8 @@ pub use flatpak::{
 pub use identity::{Identity, identify};
 pub use pipewire::{Graph, SensorUse, parse_stream};
 pub use portal::{PORTAL_TABLES, portal_items};
+pub use procnet::{BoundSocket, exposure, listener_items, parse_tcp, parse_udp};
 pub use protected::is_protected;
 pub use store::{AreaStore, Replaced, to_entries};
 pub use time::{parse_rfc3339, rfc3339};
+pub use units::{UnitFacts, boot_closure, scope_word, service_items};

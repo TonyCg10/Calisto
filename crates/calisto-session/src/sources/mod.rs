@@ -7,8 +7,10 @@ use std::fmt;
 use crate::Source;
 
 pub mod flatpak;
+pub mod listeners;
 pub mod portal;
 pub mod sensors;
+pub mod units;
 
 /// A source's collection failed; the text is a diagnostic, not words for a person.
 #[derive(Debug)]
@@ -36,6 +38,8 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     vec![
         Box::new(flatpak::PermissionsSource),
         Box::new(sensors::SensorsSource),
+        Box::new(units::ServicesSource),
+        Box::new(listeners::ListenersSource),
     ]
 }
 
