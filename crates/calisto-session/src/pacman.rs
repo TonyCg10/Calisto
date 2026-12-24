@@ -82,6 +82,14 @@ pub fn installed_packages() -> Result<BTreeMap<String, String>, ChildError> {
     Ok(parse_package_list(&listing(&["-Q"])?))
 }
 
+/// Name to version of the packages no sync database knows (AUR and local builds).
+///
+/// # Errors
+/// `pacman` missing, failing or slow.
+pub fn foreign_versions() -> Result<BTreeMap<String, String>, ChildError> {
+    Ok(parse_package_list(&listing(&["-Qm"])?))
+}
+
 /// Names of the packages no sync database knows (AUR and local builds).
 ///
 /// # Errors

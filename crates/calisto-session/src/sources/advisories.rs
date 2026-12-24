@@ -69,7 +69,8 @@ pub fn cache_time(state_dir: &Path) -> Option<String> {
     modified(&cache_path(state_dir)).map(rfc3339)
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
+/// A file's modification time, `None` when it cannot be read.
+pub(crate) fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 

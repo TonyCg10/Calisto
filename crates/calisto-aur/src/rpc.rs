@@ -33,26 +33,37 @@ impl fmt::Display for RpcError {
 
 impl std::error::Error for RpcError {}
 
-fn valid_name(name: &str) -> bool {
-    (1..=128).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"@._+-".contains(&b))
-}
+/// Package names asked about in one request.
+const MAX_NAMES: usize = 8;
 
-/// Asks the AUR about `pkgbase` through `curl -q`.
+/// Asks the AUR about `pkgbase` through `curl -q`. The `info` call looks packages up by name,
+/// and a split package's base need not be one of its names, so the request names the base and
+/// up to seven of `pkgnames`; the reply is matched by package base.
 ///
 /// # Errors
 /// `BadName` before any request; `NotInAur`, a failing `curl` or an unexpected reply.
-pub fn fetch_aur_info(pkgbase: &str, shutdown: &AtomicBool) -> Result<AurInfo, RpcError> {
-    if !valid_name(pkgbase) {
+pub fn fetch_aur_info(
+    pkgbase: &str,
+    pkgnames: &[String],
+    shutdown: &AtomicBool,
+) -> Result<AurInfo, RpcError> {
+    let mut names = vec![pkgbase];
+    names.extend(
+        pkgnames
+            .iter()
+            .map(String::as_str)
+            .filter(|n| *n != pkgbase)
+            .take(MAX_NAMES - 1),
+    );
+    if !names.iter().all(|n| calisto_core::aur::valid_pkgbase(n)) {
         return Err(RpcError::BadName);
     }
     // `+` is a space in a query string; every other allowed byte is literal.
-    let url = format!(
-        "https://aur.archlinux.org/rpc/v5/info?arg[]={}",
-        pkgbase.replace('+', "%2B")
-    );
+    let query: Vec<String> = names
+        .iter()
+        .map(|n| format!("arg[]={}", n.replace('+', "%2B")))
+        .collect();
+    let url = format!("https://aur.archlinux.org/rpc/v5/info?{}", query.join("&"));
     // `-q` first: a `~/.curlrc` adds nothing. `--globoff`: `[]` is part of the URL.
     let argv = [
         "curl",
@@ -91,7 +102,7 @@ struct Reply {
 #[derive(Deserialize)]
 struct Package {
     #[serde(rename = "PackageBase")]
-    package_base: String,
+    base: String,
     #[serde(rename = "Maintainer")]
     maintainer: Option<String>,
     #[serde(rename = "OutOfDate")]
@@ -113,7 +124,7 @@ pub fn parse_aur_info(json: &[u8], pkgbase: &str) -> Result<AurInfo, RpcError> {
     let package = reply
         .results
         .iter()
-        .find(|p| p.package_base == pkgbase)
+        .find(|p| p.base == pkgbase)
         .ok_or(RpcError::NotInAur)?;
     let first_submitted = UNIX_EPOCH
         .checked_add(Duration::from_secs(package.first_submitted))
@@ -157,12 +168,16 @@ mod tests {
         let stop = AtomicBool::new(true);
         for name in ["", "Upper", "a b", "a/b", "a&arg[]=b", &"a".repeat(129)] {
             assert!(
-                matches!(fetch_aur_info(name, &stop), Err(RpcError::BadName)),
+                matches!(fetch_aur_info(name, &[], &stop), Err(RpcError::BadName)),
                 "{name}"
             );
         }
         assert!(matches!(
-            fetch_aur_info("ok", &stop),
+            fetch_aur_info("ok", &["a&b".to_owned()], &stop),
+            Err(RpcError::BadName)
+        ));
+        assert!(matches!(
+            fetch_aur_info("ok", &["ok-split".to_owned()], &stop),
             Err(RpcError::Child(_))
         ));
     }

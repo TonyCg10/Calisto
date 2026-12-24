@@ -1,4 +1,4 @@
-//! Item types of the seven areas (PROTOCOL.md section 7 plus amendment A3).
+//! Item types of the eight areas (PROTOCOL.md section 7 plus amendment A3; `reviews` from F2).
 
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,11 @@ words!(SensorVia {
 });
 words!(PermSource { Flatpak, Portal });
 words!(SetBy { App, User, Global });
+words!(ReviewState {
+    Approved,
+    Stale,
+    Never
+});
 words!(DriftKind {
     UnitAdded,
     UnitEnabled,
@@ -100,6 +105,12 @@ pub struct OverviewServices {
     pub user_at_boot: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewReviews {
+    /// Foreign packages with no approval on record.
+    pub never: Option<u32>,
+}
+
 /// One item, key `overview`. A count is `None` (`null`) when its area is not ready.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverviewItem {
@@ -110,6 +121,9 @@ pub struct OverviewItem {
     pub permissions: OverviewPermissions,
     pub drift: OverviewDrift,
     pub services: OverviewServices,
+    /// Added while version 1 is a draft; a service from before it sends none (`never: null`).
+    #[serde(default)]
+    pub reviews: OverviewReviews,
 }
 
 impl OverviewItem {
@@ -197,6 +211,23 @@ pub struct DriftItem {
     pub first_seen: String,
 }
 
+/// One foreign package and its AUR approval, key = package base.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewItem {
+    pub key: String,
+    pub pkgbase: String,
+    pub installed: Option<String>,
+    pub approved: Option<String>,
+    pub approved_at: Option<String>,
+    /// `stale`: the installed version is not the approved one.
+    pub state: ReviewState,
+    /// Rule ids; at most ten, so the 32-entry list bound never cuts it.
+    pub accepted: Vec<String>,
+    pub network_in_build: bool,
+    /// Payload kinds; at most twelve.
+    pub payload: Vec<String>,
+}
+
 macro_rules! item {
     ($ty:ty, $area:expr) => {
         impl Item for $ty {
@@ -215,3 +246,4 @@ item!(ListenerItem, Area::Listeners);
 item!(SensorItem, Area::Sensors);
 item!(PermissionItem, Area::Permissions);
 item!(DriftItem, Area::Drift);
+item!(ReviewItem, Area::Reviews);

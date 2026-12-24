@@ -28,7 +28,8 @@ pub use broker::{Publisher, TapMessage};
 pub use child::{ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output};
 pub use desktop::{default_data_dirs, display_name};
 pub use pacman::{
-    foreign_packages, installed_packages, package_owners, parse_owner_lines, parse_package_list,
+    foreign_packages, foreign_versions, installed_packages, package_owners, parse_owner_lines,
+    parse_package_list,
 };
 pub use proc::{app_of_pid, fd_links, own_pids};
 pub use socket::{SOCKET_ENV, SocketError, socket_path};

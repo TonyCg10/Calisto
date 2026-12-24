@@ -161,7 +161,8 @@ One item with key `overview`:
 ```json
 {"key":"overview","vulnerabilities":{"total":3,"fixable":2,"data_as_of":"2026-12-23T00:00:00Z"},
  "sensors":{"camera":0,"microphone":1,"screen":0},"listeners":{"any":2,"lan":0,"loopback":14},
- "permissions":{"broad":12,"orphan":7},"drift":{"last_day":4},"services":{"system_at_boot":12,"user_at_boot":4}}
+ "permissions":{"broad":12,"orphan":7},"drift":{"last_day":4},"services":{"system_at_boot":12,"user_at_boot":4},
+ "reviews":{"never":2}}
 ```
 
 A count is `null` when its area is not `ready`. `listeners` counts distinct
@@ -169,7 +170,8 @@ port numbers per exposure, not sockets: a port open on IPv4, IPv6, TCP and UDP
 counts once. `permissions.broad` counts
 applications with at least one broad permission. `vulnerabilities.data_as_of`
 is the newest `data_as_of` among the findings, or the cache's time when there
-are none.
+are none. `reviews.never` counts foreign packages with no AUR approval on
+record.
 
 ### `vulnerabilities`
 
@@ -237,6 +239,25 @@ recorded it. `kind` is `unit_added`, `unit_enabled`, `listener_added`,
 `autostart_added`, `foreign_package_added`, `setuid_added` or
 `permission_granted`. Items older than 30 days leave the area.
 
+### `reviews`
+
+Added in F2 while version 1 is a draft.
+
+```json
+{"key":"example-bin","pkgbase":"example-bin","installed":"2.4.1-1","approved":"2.4.1-1","approved_at":"2026-12-03T10:00:00Z",
+ "state":"approved","accepted":["network_after_fetch"],"network_in_build":true,"payload":["systemd_unit","setuid"]}
+```
+
+One item per package base of a foreign package (`pacman -Qm`), with the AUR
+approval `calisto aur gate` recorded for it. `state` is `approved`, `stale`
+(the installed version is not the approved one) or `never` (no approval on
+record); `approved` and `approved_at` are `null` with `never`. `accepted`
+lists the rule ids the person accepted, `payload` the privileged payload
+kinds (`setuid`, `systemd_unit`, `pacman_hook`, `udev_rule`, `polkit`,
+`sudoers`, `pam`, `dbus_system_service`, `kernel_module`, `dkms`,
+`etc_file`, `install_scriptlet`). `network_in_build` is `true` when the
+build stage of that package keeps the network.
+
 ## 8. Errors
 
 ```json
@@ -269,7 +290,7 @@ speak its newest.
 
 | Phase | Adds |
 |---|---|
-| F2 | Area `reviews`: AUR packages, their findings and approvals |
+| F2 | Area `reviews`, added to version 1 while it is a draft (section 7) |
 | F3 | Actions: `act` with `dry_run`, `undo`, area `journal`. First action kinds: edit and reset a Flatpak override, set or delete a portal permission, acknowledge a drift item |
 | F4 | Area `connections` with a destination filter on `subscribe`; `listeners` gains `full` attribution through the relay |
 | F5 | Areas `profiles` and `appimages`; actions to create and edit a profile and to install, update and roll back an AppImage |

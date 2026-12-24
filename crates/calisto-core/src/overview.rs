@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use calisto_proto::{
     Area, AreaState, DriftItem, Exposure, ListenerItem, OverviewDrift, OverviewItem,
-    OverviewListeners, OverviewPermissions, OverviewSensors, OverviewServices,
-    OverviewVulnerabilities, PermSource, PermissionItem, Scope, SensorItem, SensorKind,
-    ServiceItem, VulnerabilityItem,
+    OverviewListeners, OverviewPermissions, OverviewReviews, OverviewSensors, OverviewServices,
+    OverviewVulnerabilities, PermSource, PermissionItem, ReviewItem, ReviewState, Scope,
+    SensorItem, SensorKind, ServiceItem, VulnerabilityItem,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -49,6 +49,7 @@ pub fn overview(
     let permissions = ready::<PermissionItem>(states, Area::Permissions);
     let drift = ready::<DriftItem>(states, Area::Drift);
     let services = ready::<ServiceItem>(states, Area::Services);
+    let reviews = ready::<ReviewItem>(states, Area::Reviews);
 
     let sensor_count = |kind: SensorKind| {
         sensors
@@ -129,6 +130,11 @@ pub fn overview(
             system_at_boot: at_boot(Scope::System),
             user_at_boot: at_boot(Scope::User),
         },
+        reviews: OverviewReviews {
+            never: reviews
+                .as_deref()
+                .map(|items| count(items, |item| item.state == ReviewState::Never)),
+        },
     }
 }
 
@@ -157,6 +163,12 @@ mod tests {
     fn perm(key: &str, id: &str, permission: &str, broad: bool, installed: bool) -> Value {
         json!({"key": key, "app": app(id), "source": "flatpak", "permission": permission,
                "value": [], "set_by": "user", "broad": broad, "installed": installed})
+    }
+
+    fn review(key: &str, state: &str) -> Value {
+        json!({"key": key, "pkgbase": key, "installed": "1-1", "approved": null,
+               "approved_at": null, "state": state, "accepted": [], "network_in_build": false,
+               "payload": []})
     }
 
     #[test]
@@ -259,6 +271,15 @@ mod tests {
                     ],
                 ),
                 (
+                    Area::Reviews,
+                    AreaState::Ready,
+                    vec![
+                        review("a", "never"),
+                        review("b", "approved"),
+                        review("c", "never"),
+                    ],
+                ),
+                (
                     Area::Permissions,
                     AreaState::Ready,
                     vec![
@@ -281,6 +302,7 @@ mod tests {
         assert_eq!(item.services.user_at_boot, Some(1));
         assert_eq!(item.permissions.broad, Some(1));
         assert_eq!(item.permissions.orphan, Some(1));
+        assert_eq!(item.reviews.never, Some(2));
         let none = overview(
             &states(vec![(Area::Vulnerabilities, AreaState::Ready, vec![])]),
             SystemTime::UNIX_EPOCH,

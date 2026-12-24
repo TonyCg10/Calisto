@@ -19,10 +19,14 @@ const LABEL: usize = 20;
 /// Entries printed per package; a package with thousands of `/etc` files stays readable.
 const MAX_LINES: usize = 40;
 
-/// Drops control characters, so a name cannot move the cursor or recolour the terminal.
+pub use calisto_core::aur::clean;
+
+/// After a failed build stage that had no network.
 #[must_use]
-pub fn clean(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).collect()
+pub fn network_hint(pkgbase: &str) -> String {
+    format!(
+        "calisto-makepkg: compiló sin red; si la necesita, «calisto aur allow-network {pkgbase}» se la da."
+    )
 }
 
 fn clip(line: &str) -> String {
@@ -175,7 +179,7 @@ mod tests {
         ];
         assert_eq!(
             payload_block("example-bin 2.4.1-1", &entries),
-            "Calisto · example-bin 2.4.1-1 instalará con privilegios:\n  servicio systemd    usr/lib/systemd/system/example.service\n  setuid              usr/bin/example-helper[2J\n"
+            "Calisto · example-bin 2.4.1-1 instalará con privilegios:\n  servicio systemd    usr/lib/systemd/system/example.service\n  setuid              usr/bin/example-helper [2J\n"
         );
         assert_eq!(
             payload_question(&[PayloadKind::Setuid]),

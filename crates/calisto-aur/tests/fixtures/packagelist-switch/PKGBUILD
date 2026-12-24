@@ -1,0 +1,23 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+# Answers --packagelist differently once pkg/ exists, so a review that trusts only the
+# list made after the build would look at a package paru never installs.
+pkgbase=packagelist-switch
+if [[ -d "$startdir/pkg" ]]; then
+  pkgname=packagelist-decoy
+else
+  pkgname=packagelist-switch
+fi
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: a packagelist that changes after the build"
+arch=(any)
+url="https://example.invalid/packagelist-switch"
+license=(MIT)
+
+build() {
+  true
+}
+
+package() {
+  install -Dm4755 /dev/null "$pkgdir/usr/bin/switch-su"
+}

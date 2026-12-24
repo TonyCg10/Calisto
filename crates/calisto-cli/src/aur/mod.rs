@@ -1,5 +1,6 @@
 //! `calisto aur`: the review gate paru runs, `review`, `status`, `log` and `setup`.
 
+mod allow;
 mod gate;
 mod report;
 mod setup;
@@ -38,7 +39,7 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
                     Err(e) => return fail(&e.to_string()),
                 },
             };
-            let fetch = |pkgbase: &str| fetch_aur_info(pkgbase, &shutdown);
+            let fetch = |pkgbase: &str, names: &[String]| fetch_aur_info(pkgbase, names, &shutdown);
             let env = gate::Env {
                 dir: &dir,
                 expected: expected.as_deref(),
@@ -56,6 +57,23 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
             ExitCode::from(code)
         }
         AurCommand::Status => status(args, options),
+        AurCommand::AllowNetwork { pkgbase, revoke } => {
+            let Some(record) = record_path() else {
+                return fail(copy::aur::NO_RECORD_PATH);
+            };
+            let terminal = if *revoke {
+                None
+            } else {
+                gate::Terminal::open()
+            };
+            ExitCode::from(allow::run_allow(
+                &record,
+                pkgbase,
+                *revoke,
+                terminal,
+                SystemTime::now(),
+            ))
+        }
         AurCommand::Log(pkgbase) => {
             let Some(path) = record_path() else {
                 return fail(copy::aur::NO_RECORD_PATH);

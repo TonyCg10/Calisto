@@ -171,6 +171,24 @@ fn clean_builds_in_both_stages() {
 }
 
 #[test]
+fn makepkg_conf_directories_give_way_to_the_package_dir() {
+    let Some(ctx) = setup("conf-dirs", "clean") else {
+        return;
+    };
+    // Unbound inside the sandbox: honoured, they would lose the build or its package.
+    fs::write(
+        ctx.home.join(".makepkg.conf"),
+        "BUILDDIR=/tmp/calisto-elsewhere\nPKGDEST=/var/tmp/calisto-elsewhere\n",
+    )
+    .unwrap();
+    approve(&ctx, false, &[]);
+    fetch(&ctx);
+    assert_eq!(wrapper(&ctx, &["--packagelist", "--ignorearch"]), 0);
+    assert_eq!(wrapper(&ctx, &BUILD), 0);
+    assert_eq!(built_packages(&ctx).len(), 1);
+}
+
+#[test]
 fn reads_home_never_sees_the_real_home() {
     let Some(ctx) = setup("reads-home", "reads-home") else {
         return;
@@ -273,6 +291,10 @@ fn payload_lists_the_three_kinds() {
     fetch(&ctx);
     // No terminal and unapproved kinds: the wrapper refuses the install.
     assert_eq!(wrapper(&ctx, &BUILD), 2);
+    // The refused package is still on disk; paru would install it without a build, so the
+    // list that names it is reviewed too and refused.
+    assert_eq!(built_packages(&ctx).len(), 1);
+    assert_eq!(wrapper(&ctx, &["--packagelist", "--ignorearch"]), 2);
     let all = [
         PayloadKind::Setuid,
         PayloadKind::SystemdUnit,
@@ -431,4 +453,75 @@ fn sleeper_dies_with_the_wrapper() {
         signal(*pid, rustix::process::Signal::KILL);
     }
     assert!(left.is_empty(), "orphans: {left:?}");
+}
+
+#[test]
+fn the_payload_review_covers_what_paru_was_told() {
+    let Some(ctx) = setup("plswitch", "packagelist-switch") else {
+        return;
+    };
+    approve(&ctx, false, &[]);
+    fetch(&ctx);
+    assert_eq!(wrapper(&ctx, &["--packagelist", "--ignorearch"]), 0);
+    let record = calisto_aur::load_record(&ctx.record);
+    let saved = &record.packages["packagelist-switch"].packagelist;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(
+        saved[0].contains("/packagelist-switch-1.0-1-any.pkg.tar"),
+        "{saved:?}"
+    );
+    // fakeroot re-sources the PKGBUILD once pkg/ exists, so the build makes the decoy and the
+    // package paru was told about is missing: that refuses.
+    assert_eq!(wrapper(&ctx, &BUILD), 2);
+    let saved = PathBuf::from(&saved[0]);
+    assert!(!saved.exists());
+    // Whoever leaves a file at the saved path, it is reviewed by path.
+    let decoy = std::fs::read_dir(&ctx.pkg)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.to_string_lossy()
+                .contains("packagelist-decoy-1.0-1-any.pkg.tar")
+        })
+        .expect("decoy package built");
+    std::fs::copy(&decoy, &saved).unwrap();
+    assert_eq!(wrapper(&ctx, &BUILD), 2);
+    let record = calisto_aur::load_record(&ctx.record);
+    let last = record.log.last().unwrap();
+    assert_eq!(last.event, calisto_core::aur::LogEvent::Refused);
+    assert!(last.detail.contains("setuid"), "{}", last.detail);
+}
+
+#[test]
+fn a_packagelist_outside_the_package_dir_is_refused() {
+    let Some(ctx) = setup("ploutside", "packagelist-outside") else {
+        return;
+    };
+    if Path::new("/etc/calisto/disabled").exists() {
+        eprintln!("skip: /etc/calisto/disabled exists on this host");
+        return;
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_calisto-makepkg"))
+        .args(["--packagelist", "--ignorearch"])
+        .current_dir(&ctx.pkg)
+        .env_clear()
+        .env("HOME", &ctx.home)
+        .env("USER", USER)
+        .env("XDG_STATE_HOME", &ctx.state)
+        .env("PATH", "/usr/bin")
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("lista de paquetes rechazada"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

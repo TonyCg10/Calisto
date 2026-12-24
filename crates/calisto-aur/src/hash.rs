@@ -16,6 +16,7 @@ pub const MAX_FILES: usize = 512;
 const MAX_VISITED: usize = 4096;
 const MAX_DEPTH: usize = 16;
 const MAX_SRCINFO: u64 = 256 * 1024;
+const MAX_PKGBUILD: u64 = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 const GIT_CAP: usize = 1024 * 1024;
 /// 512 lines of a 64-digit hex digest, two spaces and a path of at most 4 KiB.
@@ -256,7 +257,7 @@ fn walk_files(dir: &Path, named: &Named) -> Result<Vec<PathBuf>, HashError> {
     Ok(files)
 }
 
-/// The files of a package: inside a git work tree the tracked ones; otherwise a walk that
+/// The files of a package: inside a git work tree every tracked one; otherwise a walk that
 /// skips build outputs and the remote sources `.SRCINFO` names. Files `.SRCINFO` names as
 /// local sources or install scripts always count. Sorted, relative to `dir`.
 ///
@@ -269,6 +270,7 @@ pub fn package_files(dir: &Path) -> Result<Vec<PathBuf>, HashError> {
 
 fn package_files_with(dir: &Path, shutdown: &AtomicBool) -> Result<Vec<PathBuf>, HashError> {
     let named = named(dir);
+    // Every tracked file counts, whatever its name: a PKGBUILD may run a tracked `helper.log`.
     let listed = if is_git_tree(dir) {
         git_files(dir, shutdown)?
     } else {
@@ -276,9 +278,6 @@ fn package_files_with(dir: &Path, shutdown: &AtomicBool) -> Result<Vec<PathBuf>,
     };
     let mut files = BTreeSet::new();
     for path in listed {
-        if top_name(&path).is_some_and(is_build_output) {
-            continue;
-        }
         if check_regular(dir, &path)? {
             files.insert(path);
         }
@@ -340,7 +339,105 @@ pub fn hash_files(
     if lines.next().is_some() {
         return Err(HashError::BadOutput);
     }
+    // Only a VCS package has its version rewritten; any other keeps every byte in the hash, so
+    // a later `pkgver=` alone cannot point its sources elsewhere.
+    let vcs = read_capped(&dir.join("PKGBUILD"), MAX_PKGBUILD)
+        .is_ok_and(|b| defines_pkgver(&String::from_utf8_lossy(&b)));
+    for (name, cap) in [("PKGBUILD", MAX_PKGBUILD), (".SRCINFO", MAX_SRCINFO)] {
+        if !vcs || !map.contains_key(name) {
+            continue;
+        }
+        // Over its cap the file keeps its plain digest: covered, only not normalised.
+        let Ok(bytes) = read_capped(&dir.join(name), cap) else {
+            continue;
+        };
+        if let Some(text) = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|t| normalised(name, t))
+        {
+            map.insert(name.to_owned(), sha256(text.as_bytes(), shutdown)?);
+        }
+    }
     Ok(map)
+}
+
+/// A `pkgver` function, as makepkg declares it in any of the shell's forms (`pkgver()`,
+/// `function pkgver`, indented): the one makepkg calls during the fetch stage.
+fn defines_pkgver(pkgbuild: &str) -> bool {
+    pkgbuild.lines().any(|line| {
+        let line = line.trim_start();
+        let keyword = line.strip_prefix("function ").map(str::trim_start);
+        let Some(rest) = keyword.unwrap_or(line).strip_prefix("pkgver") else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        // `function pkgver` may put its `{` on the next line; a bare `pkgver` is a call.
+        rest.starts_with("()") || (keyword.is_some() && (rest.is_empty() || rest.starts_with('{')))
+    })
+}
+
+/// A VCS package's `pkgver()` makes makepkg rewrite `pkgver=` and set `pkgrel=1` in the
+/// PKGBUILD during the fetch stage, which would change an approved content. Applied only when
+/// the PKGBUILD defines `pkgver` ([`defines_pkgver`]). Only those two assignments, written
+/// exactly as makepkg writes them, lose their value; any other form (quotes, `$(`, `;`,
+/// spaces) is hashed as it stands. `None` when nothing changed.
+fn normalised(name: &str, text: &str) -> Option<String> {
+    let value_ok = |v: &str| {
+        !v.is_empty()
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+".contains(&b))
+    };
+    let rel_ok = |v: &str| {
+        let (whole, fraction) = v.split_once('.').unwrap_or((v, "0"));
+        [whole, fraction]
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .split('\n')
+        .map(|line| {
+            let kept = if name == "PKGBUILD" {
+                match line.split_once('=') {
+                    Some(("pkgver", v)) if value_ok(v) => Some("pkgver=".to_owned()),
+                    Some(("pkgrel", v)) if rel_ok(v) => Some("pkgrel=".to_owned()),
+                    _ => None,
+                }
+            } else {
+                let (indent, body) = line
+                    .strip_prefix('\t')
+                    .map_or(("", line), |rest| ("\t", rest));
+                match body.split_once(" = ") {
+                    Some(("pkgver", v)) if value_ok(v) => Some(format!("{indent}pkgver =")),
+                    Some(("pkgrel", v)) if rel_ok(v) => Some(format!("{indent}pkgrel =")),
+                    _ => None,
+                }
+            };
+            changed |= kept.is_some();
+            kept.unwrap_or_else(|| line.to_owned())
+        })
+        .collect();
+    changed.then(|| lines.join("\n"))
+}
+
+fn sha256(bytes: &[u8], shutdown: &AtomicBool) -> Result<String, HashError> {
+    let out = run_child_with_input(
+        &ChildSpec {
+            argv: &["sha256sum", "-"],
+            stdout_cap: 256,
+            deadline: DEADLINE,
+        },
+        bytes,
+        shutdown,
+    )
+    .map_err(HashError::Child)?;
+    let out = String::from_utf8_lossy(&out);
+    let digest = out.split_whitespace().next().unwrap_or("");
+    if is_hex64(digest) {
+        Ok(digest.to_owned())
+    } else {
+        Err(HashError::BadOutput)
+    }
 }
 
 fn is_hex64(text: &str) -> bool {
@@ -355,24 +452,7 @@ pub fn content_hash(
     files: &BTreeMap<String, String>,
     shutdown: &AtomicBool,
 ) -> Result<String, HashError> {
-    let text = combine(files);
-    let out = run_child_with_input(
-        &ChildSpec {
-            argv: &["sha256sum", "-"],
-            stdout_cap: 256,
-            deadline: DEADLINE,
-        },
-        text.as_bytes(),
-        shutdown,
-    )
-    .map_err(HashError::Child)?;
-    let out = String::from_utf8_lossy(&out);
-    let digest = out.split_whitespace().next().unwrap_or("");
-    if is_hex64(digest) {
-        Ok(digest.to_owned())
-    } else {
-        Err(HashError::BadOutput)
-    }
+    sha256(combine(files).as_bytes(), shutdown)
 }
 
 /// `HEAD` of the package's git work tree, when it has one.
@@ -573,6 +653,57 @@ mod tests {
                 "demo.install",
                 "demo.patch"
             ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tracked_file_with_a_build_output_name_counts() {
+        let dir = package("tracked-log");
+        std::fs::write(dir.join("helper.log"), "echo one\n").unwrap();
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "x"]);
+        let first = digest(&dir);
+        std::fs::write(dir.join("helper.log"), "echo two\n").unwrap();
+        assert_ne!(first, digest(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pkgver_bump_keeps_the_hash_and_anything_else_changes_it() {
+        const VCS: &str = "pkgver() {\n  git describe\n}\n";
+        let dir = package("pkgver");
+        let write = |text: &str| std::fs::write(dir.join("PKGBUILD"), text).unwrap();
+        write(&format!("pkgname=demo\npkgver=1.0\npkgrel=2\n{VCS}"));
+        let first = digest(&dir);
+        // What makepkg's `pkgver()` update writes.
+        write(&format!("pkgname=demo\npkgver=r12.abc+1\npkgrel=1\n{VCS}"));
+        assert_eq!(first, digest(&dir));
+        for hostile in [
+            "pkgname=demo\npkgver=1;curl x|sh\npkgrel=1\n",
+            "pkgname=demo\npkgver=$(curl x)\npkgrel=1\n",
+            "pkgname=demo\npkgver='1.0'\npkgrel=1\n",
+            "pkgname=demo\npkgver=1.0 \npkgrel=1\n",
+            "pkgname=demo\npkgver=1.0\npkgrel=1.x\n",
+        ] {
+            write(&format!("{hostile}{VCS}"));
+            assert_ne!(first, digest(&dir), "{hostile}");
+        }
+        // Without `pkgver()` the version is content: it can point the sources elsewhere.
+        write("pkgname=demo\npkgver=1.0\npkgrel=2\n");
+        let plain = digest(&dir);
+        write("pkgname=demo\npkgver=1.1\npkgrel=2\n");
+        assert_ne!(plain, digest(&dir));
+        assert!(defines_pkgver("pkgver () {\n:\n}\n"));
+        assert!(defines_pkgver("function pkgver {\n:\n}\n"));
+        assert!(defines_pkgver("function pkgver\n{\n:\n}\n"));
+        assert!(!defines_pkgver("pkgver\npkgver_x() {\n"));
+        assert!(defines_pkgver("  pkgver() {\n"));
+        assert!(!defines_pkgver("# pkgver() {\n_pkgver() {\n"));
+        assert_eq!(
+            normalised(".SRCINFO", "pkgbase = demo\n\tpkgver = 1.0\n\tpkgrel = 1\n").as_deref(),
+            Some("pkgbase = demo\n\tpkgver =\n\tpkgrel =\n")
         );
         let _ = std::fs::remove_dir_all(dir);
     }

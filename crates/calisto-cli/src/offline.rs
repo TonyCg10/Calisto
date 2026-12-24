@@ -7,7 +7,7 @@ use calisto_core::overview;
 use calisto_proto::{
     Area, AreaState, AreaStatus, DriftItem, Hello, Mode, OverviewItem, PROTOCOL_VERSION,
 };
-use calisto_session::sources::{advisories, flatpak, listeners, sensors, units};
+use calisto_session::sources::{advisories, flatpak, listeners, reviews, sensors, units};
 use calisto_session::state_dir;
 use serde::Serialize;
 use serde_json::Value;
@@ -16,13 +16,14 @@ use crate::copy;
 use crate::views::{StatusParts, decode};
 
 const MAX_DRIFT_BYTES: u64 = 4 * 1024 * 1024;
-const AREAS: [Area; 6] = [
+const AREAS: [Area; 7] = [
     Area::Vulnerabilities,
     Area::Services,
     Area::Listeners,
     Area::Sensors,
     Area::Permissions,
     Area::Drift,
+    Area::Reviews,
 ];
 
 fn values<T: Serialize>(items: &[T]) -> Vec<Value> {
@@ -66,6 +67,9 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
             .map(|items| values(&items))
             .map_err(failed),
         Area::Drift => stored_drift(),
+        Area::Reviews => reviews::collect_reviews_once()
+            .map(|items| values(&items))
+            .map_err(failed),
     }
 }
 
@@ -101,6 +105,7 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         sensors: decode(items_of(Area::Sensors)),
         listeners: decode(items_of(Area::Listeners)),
         drift: decode(items_of(Area::Drift)),
+        reviews: decode(items_of(Area::Reviews)),
     };
     let hello = Hello {
         service: "calisto".to_owned(),

@@ -25,6 +25,7 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   aur status             paquetes AUR instalados y su última aprobación
   aur log [PAQUETE]      historial de aprobaciones y compilaciones
   aur setup              muestra los ajustes de paru; --write los añade, --remove los quita
+  aur allow-network PAQ  deja la red al compilar un paquete aprobado; --revoke la quita
   version                muestra la versión
   help                   muestra esta ayuda
 
@@ -82,7 +83,8 @@ pub const NO_CONFIG_PATH: &str = "no hay ruta de configuración: define XDG_CONF
 // ---- views ----
 
 use calisto_proto::{
-    AreaState, DriftKind, Exposure, Mode, Proto, Scope, SensorKind, SensorVia, SetBy, Severity,
+    AreaState, DriftKind, Exposure, Mode, Proto, ReviewState, Scope, SensorKind, SensorVia, SetBy,
+    Severity,
 };
 
 pub const SERVICE_STOPPED_NOTE: &str = "El servicio calisto-session está parado; lectura directa.";
@@ -94,7 +96,7 @@ pub const OWN_ONLY_FOOTER: &str = "Solo se identifican tus procesos; el resto ll
 pub const ORPHAN_HEADING: &str = "Ajustes de aplicaciones no instaladas";
 pub const BROAD_MARK: &str = "amplio";
 pub const STATUS_FOOTER: &str =
-    "Detalle: calisto vulns | sensors | permissions | listeners | services | drift";
+    "Detalle: calisto vulns | sensors | permissions | reviews | listeners | services | drift";
 
 pub const EMPTY_VULNS: &str = "Ningún paquete instalado tiene un fallo conocido.";
 pub const EMPTY_SENSORS: &str = "Nada usa la cámara, el micrófono ni la pantalla.";
@@ -105,6 +107,7 @@ pub const EMPTY_LISTENERS: &str = "Ningún puerto a la escucha.";
 pub const EMPTY_SERVICES: &str = "No hay servicios que mostrar.";
 pub const EMPTY_SERVICES_BOOT: &str = "Ningún servicio arranca al inicio.";
 pub const EMPTY_DRIFT: &str = "Sin cambios desde la línea base.";
+pub const EMPTY_REVIEWS: &str = "No hay paquetes del AUR instalados.";
 
 pub const HEAD_VULNS: [&str; 5] = ["Paquete", "Instalado", "Arreglo", "Gravedad", "Aviso"];
 pub const HEAD_SENSORS: [&str; 4] = ["Qué", "Aplicación", "Desde", "Vía"];
@@ -119,6 +122,26 @@ pub const HEAD_SERVICES: [&str; 6] = [
     "Qué hace",
 ];
 pub const HEAD_DRIFT: [&str; 3] = ["Cuándo", "Qué", "Detalle"];
+pub const HEAD_REVIEWS: [&str; 4] = ["Paquete", "Instalado", "Aprobado", "Estado"];
+
+#[must_use]
+pub fn review_state(state: ReviewState) -> &'static str {
+    match state {
+        ReviewState::Approved => "aprobado",
+        ReviewState::Stale => "instalado otro",
+        ReviewState::Never => "nunca revisado",
+    }
+}
+
+#[must_use]
+pub fn status_reviews(never: u32, total: usize) -> String {
+    match (never, total) {
+        (_, 0) => "sin paquetes del AUR".to_owned(),
+        (0, 1) => "1 paquete, revisado".to_owned(),
+        (0, n) => format!("{n} paquetes, todos revisados"),
+        (never, total) => format!("{never} de {total} paquetes sin revisar"),
+    }
+}
 
 pub const NO_FIX: &str = "sin arreglo";
 
@@ -273,6 +296,7 @@ pub const LABEL_PERMISSIONS: &str = "Permisos Flatpak";
 pub const LABEL_LISTENERS: &str = "Puertos";
 pub const LABEL_SERVICES: &str = "Inicio";
 pub const LABEL_DRIFT: &str = "Cambios (24 h)";
+pub const LABEL_AUR: &str = "AUR";
 pub const LABEL_WIDTH: usize = 19;
 
 pub fn status_header(version: &str, mode: Mode, running: bool) -> String {
@@ -445,6 +469,8 @@ pub mod aur {
     pub const STALE_OUT_OF_DATE: &str = "marcado como desactualizado";
     pub const STALE_ORPHAN: &str = "sin mantenedor";
     pub const STALE_YOUNG: &str = "primera subida hace menos de 14 días";
+    pub const NO_SANDBOX_SRCINFO: &str =
+        "el PKGBUILD no dio su .SRCINFO en el sandbox; no se pudo comparar";
 
     pub fn mismatch(only_srcinfo: &str, only_sandbox: &str) -> String {
         format!("solo en .SRCINFO: [{only_srcinfo}]; solo en el sandbox: [{only_sandbox}]")
@@ -496,14 +522,52 @@ pub mod aur {
             LogEvent::Built => "compilado",
             LogEvent::Refused => "bloqueado",
             LogEvent::PayloadAccepted => "privilegios aceptados",
+            LogEvent::NetworkAllowed => "red al compilar permitida",
+            LogEvent::NetworkRevoked => "red al compilar retirada",
         }
     }
+
+    // ---- allow-network ----
+    pub fn not_approved(pkgbase: &str) -> String {
+        format!("{pkgbase} no tiene aprobación; revísalo antes con paru")
+    }
+
+    pub fn allow_network_prompt(pkgbase: &str) -> String {
+        format!(
+            "La compilación de {pkgbase} tendrá red: podrá descargar y enviar lo que quiera.\n\
+             Escribe «{pkgbase}» para permitirlo, o Enter para cancelar: "
+        )
+    }
+
+    pub fn network_allowed(pkgbase: &str) -> String {
+        format!(
+            "{pkgbase} compilará con red. Para quitarla: calisto aur allow-network {pkgbase} --revoke"
+        )
+    }
+
+    pub fn network_already(pkgbase: &str) -> String {
+        format!("{pkgbase} ya compila con red.")
+    }
+
+    pub fn network_revoked(pkgbase: &str) -> String {
+        format!("{pkgbase} vuelve a compilar sin red.")
+    }
+
+    pub fn network_not_allowed(pkgbase: &str) -> String {
+        format!("{pkgbase} ya compilaba sin red.")
+    }
+
+    pub const NETWORK_CANCELLED: &str = "Cancelado; nada cambia.";
+    pub const NETWORK_NO_TERMINAL: &str = "no hay terminal para preguntar; nada cambia";
 
     // ---- setup ----
 
     pub const SETUP_INTRO: &str = "Ajustes de paru para pasar por la revisión de Calisto:";
     pub const SETUP_HINT: &str =
         "Añádelos con «calisto aur setup --write» o a mano en ~/.config/paru/paru.conf.";
+    pub const SETUP_DIRS_NOTE: &str = "Dentro de Calisto, BUILDDIR, PKGDEST, SRCDEST, SRCPKGDEST y LOGDEST \
+         de makepkg.conf no cuentan: se compila en la carpeta del paquete. \
+         Puestas en el entorno, sí cuentan.";
     pub const SETUP_REMOVE_NOTE: &str =
         "MinimumReleaseAge = 3d se queda; quítala a mano si no la quieres.";
     pub const SETUP_NOTHING_TO_REMOVE: &str = "No hay ajustes de Calisto que quitar.";

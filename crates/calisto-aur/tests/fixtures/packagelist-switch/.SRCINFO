@@ -1,0 +1,6 @@
+pkgbase = packagelist-switch
+	pkgver = 1.0
+	pkgrel = 1
+	arch = any
+
+pkgname = packagelist-switch

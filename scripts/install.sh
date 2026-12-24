@@ -3,11 +3,11 @@ set -eu
 
 # install.sh: build Calisto in release, install it, then drop the build tree.
 #
-# Installs calisto and calisto-session into $CALISTO_PREFIX/bin (default
+# Installs calisto, calisto-session and calisto-makepkg into $CALISTO_PREFIX/bin (default
 # ~/.local) and the user unit into $XDG_CONFIG_HOME/systemd/user. Each binary
 # goes through a temporary file and a rename, so a running service keeps its
 # open binary until it restarts. This script never enables, starts or restarts
-# anything; it prints the two commands that do.
+# anything and never edits paru.conf; it prints the commands that do.
 #
 # target/ is removed once the installed bytes match the build. Pass
 # --keep-target to leave it.
@@ -46,7 +46,7 @@ install_file() {
     echo ">> installed $3" >&2
 }
 
-for name in calisto calisto-session; do
+for name in calisto calisto-session calisto-makepkg; do
     install_file 0755 "$repo_root/target/release/$name" "$prefix/bin/$name"
 done
 install_file 0644 "$repo_root/contrib/systemd/calisto-session.service" \
@@ -61,4 +61,7 @@ cat >&2 <<MSG
 Nothing was enabled or started. To run the service:
   systemctl --user daemon-reload
   systemctl --user enable --now calisto-session
+Nothing was added to paru.conf. To route AUR builds through Calisto:
+  calisto aur setup           (prints the lines)
+  calisto aur setup --write   (adds them)
 MSG

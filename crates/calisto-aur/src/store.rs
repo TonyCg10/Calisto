@@ -166,6 +166,7 @@ mod tests {
             network_in_build: false,
             payload: Vec::new(),
             files: BTreeMap::new(),
+            packagelist: Vec::new(),
         }
     }
 

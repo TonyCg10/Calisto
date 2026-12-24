@@ -14,12 +14,12 @@ pub use envelope::{Request, RequestEnvelope, decode_request, encode_request};
 pub use hello::{AreaState, AreaStatus, Hello, Mode};
 pub use items::{
     Attribution, DriftItem, DriftKind, Exposure, Item, ListenerItem, OverviewItem, PermSource,
-    PermissionItem, Proto, Scope, SensorItem, SensorKind, SensorVia, ServiceItem, SetBy, Severity,
-    VulnSource, VulnerabilityItem,
+    PermissionItem, Proto, ReviewItem, ReviewState, Scope, SensorItem, SensorKind, SensorVia,
+    ServiceItem, SetBy, Severity, VulnSource, VulnerabilityItem,
 };
 pub use items::{
-    OverviewDrift, OverviewListeners, OverviewPermissions, OverviewSensors, OverviewServices,
-    OverviewVulnerabilities,
+    OverviewDrift, OverviewListeners, OverviewPermissions, OverviewReviews, OverviewSensors,
+    OverviewServices, OverviewVulnerabilities,
 };
 pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
 pub use text::{bound_list, bound_text};
@@ -58,6 +58,7 @@ mod fixture_tests {
             Area::Sensors => go::<SensorItem>(item),
             Area::Permissions => go::<PermissionItem>(item),
             Area::Drift => go::<DriftItem>(item),
+            Area::Reviews => go::<ReviewItem>(item),
         }
     }
 
@@ -97,7 +98,7 @@ mod fixture_tests {
                 }
             }
         }
-        assert_eq!(files, 9);
+        assert_eq!(files, 10);
     }
 
     #[test]

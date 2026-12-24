@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -123,6 +123,10 @@ pub fn bwrap_argv(spec: &SandboxSpec, makepkg_args: &[OsString]) -> Vec<OsString
             "--ro-bind",
             "/var/lib/pacman",
             "/var/lib/pacman",
+            // Toolchains some packages build with (CUDA, SDKs) live here; skipped when absent.
+            "--ro-bind-try",
+            "/opt",
+            "/opt",
             "--proc",
             "/proc",
             "--dev",
@@ -174,8 +178,10 @@ pub fn sandbox_home(user: &str) -> String {
     format!("/home/{user}")
 }
 
-/// Runs `makepkg` in the sandbox with the caller's stdio and no deadline. The wrapper keeps no
-/// signal handler and its own process group, so Ctrl-C ends it and `--die-with-parent` the sandbox.
+/// Runs `makepkg` in the sandbox with the caller's stdout and stderr, stdin on `/dev/null` (so a
+/// build cannot read what the author types) and no deadline: a build takes as long as it takes.
+/// The wrapper keeps no signal handler and its own process group, so Ctrl-C ends it and
+/// `--die-with-parent` the sandbox.
 ///
 /// # Errors
 /// `bwrap` cannot be started.
@@ -184,7 +190,10 @@ pub fn run_sandboxed(spec: &SandboxSpec, makepkg_args: &[OsString]) -> io::Resul
     let (program, rest) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
-    Command::new(program).args(rest).status()
+    Command::new(program)
+        .args(rest)
+        .stdin(Stdio::null())
+        .status()
 }
 
 /// Runs `makepkg` in the sandbox and returns its stdout: 1 MiB, 60 s, stdin on `/dev/null`.
@@ -228,8 +237,10 @@ pub fn sandboxed_srcinfo(spec: &SandboxSpec, shutdown: &AtomicBool) -> Option<Sr
     parse_srcinfo(&String::from_utf8_lossy(&out)).ok()
 }
 
-/// Inside the home, these hold keys, tokens or the session's secrets.
-const SECRET_DIRS: [&str; 4] = [".ssh", ".gnupg", ".config", ".local/share/keyrings"];
+/// The one hidden top-level directory of the home a writable bind may sit in. Every other
+/// one (`.ssh`, `.gnupg`, `.config`, `.local` with its keyrings, user units and `bin`) holds
+/// keys, tokens or something the session runs.
+const HOME_CACHE: &str = ".cache";
 /// Writable at or above these would hand the build the host's copy, with other programs'
 /// sockets in it; a subdirectory is fine.
 const SHARED_TEMP: [&str; 2] = ["/tmp", "/var/tmp"];
@@ -257,7 +268,15 @@ pub fn check_writable(path: &Path, home: &Path, runtime: Option<&Path>) -> Resul
     }
     let canonical_home = std::fs::canonicalize(home).ok();
     for home in std::iter::once(home).chain(canonical_home.as_deref()) {
-        if home.starts_with(path) || SECRET_DIRS.iter().any(|s| path.starts_with(home.join(s))) {
+        let hidden = path
+            .strip_prefix(home)
+            .ok()
+            .and_then(|inside| inside.components().next())
+            .is_some_and(|first| {
+                let name = first.as_os_str().to_string_lossy();
+                name.starts_with('.') && name != HOME_CACHE
+            });
+        if home.starts_with(path) || hidden {
             return refuse();
         }
     }
@@ -357,6 +376,7 @@ mod tests {
         assert!(home < package && package < out && out < git_ro && git_ro < conf);
         assert!(at(&["--chdir", &d]) > conf);
         at(&["--setenv", "HOME", "/home/alice"]);
+        at(&["--ro-bind-try", "/opt", "/opt"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -417,6 +437,10 @@ mod tests {
             "/home/alice/.config",
             "/home/alice/.config/paru",
             "/home/alice/.local/share/keyrings",
+            "/home/alice/.local/share",
+            "/home/alice/.local/share/other",
+            "/home/alice/.local/bin",
+            "/home/alice/.mozilla",
             "/tmp",
             "/var/tmp",
             "/var",
@@ -436,7 +460,6 @@ mod tests {
         }
         for good in [
             "/home/alice/.cache/paru/clone/example-bin",
-            "/home/alice/.local/share/other",
             "/home/alice/aur pkgs",
             "/tmp/makepkg",
             "/var/tmp/build",

@@ -26,6 +26,9 @@ pub struct Approval {
     pub payload: Vec<PayloadKind>,
     /// Path to SHA-256 of each file.
     pub files: BTreeMap<String, String>,
+    /// The package paths the last `--packagelist` gave paru for this content: what paru
+    /// installs, so the payload review covers them whoever wrote them.
+    pub packagelist: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,9 @@ pub enum LogEvent {
     Built,
     Refused,
     PayloadAccepted,
+    /// `calisto aur allow-network`: the build stage keeps the network.
+    NetworkAllowed,
+    NetworkRevoked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,9 +73,26 @@ impl Default for Record {
     }
 }
 
+/// Bytes kept of each text field of a log entry: 500 entries stay well under the record cap.
+const MAX_LOG_TEXT: usize = 512;
+
 impl Record {
-    /// Appends an entry and drops the oldest beyond `MAX_LOG`.
-    pub fn push_log(&mut self, entry: LogEntry) {
+    /// Appends an entry, its text fields cut to 512 bytes (they can come from a package and
+    /// the record has a size cap), and drops the oldest beyond `MAX_LOG`.
+    pub fn push_log(&mut self, mut entry: LogEntry) {
+        for field in [&mut entry.pkgbase, &mut entry.version, &mut entry.detail] {
+            // Control characters become spaces: JSON would spend six bytes on each.
+            let mut text: String = field
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let mut cut = text.len().min(MAX_LOG_TEXT);
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            *field = text;
+        }
         self.log.push(entry);
         if self.log.len() > MAX_LOG {
             let extra = self.log.len() - MAX_LOG;
@@ -153,6 +176,16 @@ mod tests {
         }
         assert_eq!(record.log.len(), MAX_LOG);
         assert_eq!(record.log[0].pkgbase, "p3");
+        record.push_log(LogEntry {
+            at: String::new(),
+            pkgbase: String::new(),
+            version: "é".repeat(2000),
+            event: LogEvent::Refused,
+            detail: "x".repeat(1 << 20),
+        });
+        let last = record.log.last().unwrap();
+        assert!(last.version.len() <= MAX_LOG_TEXT && last.version.starts_with('é'));
+        assert_eq!(last.detail.len(), MAX_LOG_TEXT);
         let parsed: Record =
             serde_json::from_str(r#"{"future":1,"packages":{"a":{"new":true}}}"#).unwrap();
         assert_eq!(parsed.version, 1);

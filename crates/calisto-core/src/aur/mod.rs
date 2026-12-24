@@ -5,12 +5,14 @@ pub mod payload;
 pub mod pkgbuild;
 pub mod rules;
 pub mod srcinfo;
+pub mod text;
 
 pub use approval::{Approval, LogEntry, LogEvent, Record, changed_files, combine};
-pub use payload::{PayloadEntry, PayloadKind, classify_payload};
+pub use payload::{PayloadEntry, PayloadKind, TooManyEntries, classify_payload};
 pub use pkgbuild::{Function, Scan, scan_pkgbuild};
 pub use rules::{AurInfo, Facts, RuleId, Severity, Warning, judge, worst};
 pub use srcinfo::{Source, SrcInfo, SrcInfoError, parse_srcinfo};
+pub use text::{clean, valid_pkgbase};
 
 /// Approvals kept in one record.
 pub const MAX_PACKAGES: usize = 2048;

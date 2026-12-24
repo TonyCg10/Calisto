@@ -1,4 +1,4 @@
-//! The seven areas of protocol v1 and their wire names.
+//! The eight areas of protocol v1 and their wire names.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,10 +12,11 @@ pub enum Area {
     Sensors,
     Permissions,
     Drift,
+    Reviews,
 }
 
 impl Area {
-    pub const ALL: [Area; 7] = [
+    pub const ALL: [Area; 8] = [
         Area::Overview,
         Area::Vulnerabilities,
         Area::Services,
@@ -23,6 +24,7 @@ impl Area {
         Area::Sensors,
         Area::Permissions,
         Area::Drift,
+        Area::Reviews,
     ];
 
     #[must_use]
@@ -35,6 +37,7 @@ impl Area {
             Area::Sensors => "sensors",
             Area::Permissions => "permissions",
             Area::Drift => "drift",
+            Area::Reviews => "reviews",
         }
     }
 

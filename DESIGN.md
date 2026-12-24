@@ -135,45 +135,111 @@ THREAT_MODEL.md states what that means.
 
 A PKGBUILD is a bash script. Reading it with `makepkg` already runs its
 top-level code, so Calisto never sources one outside the sandbox. The static
-review reads files as text.
+review reads files as text. Built in F2; the spike of 2026-12-24 (paru 2.2.1,
+bubblewrap 0.13.1) fixed the facts below.
 
-1. **Fetch.** Clone or update the package's AUR git repository into Calisto's
-   data directory.
-2. **Review.** Diff `PKGBUILD`, the `.install` scripts, patches and `.SRCINFO`
-   against the last approved commit, and apply the rules:
+paru keeps its clone, its diff view and the installation. Calisto hooks in
+through two `[bin]` keys of `paru.conf` that `calisto aur setup` prints and,
+with `--write`, adds: `PreBuildCommand = calisto aur gate` and
+`Makepkg = <prefix>/bin/calisto-makepkg`. A non-zero exit of the gate stops
+paru before any build call. Removing the two keys returns paru to what it was.
 
-   | Rule | Evidence |
-   |---|---|
-   | Maintainer changed | AUR RPC maintainer against the recorded one |
-   | New source host | Hosts in `.SRCINFO` against the approved set |
-   | Unverified source | A non-VCS source with checksum `SKIP` |
-   | Install script added or changed | The diff of `*.install` |
-   | Network use after fetch | `curl`, `wget`, `git clone`, `pip install`, `npm install` and their kin inside `build()`, `check()` or `package()` |
-   | Obfuscation | Decoded or downloaded content piped to a shell, `eval` of a variable built from a download |
-   | Privileged payload | A setuid bit, a systemd unit, a pacman hook, a udev rule, a polkit rule, a sudoers or PAM file in the package |
-   | Writes outside the build | A path outside `$srcdir` and `$pkgdir` |
-   | Stale or orphaned | Out-of-date flag, no maintainer, first submission date |
+**The gate.** `calisto aur gate` runs once per package base, in the package
+directory, and applies the rules:
 
-   Each warning shows the rule, the file and the line. The person approves a
-   commit; Calisto records the approval.
-3. **Build, stage A, with network.** `makepkg --nobuild` inside bubblewrap:
-   sources fetched and verified, extracted, `prepare()` run. The sandbox has a
-   read-only `/usr`, an empty home, a private GnuPG home, the build directory
-   as the only writable path, no session bus, no Wayland socket and new pid,
-   ipc and uts namespaces.
-4. **Build, stage B, without network.** `makepkg --noextract` in the same
-   sandbox plus a new network namespace: `build()`, `check()`, `package()`.
-5. **Hand over.** Calisto lists what the built package installs (privileged
-   payload first) and leaves the installation to paru and pacman.
+| Rule | Severity | Evidence |
+|---|---|---|
+| `maintainer_changed` | serious | AUR RPC maintainer against the recorded one, an adopted orphan included |
+| `source_host_new` | serious | Hosts in `.SRCINFO` against the approved set |
+| `install_script_changed` | serious | A `*.install` file added or changed since the approval |
+| `obfuscation` | serious | Content piped to a shell, `eval`, `base64 -d`, `xxd -r`, `openssl enc -d`, long hex or base64 literals |
+| `network_after_fetch` | serious | `curl`, `wget`, `git clone`, `pip install`, `npm install` and kin in `build()`, `check()`, `package*()` |
+| `writes_outside` | serious | In any function: an absolute path written outside `$srcdir`, `$pkgdir`, `/tmp`; any `$HOME`, `~`, `sudo` |
+| `srcinfo_mismatch` | serious | `.SRCINFO` sources and install scripts against the sandboxed `--printsrcinfo`, or that call gave nothing |
+| `unverified_source` | mild | A non-VCS source with checksum `SKIP` |
+| `stale` | mild | Out-of-date flag, no maintainer, first submitted under 14 days ago |
+| `first_review` | mild | No approval on record |
 
-Calisto hooks into paru through `paru.conf`: `Makepkg` points to a wrapper
-that maps each `makepkg` call onto the stages, and `PreBuildCommand` runs the
-review gate. The shell's update action runs paru in a terminal, so it gains
-the gate and the sandbox without a change. Packages installed through another
-front end stay outside Calisto.
+Each warning names the rule, the file, the line and the matched text. A
+serious warning needs the package base typed; mild ones need `s`; no terminal
+refuses. Unchanged approved content passes silently, without the RPC call.
+Offline, the maintainer and stale rules say "no comprobado".
 
-Integrate paru, makepkg, bubblewrap, the AUR RPC and git. Write the rules, the
-stage wrapper and the review record.
+**The approval** is for exact content: SHA-256 over the sorted
+`<sha256>  <path>` lines of the package's files. In a git work tree those are
+the tracked files; without git, every regular file but `src/`, `pkg/`, built
+packages, logs and the names `makepkg` downloads remote sources to (`SRCDEST`
+defaults to the package directory). When the PKGBUILD defines a `pkgver`
+function, a line of `PKGBUILD` or `.SRCINFO` that is exactly `pkgver=<value>`
+or `pkgrel=<number>` (the form makepkg writes when a VCS package's `pkgver()`
+updates it) counts without its value; any other form counts as written. The gate passes silently only when the content and the
+`.SRCINFO` version both match. It also records the git commit, version,
+time, maintainer, source hosts, the rules accepted, `network_in_build` (true
+when `network_after_fetch` was accepted, or set by `calisto aur allow-network
+<pkgbase>`, which needs an approval, the name typed on the terminal, and logs
+it; `--revoke` clears it) and the payload kinds accepted. A build stage that
+fails without network prints a line naming that command. The
+record is `$XDG_STATE_HOME/calisto/aur/approvals.json`, mode 0600, written
+under a lock through a private temporary file and a rename.
+
+**The wrapper.** `calisto-makepkg` maps each call paru makes onto a stage and
+refuses any other argument:
+
+| paru's call | Stage | Network | Approval |
+|---|---|---|---|
+| `--printsrcinfo` | read-only | no | no |
+| `--verifysource -Af -Cc` | fetch | yes | yes |
+| `-ofA -C` | fetch (extract, `prepare()`, `pkgver()`) | yes | yes |
+| `--packagelist --ignorearch` | read-only | no | no |
+| `-feA --noconfirm --noprepare --holdver -c` | build (`build()`, `check()`, `package()`) | only with `network_in_build` | yes |
+
+Before a fetch or build call it recomputes the content hash; an edit since
+the gate refuses with the two ways on (`calisto aur review <dir>`, or
+`paru --makepkg /usr/bin/makepkg` for one run). `/etc/calisto/disabled` makes
+it exec `/usr/bin/makepkg` unsandboxed with one warning line; nothing else
+does.
+
+**The sandbox.** bubblewrap as the user: new user, pid, ipc, uts and cgroup
+namespaces, a new network namespace when the stage has no network,
+`--die-with-parent`, `--new-session`. Read-only `/usr`, `/etc`,
+`/var/lib/pacman` and `/opt` when it exists; tmpfs `/tmp`, `/var/tmp` and `/home` with an empty
+`/home/<user>`. Writable: the package directory and `PKGDEST`, `SRCDEST`,
+`BUILDDIR`, `SRCPKGDEST`, `LOGDEST` from the environment, each at its own
+canonical path (one the environment lacks is set to the package directory,
+so the same keys in `makepkg.conf` are ignored), refused
+when it is or contains the home, sits inside a hidden directory of the home
+other than `~/.cache` (`~/.ssh`, `~/.gnupg`, `~/.config`, `~/.local` with the
+keyring, user units and `bin`), or is, contains or sits inside `/tmp`,
+`/var/tmp`, `XDG_RUNTIME_DIR` or a system directory. Stdin is `/dev/null`. The package's `.git` is read-only, so a build cannot plant a hook
+or `core.fsmonitor` for the next unsandboxed `git`. Read-only extras: the
+author's `makepkg.conf` files and the public GnuPG keyring and trust database,
+never the private keys or an agent socket. The environment is rebuilt from an
+allowlist; no session bus, display, runtime directory or agent reaches it.
+
+**After the build.** The wrapper lists each built package with `bsdtar -tvf
+--numeric-owner` (more than 200 000 entries exits 2) and names its privileged payload: setuid or setgid bits, systemd units, pacman
+hooks, udev rules, polkit, sudoers, PAM, D-Bus system services, kernel
+modules, DKMS sources, files under `/etc` and the `.INSTALL` scriptlet. A kind
+not accepted before for this package needs `s` on the terminal; without one
+the wrapper exits 2 and paru does not install.
+
+paru installs the paths its own earlier `--packagelist` call gave, not a list
+the wrapper asks for after the build, and a PKGBUILD can answer the two calls
+differently. So the wrapper checks every path of that call before it reaches
+paru: an absolute file name with `.pkg.tar` in it, whose parent is written in
+canonical form and is the package directory or `PKGDEST`, at most 64 of them;
+otherwise the call exits 2. paru gets the checked paths. A listed package that
+already exists, from a declined build or a `prepare()`, is reviewed in that
+same call, because paru installs it without building. The list is kept in the
+approval for that content. After the build the wrapper reviews the union of the
+kept paths and a fresh list. A kept path that is missing, or is not a regular
+file, exits 2, except a `<pkgbase>-debug` package makepkg did not make. A kept
+path that exists is reviewed whoever created it.
+
+`calisto aur review <dir>` prints the same report and changes nothing;
+`calisto aur status` and the area `reviews` list foreign packages by package
+base with their approval; `calisto aur log` shows the record's log. Packages
+installed through another front end stay outside Calisto.
 
 ### 6.2 AppImage
 
@@ -401,8 +467,9 @@ rm ~/.local/share/applications/calisto-*.desktop
 |---|---|
 | `$XDG_CONFIG_HOME/calisto/config.toml` | The user's settings; never created by Calisto |
 | `$XDG_CONFIG_HOME/calisto/profiles/` | Application profiles |
-| `$XDG_STATE_HOME/calisto/` | Journal, drift baselines, review records |
-| `$XDG_DATA_HOME/calisto/` | AUR clones and build directories, AppImage versions, quarantine |
+| `$XDG_STATE_HOME/calisto/` | Journal, drift baselines, the AUR approval record (`aur/approvals.json`) |
+| `$XDG_DATA_HOME/calisto/` | AppImage versions, quarantine |
+| `$XDG_CONFIG_HOME/paru/paru.conf` | Two `[bin]` keys and `MinimumReleaseAge`, only on `calisto aur setup --write`, with a `.calisto-backup` copy; paru keeps its own clones |
 | `$XDG_RUNTIME_DIR/calisto.sock` | Session socket |
 | `/etc/calisto/calistod.toml`, `/etc/calisto/disabled` | System settings, the kill switch |
 | `/var/lib/calisto/` | Network rules, known destinations, the system journal |
@@ -419,7 +486,7 @@ Calisto makes four kinds of request, each with a switch in the configuration:
 | Request | To | Sends |
 |---|---|---|
 | Advisory list | `security.archlinux.org` | Nothing about the machine; it downloads the whole list |
-| AUR metadata and git | `aur.archlinux.org` | The names of the AUR packages being reviewed |
+| AUR metadata | `aur.archlinux.org/rpc/v5/info` | The package base being reviewed, once per gate; paru does the git fetch |
 | AppImage update check | The address embedded in each AppImage | A request for the latest release |
 | Sources of an AUR build | The hosts in the approved `.SRCINFO` | What makepkg sends today |
 

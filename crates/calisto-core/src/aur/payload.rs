@@ -47,12 +47,22 @@ pub struct PayloadEntry {
     pub path: String,
 }
 
-/// Classifies `bsdtar -tvf` lines. A file can yield two entries (setuid plus its path class).
-/// Directories are skipped; at most 200 000 lines are read.
-#[must_use]
-pub fn classify_payload(listing: &str) -> Vec<PayloadEntry> {
+/// More than 200 000 lines in a package listing: entries past the cap would go unreviewed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooManyEntries;
+
+/// Classifies `bsdtar -tvf --numeric-owner` lines (owner and group are numbers, so the path is
+/// the ninth field). A file can yield two entries (setuid plus its path class). Directories are
+/// skipped.
+///
+/// # Errors
+/// [`TooManyEntries`] past 200 000 lines.
+pub fn classify_payload(listing: &str) -> Result<Vec<PayloadEntry>, TooManyEntries> {
+    if listing.lines().nth(MAX_ENTRIES).is_some() {
+        return Err(TooManyEntries);
+    }
     let mut out = Vec::new();
-    for line in listing.lines().take(MAX_ENTRIES) {
+    for line in listing.lines() {
         let Some((mode, path)) = split_line(line) else {
             continue;
         };
@@ -73,7 +83,7 @@ pub fn classify_payload(listing: &str) -> Vec<PayloadEntry> {
             out.push(PayloadEntry { kind, path });
         }
     }
-    out
+    Ok(out)
 }
 
 /// Mode string and path of `mode links user group size month day time path`.
@@ -118,6 +128,17 @@ fn path_kind(path: &str) -> Option<PayloadKind> {
         "usr/lib/systemd/system/",
         "usr/lib/systemd/user/",
         "etc/systemd/",
+        "usr/lib/systemd/system-generators/",
+        "usr/lib/systemd/user-generators/",
+        "usr/lib/systemd/system-sleep/",
+        "usr/lib/systemd/system-shutdown/",
+        "usr/lib/systemd/system-preset/",
+        "usr/lib/tmpfiles.d/",
+        "usr/lib/sysusers.d/",
+        "usr/lib/modules-load.d/",
+        "usr/lib/modprobe.d/",
+        "usr/lib/sysctl.d/",
+        "usr/lib/binfmt.d/",
     ]) {
         Some(PayloadKind::SystemdUnit)
     } else if starts(&["usr/share/libalpm/hooks/", "etc/pacman.d/hooks/"]) {
@@ -135,7 +156,7 @@ fn path_kind(path: &str) -> Option<PayloadKind> {
         "usr/share/dbus-1/system.d/",
     ]) {
         Some(PayloadKind::DbusSystemService)
-    } else if ends_with_any(path, &[".ko", ".ko.zst", ".ko.xz"]) {
+    } else if ends_with_any(path, &[".ko", ".ko.zst", ".ko.xz", ".ko.gz"]) {
         Some(PayloadKind::KernelModule)
     } else if is_dkms_conf(path) {
         Some(PayloadKind::Dkms)
@@ -157,6 +178,7 @@ mod tests {
 
     fn kinds(listing: &str) -> Vec<(PayloadKind, String)> {
         classify_payload(listing)
+            .unwrap()
             .into_iter()
             .map(|e| (e.kind, e.path))
             .collect()
@@ -231,6 +253,36 @@ mod tests {
         assert_eq!(
             PayloadKind::DbusSystemService.as_str(),
             "dbus_system_service"
+        );
+    }
+
+    #[test]
+    fn a_listing_past_the_cap_is_refused() {
+        let line = "-rw-r--r--  0 0      0        1 Dec 24 12:00 usr/share/a\n";
+        assert_eq!(
+            classify_payload(&line.repeat(MAX_ENTRIES + 1)),
+            Err(TooManyEntries)
+        );
+        assert!(classify_payload(&line.repeat(MAX_ENTRIES)).is_ok());
+    }
+
+    #[test]
+    fn generators_and_gz_modules_are_privileged() {
+        let row = |path: &str| format!("-rwxr-xr-x  0 0      0        1 Dec 24 12:00 {path}\n");
+        let listing =
+            row("usr/lib/systemd/system-generators/g") + &row("usr/lib/modules/6.1/x.ko.gz");
+        assert_eq!(
+            kinds(&listing),
+            vec![
+                (
+                    PayloadKind::SystemdUnit,
+                    "usr/lib/systemd/system-generators/g".to_owned()
+                ),
+                (
+                    PayloadKind::KernelModule,
+                    "usr/lib/modules/6.1/x.ko.gz".to_owned()
+                ),
+            ]
         );
     }
 }

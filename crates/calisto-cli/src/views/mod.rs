@@ -3,6 +3,7 @@
 mod drift;
 mod listeners;
 mod permissions;
+mod reviews;
 mod sensors;
 mod services;
 mod status;
@@ -197,6 +198,7 @@ pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Opt
         Area::Sensors => render_sensors(&decode(values), options),
         Area::Permissions => render_permissions(&decode(values), options),
         Area::Drift => render_drift(&decode(values), options),
+        Area::Reviews => reviews::render(&decode(values), options),
     })
 }
 

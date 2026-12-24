@@ -429,7 +429,7 @@ mod tests {
             panic!("not a hello")
         };
         assert_eq!(hello.service, "calisto-session");
-        assert_eq!(hello.areas.len(), 7);
+        assert_eq!(hello.areas.len(), 8);
         let state = |area| hello.areas[&area].state;
         assert_eq!(state(Area::Sensors), AreaState::Ready);
         assert_eq!(

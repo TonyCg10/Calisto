@@ -12,7 +12,7 @@ use calisto_core::aur::{
     Approval, LogEntry, LogEvent, MAX_PKGBUILD, MAX_SRCINFO, Record, RuleId, Severity, SrcInfo,
     changed_files, judge, parse_srcinfo,
 };
-use calisto_core::aur::{AurInfo, Facts};
+use calisto_core::aur::{AurInfo, Facts, valid_pkgbase};
 use calisto_core::{read_capped, rfc3339};
 
 use super::report::{self, Gathered};
@@ -27,7 +27,8 @@ const MAX_INSTALLS: usize = 64;
 const MAX_ANSWER: u64 = 1024;
 const MAX_ATTEMPTS: usize = 3;
 
-pub type Fetch<'a> = &'a dyn Fn(&str) -> Result<AurInfo, RpcError>;
+/// `(pkgbase, pkgnames)` to what the AUR says about that base.
+pub type Fetch<'a> = &'a dyn Fn(&str, &[String]) -> Result<AurInfo, RpcError>;
 
 /// What a review needs from outside the package directory.
 pub struct Env<'a> {
@@ -69,13 +70,6 @@ impl Terminal {
 /// `--printsrcinfo` in the same offline sandbox the wrapper uses; never outside it.
 pub fn sandboxed_srcinfo(dir: &Path) -> Option<SrcInfo> {
     calisto_aur::sandboxed_srcinfo_of(dir, &calisto_aur::Env::from_process())
-}
-
-fn valid_pkgbase(name: &str) -> bool {
-    (1..=128).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"@._+-".contains(&b))
 }
 
 fn read_text(path: &Path, cap: usize, missing: &str) -> Result<String, String> {
@@ -149,7 +143,7 @@ pub fn read_package(env: &Env, record: &Record) -> Result<Gathered, String> {
 /// Fills in what needs a child or the network: the sandboxed `.SRCINFO`, the AUR, the rules.
 pub fn complete(g: &mut Gathered, env: &Env) {
     g.sandbox = (env.sandbox)(env.dir);
-    g.aur = (env.fetch)(&g.pkgbase).ok();
+    g.aur = (env.fetch)(&g.pkgbase, &g.srcinfo.pkgnames).ok();
     g.warnings = judge(&Facts {
         srcinfo: &g.srcinfo,
         pkgbuild: &g.pkgbuild,
@@ -162,16 +156,21 @@ pub fn complete(g: &mut Gathered, env: &Env) {
     });
 }
 
+/// The content hash ignores the `pkgver=` and `pkgrel=` values (a VCS build rewrites them), so a
+/// silent pass also needs the version `.SRCINFO` names: an update that only bumps the version
+/// can fetch a different source.
 fn unchanged(g: &Gathered) -> bool {
-    g.previous.as_ref().is_some_and(|p| p.content == g.content)
+    g.previous
+        .as_ref()
+        .is_some_and(|p| p.content == g.content && p.version == g.version)
 }
 
-fn put(out: &mut dyn Write, text: &str) -> io::Result<()> {
+pub(super) fn put(out: &mut dyn Write, text: &str) -> io::Result<()> {
     out.write_all(text.as_bytes())?;
     out.flush()
 }
 
-fn answer(input: &mut dyn BufRead) -> Option<String> {
+pub(super) fn answer(input: &mut dyn BufRead) -> Option<String> {
     let mut line = String::new();
     let read = input.take(MAX_ANSWER).read_line(&mut line).ok()?;
     (read > 0).then(|| line.trim().to_owned())
@@ -261,6 +260,7 @@ fn approval_of(g: &Gathered, dir: &Path, env: &Env) -> Approval {
             .map(|p| p.payload.clone())
             .unwrap_or_default(),
         files: g.files.clone(),
+        packagelist: Vec::new(),
     }
 }
 
@@ -415,7 +415,10 @@ mod tests {
             expected: Some("example-bin"),
             record: &f.record,
             fetch,
-            sandbox: &|_| None,
+            // The sandbox would agree with the fixture's `.SRCINFO`.
+            sandbox: &|dir| {
+                parse_srcinfo(&std::fs::read_to_string(dir.join(".SRCINFO")).ok()?).ok()
+            },
             shutdown: stop,
             now: UNIX_EPOCH + Duration::from_secs(1_800_000_000),
         }
@@ -442,7 +445,7 @@ mod tests {
     fn mild_only_asks_s_n() {
         let f = fixture("mild", CLEAN);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str| Ok(info("alice"));
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
         // First review: only the note, then the one-line question.
         let (t, sink) = terminal("s\n");
         assert_eq!(run_gate(&env(&f, &fetch, &stop), Some(t)), EXIT_APPROVED);
@@ -484,12 +487,13 @@ mod tests {
     fn clean_approved_content_is_silent() {
         let f = fixture("silent", CLEAN);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str| Ok(info("alice"));
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
         let (t, _) = terminal("s\n");
         assert_eq!(run_gate(&env(&f, &fetch, &stop), Some(t)), EXIT_APPROVED);
         // Same content again: no output, no terminal, and the AUR is never asked.
-        let must_not_run =
-            |_: &str| -> Result<AurInfo, RpcError> { panic!("the AUR was asked on a silent pass") };
+        let must_not_run = |_: &str, _: &[String]| -> Result<AurInfo, RpcError> {
+            panic!("the AUR was asked on a silent pass")
+        };
         let (t, sink) = terminal("");
         assert_eq!(
             run_gate(&env(&f, &must_not_run, &stop), Some(t)),
@@ -506,7 +510,7 @@ mod tests {
     fn serious_needs_the_exact_name() {
         let f = fixture("serious", CURL);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str| Ok(info("alice"));
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
         let (t, sink) = terminal("example\nexample-bin\n");
         assert_eq!(run_gate(&env(&f, &fetch, &stop), Some(t)), EXIT_APPROVED);
         let out = said(&sink);
@@ -542,7 +546,9 @@ mod tests {
     fn no_terminal_exits_3() {
         let f = fixture("noterm", CLEAN);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str| -> Result<AurInfo, RpcError> { panic!("no RPC without a terminal") };
+        let fetch = |_: &str, _: &[String]| -> Result<AurInfo, RpcError> {
+            panic!("no RPC without a terminal")
+        };
         assert_eq!(run_gate(&env(&f, &fetch, &stop), None), EXIT_NO_TERMINAL);
         assert!(!f.record.exists());
     }
@@ -551,7 +557,7 @@ mod tests {
     fn offline_says_not_checked_and_still_asks() {
         let f = fixture("offline", CURL);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str| Err(RpcError::BadReply);
+        let fetch = |_: &str, _: &[String]| Err(RpcError::BadReply);
         let (t, sink) = terminal("example-bin\n");
         assert_eq!(run_gate(&env(&f, &fetch, &stop), Some(t)), EXIT_APPROVED);
         let out = said(&sink);
@@ -563,7 +569,7 @@ mod tests {
     fn a_pkgbase_that_disagrees_with_srcinfo_is_an_error() {
         let f = fixture("mismatch", CLEAN);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str| Ok(info("alice"));
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
         let mut e = env(&f, &fetch, &stop);
         e.expected = Some("other");
         assert_eq!(run_gate(&e, None), EXIT_ERROR);
@@ -573,7 +579,7 @@ mod tests {
     fn review_never_prompts_or_writes_and_grades_by_severity() {
         let f = fixture("review", CURL);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str| Ok(info("alice"));
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
         assert_eq!(
             run_review(&env(&f, &fetch, &stop), true, false),
             REVIEW_SERIOUS

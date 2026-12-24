@@ -26,11 +26,16 @@ pub struct Source {
     pub checksum_skip: bool,
 }
 
+/// Bytes of `[epoch:]pkgver-pkgrel`.
+const MAX_VERSION: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SrcInfoError {
     TooLarge,
     TooMany,
     MissingPkgbase,
+    /// A version over 128 bytes: it is stored in the record and printed.
+    LongVersion,
 }
 
 impl fmt::Display for SrcInfoError {
@@ -39,6 +44,7 @@ impl fmt::Display for SrcInfoError {
             Self::TooLarge => ".SRCINFO is too large",
             Self::TooMany => ".SRCINFO lists too many sources or names",
             Self::MissingPkgbase => ".SRCINFO has no pkgbase",
+            Self::LongVersion => ".SRCINFO has a version over 128 bytes",
         })
     }
 }
@@ -143,6 +149,9 @@ pub fn parse_srcinfo(text: &str) -> Result<SrcInfo, SrcInfoError> {
         version.push('-');
         version.push_str(&pkgrel);
     }
+    if version.len() > MAX_VERSION {
+        return Err(SrcInfoError::LongVersion);
+    }
     Ok(SrcInfo {
         pkgbase,
         version,
@@ -163,13 +172,11 @@ fn parse_source(raw: &str) -> Source {
     };
     let scheme = scheme.to_ascii_lowercase();
     source.url = Some(target.to_string());
-    source.vcs = ["git", "svn", "hg", "bzr"]
+    source.vcs = ["git", "svn", "hg", "bzr", "fossil"]
         .iter()
         .any(|v| scheme == *v || scheme.starts_with(&format!("{v}+")));
-    let known = matches!(scheme.as_str(), "http" | "https" | "ftp" | "git") || source.vcs;
-    if known {
-        source.host = host_of(rest);
-    }
+    // Any scheme a `DLAGENTS` entry can fetch (`rsync`, `scp`, …) names a host; `file://` none.
+    source.host = host_of(rest);
     source
 }
 
@@ -188,6 +195,27 @@ fn host_of(rest: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_version_is_refused() {
+        let text = format!(
+            "pkgbase = a\n\tpkgver = {}\n\tpkgrel = 1\npkgname = a\n",
+            "1".repeat(130)
+        );
+        assert_eq!(parse_srcinfo(&text), Err(SrcInfoError::LongVersion));
+    }
+
+    #[test]
+    fn every_scheme_names_its_host() {
+        for (raw, host) in [
+            ("rsync://Evil.example/x.tar", Some("evil.example")),
+            ("x::scp://user@host.example:/srv/x", Some("host.example")),
+            ("fossil+https://f.example/repo", Some("f.example")),
+            ("file:///srv/x.tar", None),
+        ] {
+            assert_eq!(parse_source(raw).host.as_deref(), host, "{raw}");
+        }
+    }
 
     #[test]
     fn srcinfo_parses_split_package_and_arch_sources() {
@@ -223,10 +251,9 @@ mod tests {
             parse_srcinfo("pkgver = 1\n"),
             Err(SrcInfoError::MissingPkgbase)
         );
-        let mut many = String::from("pkgbase = a\n");
-        for i in 0..=MAX_SOURCES {
-            many.push_str(&format!("source = f{i}\n"));
-        }
+        let many: String = std::iter::once("pkgbase = a\n".to_owned())
+            .chain((0..=MAX_SOURCES).map(|i| format!("source = f{i}\n")))
+            .collect();
         assert_eq!(parse_srcinfo(&many), Err(SrcInfoError::TooMany));
     }
 }

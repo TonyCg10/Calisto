@@ -1,7 +1,8 @@
 //! `calisto status`: one line per area, with the names the counts alone do not give.
 
 use calisto_proto::{
-    Area, DriftItem, Exposure, Hello, ListenerItem, OverviewItem, SensorItem, SensorKind,
+    Area, DriftItem, Exposure, Hello, ListenerItem, OverviewItem, ReviewItem, SensorItem,
+    SensorKind,
 };
 
 use super::{RenderOptions, app_name, relative, short_date};
@@ -17,6 +18,7 @@ pub struct StatusParts {
     pub sensors: Vec<SensorItem>,
     pub listeners: Vec<ListenerItem>,
     pub drift: Vec<DriftItem>,
+    pub reviews: Vec<ReviewItem>,
 }
 
 fn why(hello: &Hello, area: Area) -> String {
@@ -140,6 +142,14 @@ pub fn render_status(
                 .map(|(broad, orphan)| copy::status_permissions(broad, orphan)),
         ),
         (
+            copy::LABEL_AUR,
+            Area::Reviews,
+            overview
+                .reviews
+                .never
+                .map(|never| copy::status_reviews(never, parts.reviews.len())),
+        ),
+        (
             copy::LABEL_LISTENERS,
             Area::Listeners,
             listeners(overview, parts),
@@ -178,7 +188,8 @@ mod tests {
 
     use calisto_proto::{
         AreaState, AreaStatus, Attribution, DriftKind, Mode, OverviewDrift, OverviewListeners,
-        OverviewPermissions, OverviewSensors, OverviewServices, OverviewVulnerabilities, Proto,
+        OverviewPermissions, OverviewReviews, OverviewSensors, OverviewServices,
+        OverviewVulnerabilities, Proto, ReviewState,
     };
 
     use super::super::fixtures::options;
@@ -222,6 +233,7 @@ mod tests {
                 system_at_boot: Some(12),
                 user_at_boot: Some(4),
             },
+            reviews: OverviewReviews { never: Some(2) },
         }
     }
 
@@ -254,6 +266,20 @@ mod tests {
                 detail: String::new(),
                 first_seen: "2026-12-24T10:00:00Z".to_owned(),
             }],
+            reviews: ["a", "b", "c", "d", "e"]
+                .iter()
+                .map(|name| ReviewItem {
+                    key: (*name).to_owned(),
+                    pkgbase: (*name).to_owned(),
+                    installed: Some("1-1".to_owned()),
+                    approved: None,
+                    approved_at: None,
+                    state: ReviewState::Never,
+                    accepted: Vec::new(),
+                    network_in_build: false,
+                    payload: Vec::new(),
+                })
+                .collect(),
         }
     }
 
@@ -292,11 +318,12 @@ Calisto 0.1.0 · solo lectura · servicio activo
 Vulnerabilidades   3 con arreglo disponible · 19 sin arreglo (datos del 23 dic)
 Cámara y micro     Micrófono: Floorp, desde hace 12 min
 Permisos Flatpak   12 apps con permisos amplios · 7 ajustes huérfanos
+AUR                2 de 5 paquetes sin revisar
 Puertos            2 abiertos a la red (Steam 27036, magnetitad 1760) · 14 locales
 Inicio             12 servicios de sistema · 4 de usuario
 Cambios (24 h)     1 nuevo: «example.service» arranca al inicio
 
-Detalle: calisto vulns | sensors | permissions | listeners | services | drift";
+Detalle: calisto vulns | sensors | permissions | reviews | listeners | services | drift";
         assert_eq!(
             render_status(&overview(), &hello(BTreeMap::new()), &parts(), &options(80)),
             expected

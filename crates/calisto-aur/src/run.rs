@@ -1,7 +1,7 @@
 //! The `calisto-makepkg` wrapper: classify the call, check the approval, run it in the sandbox.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
@@ -9,13 +9,17 @@ use std::process::{Command, ExitStatus};
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use calisto_core::aur::{Approval, LogEntry, LogEvent, PayloadKind, SrcInfo, parse_srcinfo};
+use calisto_core::aur::{
+    Approval, LogEntry, LogEvent, PayloadEntry, PayloadKind, SrcInfo, parse_srcinfo,
+};
 use calisto_core::read_capped;
 use calisto_core::time::rfc3339;
 
 use crate::calls::{Refusal, Stage, classify};
 use crate::copy;
-use crate::payload_io::{Verdict, built_packages, confirm_payload, list_payload, package_label};
+use crate::payload_io::{
+    Verdict, checked_packagelist, confirm_payload, list_payload, package_label,
+};
 use crate::sandbox::{
     SandboxSpec, WRITABLE_VARS, capture_sandboxed, check_writable, run_sandboxed, sandbox_env,
     sandbox_home, sandboxed_srcinfo,
@@ -149,7 +153,7 @@ fn report(env: &Env, ctx: &Context, failure: Failure) -> u8 {
         Failure::Error(message) => (copy::error(&message, &ctx.dir), format!("error: {message}")),
     };
     eprint!("{text}");
-    log(env, ctx, LogEvent::Refused, detail);
+    log(env, ctx, LogEvent::Refused, &detail);
     2
 }
 
@@ -165,7 +169,7 @@ fn refusal_detail(refusal: &Refusal) -> String {
     }
 }
 
-fn log(env: &Env, ctx: &Context, event: LogEvent, detail: String) {
+fn log(env: &Env, ctx: &Context, event: LogEvent, detail: &str) {
     let Some(path) = &env.record else {
         return;
     };
@@ -174,7 +178,7 @@ fn log(env: &Env, ctx: &Context, event: LogEvent, detail: String) {
         pkgbase: ctx.pkgbase.clone(),
         version: ctx.version.clone(),
         event,
-        detail,
+        detail: detail.to_owned(),
     };
     if let Err(e) = update_record(path, |record| record.push_log(entry)) {
         eprintln!("calisto-makepkg: no se pudo escribir el registro: {e}");
@@ -218,6 +222,16 @@ struct Prepared {
 }
 
 impl Prepared {
+    /// Where a built package may sit: the package directory and `PKGDEST`, both canonical.
+    fn package_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.dir.clone()];
+        let pkgdest = self.vars.iter().find(|(name, _)| name == "PKGDEST");
+        if let Some((_, value)) = pkgdest {
+            roots.push(PathBuf::from(value));
+        }
+        roots
+    }
+
     fn spec<'a>(&'a self, env: &'a Env) -> SandboxSpec<'a> {
         SandboxSpec {
             bwrap: &env.bwrap,
@@ -263,17 +277,17 @@ fn prepare(env: &Env, ctx: &mut Context) -> Result<Prepared, Failure> {
         .map(Path::new)
         .filter(|p| p.is_absolute());
     check_writable(&dir, home, runtime)?;
-    let (extra_rw, vars) = writable_extras(env, home, runtime)?;
+    let (extra_rw, vars) = writable_extras(env, &dir, home, runtime)?;
     let config_home = env
         .var("XDG_CONFIG_HOME")
         .map(Path::new)
         .filter(|p| p.is_absolute());
-    let extra_ro = readonly_extras(home, config_home, user, Path::new(RESOLV_CONF));
+    let readonly = readonly_extras(home, config_home, user, Path::new(RESOLV_CONF));
     Ok(Prepared {
         dir,
         user: user.to_owned(),
         extra_rw,
-        extra_ro,
+        extra_ro: readonly,
         vars,
     })
 }
@@ -284,6 +298,9 @@ fn wrap(args: &[OsString], env: &Env, ctx: &mut Context) -> Result<u8, Failure> 
     let dir = prepared.dir.clone();
     let offline = prepared.spec(env);
     if call.stage == Stage::ReadOnly {
+        if call.argv.iter().any(|a| a == "--packagelist") {
+            return packagelist(env, ctx, &prepared, &offline, &call.argv);
+        }
         return run(&offline, &call.argv);
     }
     let srcinfo = local_srcinfo(&dir)
@@ -300,11 +317,87 @@ fn wrap(args: &[OsString], env: &Env, ctx: &mut Context) -> Result<u8, Failure> 
     if call.stage != Stage::Build {
         return Ok(code);
     }
-    log(env, ctx, LogEvent::Built, format!("exit {code}"));
+    log(env, ctx, LogEvent::Built, &format!("exit {code}"));
     if code != 0 {
+        // 128 and above is a signal (Ctrl-C), not a build that may have wanted the network.
+        if !network && code < 128 {
+            eprintln!("{}", copy::network_hint(&copy::clean(&srcinfo.pkgbase)));
+        }
         return Ok(code);
     }
-    Ok(review_payload(env, ctx, &offline, &call.argv, &approval))
+    Ok(review_payload(
+        env,
+        ctx,
+        &offline,
+        &call.argv,
+        &approval,
+        &prepared.package_roots(),
+    ))
+}
+
+/// paru installs the paths this call prints, so the wrapper checks them, passes them on and
+/// keeps them with the approval of this exact content for the payload review after the build.
+fn packagelist(
+    env: &Env,
+    ctx: &mut Context,
+    prepared: &Prepared,
+    offline: &SandboxSpec,
+    argv: &[OsString],
+) -> Result<u8, Failure> {
+    let listing = capture_sandboxed(offline, argv, &NEVER)
+        .map_err(|e| Failure::Error(format!("no se pudo listar los paquetes: {e}")))?;
+    let paths = checked_packagelist(&listing, &prepared.package_roots())
+        .map_err(|e| Failure::Error(format!("lista de paquetes rechazada: {e}")))?;
+    let dir = &prepared.dir;
+    let srcinfo = local_srcinfo(dir).or_else(|| sandboxed_srcinfo(offline, &NEVER));
+    if let Some(srcinfo) = &srcinfo {
+        ctx.pkgbase.clone_from(&srcinfo.pkgbase);
+        ctx.version.clone_from(&srcinfo.version);
+    }
+    if let (Some(srcinfo), Some(record)) = (&srcinfo, env.record.as_deref()) {
+        let content = hash_files(dir, &NEVER).and_then(|files| content_hash(&files, &NEVER));
+        if let Ok(content) = content {
+            let saved: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            update_record(record, |r| {
+                if let Some(approval) = r.packages.get_mut(&srcinfo.pkgbase)
+                    && approval.content == content
+                {
+                    approval.packagelist = saved;
+                }
+            })
+            .map_err(|e| Failure::Error(format!("no se pudo guardar la lista de paquetes: {e}")))?;
+        }
+    }
+    // paru installs packages that already exist without building them again, and a
+    // `prepare()` or a declined earlier build can leave one: review those now.
+    let existing: Vec<PathBuf> = paths.iter().filter(|p| is_file(p)).cloned().collect();
+    if !existing.is_empty() {
+        let (Some(srcinfo), Some(record)) = (&srcinfo, env.record.as_deref()) else {
+            return Err(Failure::Error(
+                "hay paquetes ya compilados y no se pudo comprobar su aprobación.".to_owned(),
+            ));
+        };
+        let approval = approved(dir, record, &srcinfo.pkgbase)?;
+        let code = confirm_listed(env, ctx, &approval, &payload_of(&existing)?);
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    // The checked paths, not the raw output: they are what was reviewed.
+    let mut text = String::new();
+    for path in &paths {
+        text.push_str(&path.to_string_lossy());
+        text.push('\n');
+    }
+    let mut stdout = io::stdout();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|e| Failure::Error(format!("no se pudo escribir la lista: {e}")))?;
+    Ok(0)
 }
 
 fn run(spec: &SandboxSpec, args: &[OsString]) -> Result<u8, Failure> {
@@ -353,17 +446,24 @@ fn approved(dir: &Path, record: &Path, pkgbase: &str) -> Result<Approval, Failur
     Ok(approval.clone())
 }
 
+type EnvVars = Vec<(OsString, OsString)>;
+
 /// `PKGDEST`, `SRCDEST`, `BUILDDIR`, `SRCPKGDEST`, `LOGDEST`: checked as written, created,
 /// checked again once canonical, and passed to the sandbox as the canonical path it is bound at.
+/// One the environment lacks is set to the package directory, makepkg's own default: makepkg
+/// lets the environment win over `makepkg.conf`, whose directories are not bound.
 fn writable_extras(
     env: &Env,
+    dir: &Path,
     home: &Path,
     runtime: Option<&Path>,
-) -> Result<(Vec<PathBuf>, Vec<(OsString, OsString)>), Failure> {
+) -> Result<(Vec<PathBuf>, EnvVars), Failure> {
     let mut vars = sandbox_env(&env.vars);
     let mut dirs = Vec::new();
     for name in WRITABLE_VARS {
         let Some(value) = env.var(name).filter(|v| !v.is_empty()) else {
+            vars.retain(|(key, _)| key != name);
+            vars.push((name.into(), dir.as_os_str().to_owned()));
             continue;
         };
         let path = PathBuf::from(value);
@@ -458,44 +558,22 @@ fn review_payload(
     offline: &SandboxSpec,
     argv: &[OsString],
     approval: &Approval,
+    roots: &[PathBuf],
 ) -> u8 {
-    let mut args: Vec<OsString> = vec!["--packagelist".into(), "--ignorearch".into()];
-    args.extend(config_args(argv));
-    let listing = match capture_sandboxed(offline, &args, &NEVER) {
-        Ok(listing) => listing,
-        Err(e) => {
-            return report(
-                env,
-                ctx,
-                Failure::Error(format!("no se pudo listar los paquetes compilados: {e}")),
-            );
-        }
-    };
-    let packages = built_packages(&listing);
-    if packages.is_empty() {
-        return report(
-            env,
-            ctx,
-            Failure::Error("no se encontró ningún paquete compilado.".to_owned()),
-        );
+    match built_payload(env, offline, argv, approval, roots) {
+        Ok(listed) => confirm_listed(env, ctx, approval, &listed),
+        Err(failure) => report(env, ctx, failure),
     }
-    let mut listed = Vec::new();
-    for package in &packages {
-        match list_payload(package, &NEVER) {
-            Ok(entries) => listed.push((package_label(package), entries)),
-            Err(e) => {
-                return report(
-                    env,
-                    ctx,
-                    Failure::Error(format!(
-                        "no se pudo leer {}: {e}",
-                        copy::clean(&package.to_string_lossy())
-                    )),
-                );
-            }
-        }
-    }
-    let verdict = confirm_payload(&listed, &approval.payload, &env.tty, &mut io::stderr());
+}
+
+/// Asks for the kinds of privileged payload in `listed` not approved before: 0 to install, 2 not.
+fn confirm_listed(
+    env: &Env,
+    ctx: &Context,
+    approval: &Approval,
+    listed: &[(String, Vec<PayloadEntry>)],
+) -> u8 {
+    let verdict = confirm_payload(listed, &approval.payload, &env.tty, &mut io::stderr());
     match verdict {
         Verdict::Known => 0,
         Verdict::Accepted(new) => {
@@ -507,11 +585,87 @@ fn review_payload(
                 env,
                 ctx,
                 LogEvent::Refused,
-                format!("payload: {}", kinds(&new)),
+                &format!("payload: {}", kinds(&new)),
             );
             2
         }
     }
+}
+
+/// The payload of every package paru will install: the paths its own earlier `--packagelist`
+/// got, each of which must now be a built file whoever wrote it (a `prepare()` can leave one
+/// the content hash does not cover), plus the built paths a fresh list names.
+fn built_payload(
+    env: &Env,
+    offline: &SandboxSpec,
+    argv: &[OsString],
+    approval: &Approval,
+    roots: &[PathBuf],
+) -> Result<Vec<(String, Vec<PayloadEntry>)>, Failure> {
+    let mut list_args: Vec<OsString> = vec!["--packagelist".into(), "--ignorearch".into()];
+    list_args.extend(config_args(argv));
+    let listing = capture_sandboxed(offline, &list_args, &NEVER)
+        .map_err(|e| Failure::Error(format!("no se pudo listar los paquetes compilados: {e}")))?;
+    let fresh = checked_packagelist(&listing, roots)
+        .map_err(|e| Failure::Error(format!("lista de paquetes rechazada: {e}")))?;
+    let saved = env
+        .record
+        .as_deref()
+        .map(load_record)
+        .and_then(|r| r.packages.get(&approval.pkgbase).cloned())
+        .filter(|current| current.content == approval.content)
+        .map(|current| current.packagelist)
+        .unwrap_or_default();
+    // makepkg lists `<pkgbase>-debug` whenever `debug` is on but makes it only when there are
+    // symbols; paru skips a debug package that is not there.
+    let debug = format!("{}-debug-", approval.pkgbase);
+    let mut packages: Vec<PathBuf> = Vec::new();
+    for path in saved.iter().map(PathBuf::from) {
+        let is_debug = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(&debug));
+        if !is_file(&path) && is_debug {
+            continue;
+        }
+        if !is_file(&path) {
+            return Err(Failure::Error(format!(
+                "falta el paquete que paru instalaría: {}",
+                copy::clean(&path.to_string_lossy())
+            )));
+        }
+        packages.push(path);
+    }
+    for path in fresh {
+        if !packages.contains(&path) && is_file(&path) {
+            packages.push(path);
+        }
+    }
+    if packages.is_empty() {
+        return Err(Failure::Error(
+            "no se encontró ningún paquete compilado.".to_owned(),
+        ));
+    }
+    payload_of(&packages)
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+fn payload_of(packages: &[PathBuf]) -> Result<Vec<(String, Vec<PayloadEntry>)>, Failure> {
+    packages
+        .iter()
+        .map(|package| {
+            list_payload(package, &NEVER)
+                .map(|entries| (package_label(package), entries))
+                .map_err(|e| {
+                    Failure::Error(format!(
+                        "no se pudo leer {}: {e}",
+                        copy::clean(&package.to_string_lossy())
+                    ))
+                })
+        })
+        .collect()
 }
 
 fn kinds(kinds: &[PayloadKind]) -> String {

@@ -12,8 +12,31 @@ that shows Calisto's state in a window, and of
 [Melibea](https://github.com/TonyCg10/Melibea), a niri controller. Calisto
 works without either.
 
-**Status: design.** The repository holds documents and no code yet. The first
-implementation phase is F1 in [ROADMAP.md](ROADMAP.md).
+**Status: 0.2.** F1 (read-only areas, `calisto` and `calisto-session`) and F2
+(the AUR gate and the build sandbox) are built; [ROADMAP.md](ROADMAP.md) has
+the phases.
+
+## Installing from the AUR through Calisto
+
+`scripts/install.sh` installs `calisto`, `calisto-session` and
+`calisto-makepkg` into `~/.local/bin`. It does not touch `paru.conf`.
+`calisto aur setup` prints the lines that route paru through Calisto, and
+`calisto aur setup --write` adds them to `~/.config/paru/paru.conf`:
+
+```ini
+[options]
+MinimumReleaseAge = 3d
+[bin]
+Makepkg = /home/<user>/.local/bin/calisto-makepkg
+PreBuildCommand = calisto aur gate
+```
+
+From then on `paru` asks Calisto before each build and every `makepkg` call
+runs in bubblewrap. `calisto aur review <dir>` reports on a package directory
+without changing anything, `calisto aur status` lists your AUR packages and
+their approvals, `calisto aur allow-network <pkgbase>` lets one package's build
+use the network, and `calisto aur setup --remove` takes the two `[bin]` lines
+out again.
 
 ## What it covers
 
@@ -50,9 +73,10 @@ and what it writes.
 
 | Part | Runs as | Role |
 |---|---|---|
-| `calisto-session` | your user | Most areas: permissions, sensors, services, vulnerabilities, AUR review and build, AppImage, isolation, antivirus |
+| `calisto-session` | your user | Most areas: permissions, sensors, services, vulnerabilities, AUR approvals, AppImage, isolation, antivirus |
+| `calisto-makepkg` | your user, builds inside bubblewrap | paru's `makepkg`: checks the approval and runs each call in the build sandbox |
 | `calistod` | root, three capabilities | Socket and connection attribution for every process, network rules |
-| `calisto` | your user | The command line; works without the suite |
+| `calisto` | your user | The command line and the AUR gate; works without the suite |
 | Barita | your user | The window inside Celestina; lives in Celestina's repository |
 
 They speak the versioned local protocol in [PROTOCOL.md](PROTOCOL.md).

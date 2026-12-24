@@ -26,6 +26,11 @@ pub enum AurCommand {
     Status,
     Log(Option<String>),
     Setup(SetupMode),
+    /// Network in the build stage for one approved package, or `--revoke` to take it back.
+    AllowNetwork {
+        pkgbase: String,
+        revoke: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +93,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "--all" => all = true,
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
-            "--write" | "--remove" => setup_flags.push(arg),
+            "--write" | "--remove" | "--revoke" => setup_flags.push(arg),
             "--config" => {
                 config = Some(PathBuf::from(
                     args.next().ok_or(ArgsError::MissingValue("--config"))?,
@@ -123,10 +128,13 @@ fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError>
         return Err(ArgsError::MissingValue("aur"));
     };
     let stray = |rest: &[String]| rest.first().cloned().map(ArgsError::UnexpectedArgument);
-    if sub != "setup" {
-        if let Some(flag) = setup_flags.first() {
-            return Err(ArgsError::UnexpectedArgument(flag.clone()));
-        }
+    let allowed: &[&str] = match sub.as_str() {
+        "setup" => &["--write", "--remove"],
+        "allow-network" => &["--revoke"],
+        _ => &[],
+    };
+    if let Some(flag) = setup_flags.iter().find(|f| !allowed.contains(&f.as_str())) {
+        return Err(ArgsError::UnexpectedArgument(flag.clone()));
     }
     let command = match sub.as_str() {
         "gate" | "status" => {
@@ -161,6 +169,14 @@ fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError>
                 [other] => return Err(ArgsError::UnexpectedArgument(other.clone())),
             }
         }
+        "allow-network" => match rest {
+            [pkgbase] => AurCommand::AllowNetwork {
+                pkgbase: pkgbase.clone(),
+                revoke: !setup_flags.is_empty(),
+            },
+            [] => return Err(ArgsError::MissingValue("allow-network")),
+            [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+        },
         other => return Err(ArgsError::UnknownCommand(format!("aur {other}"))),
     };
     Ok(Command::Aur(command))
@@ -315,6 +331,23 @@ mod tests {
             Ok(Command::Aur(AurCommand::Setup(SetupMode::Show)))
         );
         assert!(parse("aur setup --write --remove").is_err());
+        assert_eq!(
+            aur("aur allow-network foo --revoke"),
+            Ok(Command::Aur(AurCommand::AllowNetwork {
+                pkgbase: "foo".to_owned(),
+                revoke: true
+            }))
+        );
+        assert_eq!(
+            aur("aur allow-network foo"),
+            Ok(Command::Aur(AurCommand::AllowNetwork {
+                pkgbase: "foo".to_owned(),
+                revoke: false
+            }))
+        );
+        assert!(parse("aur allow-network foo --write").is_err());
+        assert!(parse("aur setup --revoke").is_err());
+        assert!(parse("aur allow-network").is_err());
         assert!(parse("aur gate --write").is_err());
         assert!(parse("--write").is_err());
         assert!(parse("aur").is_err());

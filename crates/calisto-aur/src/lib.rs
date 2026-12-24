@@ -13,7 +13,7 @@ mod store;
 pub use calls::{Call, Refusal, Stage, classify};
 pub use hash::{HashError, MAX_FILES, content_hash, git_commit, hash_files, package_files};
 pub use localdb::{PACMAN_LOCAL, by_base, package_base};
-pub use payload_io::{PayloadError, list_payload};
+pub use payload_io::{PayloadError, checked_packagelist, list_payload, package_version};
 pub use rpc::{RpcError, fetch_aur_info, parse_aur_info};
 pub use run::{Env, run_wrapper, sandboxed_srcinfo_of};
 pub use sandbox::{

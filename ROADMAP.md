@@ -5,7 +5,7 @@ merged once, with all its parts done, and each ends in something a person
 uses. Every area becomes visible in one phase and gains actions in a later
 one.
 
-- **Active phase:** F1 (built; in the author's trial)
+- **Active phase:** F2 (built; in the author's trial). F1 is merged and in use.
 - **Design:** [DESIGN.md](DESIGN.md), approved 2026-12-24
 
 ## Sequence
@@ -75,6 +75,10 @@ and nothing changes the system.
 
 ## F2: AUR: review and isolated build (0.2)
 
+Status: built on 2026-12-24 (`docs/evidence/2026-12-f2.md`). The first two
+exit items are covered by the sandbox tests; the third waits for the
+author's first real `paru` run.
+
 ### Outcome
 
 `paru` asks Calisto before it builds. The author sees what changed since the
@@ -88,9 +92,9 @@ runs with no home directory and no network after `prepare()`.
 - AUR clone store, the text-only review, the rules of DESIGN.md section 6.1,
   the approval record.
 - The two-stage bubblewrap build and the `makepkg` wrapper.
-- `calisto aur review|build|log`, the `paru.conf` snippet, the listing of a
-  built package's privileged payload.
-- Area `reviews` in a new protocol version.
+- `calisto aur gate|review|status|log|setup`, the `paru.conf` snippet, the
+  listing of a built package's privileged payload.
+- Area `reviews`, added to protocol version 1 while it is a draft.
 - Fixture packages that exercise each rule and each sandbox denial.
 
 ### Out

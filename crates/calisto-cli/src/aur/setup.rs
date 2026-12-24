@@ -173,6 +173,8 @@ pub fn apply_write(text: &str, makepkg: &Path) -> Result<(String, Vec<String>), 
         let wanted = entry.line();
         match find_key(&lines, entry.section, entry.key) {
             Some((i, _)) if lines[i].trim() == wanted => {}
+            // The author's own release age stands, stricter or not: Calisto only adds one.
+            Some(_) if entry.section == "options" => {}
             Some((i, _)) => {
                 diff.push(entry.tag('-', &lines[i]));
                 diff.push(entry.tag('+', &wanted));
@@ -247,10 +249,11 @@ pub fn show(paths: &Paths) -> String {
         out
     };
     format!(
-        "{}\n\n{}\n\n{}",
+        "{}\n\n{}\n\n{}\n{}",
         copy::aur::SETUP_INTRO,
         snippet.join("\n"),
-        copy::aur::SETUP_HINT
+        copy::aur::SETUP_HINT,
+        copy::aur::SETUP_DIRS_NOTE
     )
 }
 
@@ -381,6 +384,18 @@ mod tests {
         let (written, _) = apply_write(original, makepkg).unwrap();
         let (back, _) = apply_remove(&written, makepkg);
         assert_eq!(back, "[options]\nColor\nMinimumReleaseAge = 3d\n");
+    }
+
+    #[test]
+    fn the_authors_release_age_stands() {
+        let makepkg = Path::new("/home/u/.local/bin/calisto-makepkg");
+        let original = "[options]\nMinimumReleaseAge = 14d\n";
+        let (written, diff) = apply_write(original, makepkg).unwrap();
+        assert!(written.starts_with(original), "{written}");
+        assert!(
+            diff.iter().all(|d| !d.contains("MinimumReleaseAge")),
+            "{diff:?}"
+        );
     }
 
     #[test]

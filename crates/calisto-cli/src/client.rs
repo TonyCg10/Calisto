@@ -197,7 +197,7 @@ mod tests {
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
             panic!("not a hello")
         };
-        assert_eq!(hello.areas.len(), 7);
+        assert_eq!(hello.areas.len(), 8);
         let Message::Error(error) = request(&socket, &Request::Get { area: Area::Drift }).unwrap()
         else {
             panic!("not an error")

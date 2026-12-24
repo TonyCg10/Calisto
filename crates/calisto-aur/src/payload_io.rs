@@ -17,12 +17,16 @@ const LISTING_DEADLINE: Duration = Duration::from_secs(60);
 /// Package files read from one `--packagelist`: a split package has a handful.
 const MAX_PACKAGES: usize = 64;
 const ANSWER_CAP: u64 = 256;
+/// Characters of a refused line that are shown and logged.
+const MAX_SHOWN: usize = 200;
 
 #[derive(Debug)]
 pub enum PayloadError {
     /// The package path is not UTF-8.
     BadPath(PathBuf),
     Child(ChildError),
+    /// More entries than the classifier reads.
+    TooMany,
 }
 
 impl fmt::Display for PayloadError {
@@ -32,16 +36,17 @@ impl fmt::Display for PayloadError {
                 write!(f, "package path is not UTF-8: {}", path.display())
             }
             PayloadError::Child(e) => write!(f, "bsdtar: {e}"),
+            PayloadError::TooMany => f.write_str("more than 200000 entries"),
         }
     }
 }
 
 impl std::error::Error for PayloadError {}
 
-/// The privileged entries of a built package, from `bsdtar -tvf` (64 MiB, 60 s).
+/// The privileged entries of a built package, from `bsdtar -tvf --numeric-owner` (64 MiB, 60 s).
 ///
 /// # Errors
-/// A path that is not UTF-8, or a failing `bsdtar`.
+/// A path that is not UTF-8, a failing `bsdtar`, or more than 200 000 entries.
 pub fn list_payload(
     package: &Path,
     shutdown: &AtomicBool,
@@ -51,33 +56,67 @@ pub fn list_payload(
         .ok_or_else(|| PayloadError::BadPath(package.to_path_buf()))?;
     let out = run_child(
         &ChildSpec {
-            argv: &["bsdtar", "-tvf", path],
+            argv: &["bsdtar", "--numeric-owner", "-tvf", path],
             stdout_cap: LISTING_CAP,
             deadline: LISTING_DEADLINE,
         },
         shutdown,
     )
     .map_err(PayloadError::Child)?;
-    Ok(classify_payload(&String::from_utf8_lossy(&out)))
+    classify_payload(&String::from_utf8_lossy(&out)).map_err(|_| PayloadError::TooMany)
 }
 
-/// The package files a sandboxed `--packagelist` printed that exist: absolute, regular, named
-/// like a package. The PKGBUILD controls that output, so nothing else is taken from it.
-#[must_use]
-pub fn built_packages(listing: &[u8]) -> Vec<PathBuf> {
-    String::from_utf8_lossy(listing)
-        .lines()
-        .map(Path::new)
-        .filter(|p| p.is_absolute())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(".pkg.tar"))
-        })
-        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
-        .take(MAX_PACKAGES)
-        .map(Path::to_path_buf)
-        .collect()
+/// The package paths of a sandboxed `--packagelist`. The PKGBUILD controls that output and
+/// paru installs what it says, so every line must name a `*.pkg.tar*` file directly inside one
+/// of `roots` (the canonical package directory and `PKGDEST`), written in canonical form, and
+/// not already something other than a regular file. Returns the paths with canonical parents.
+///
+/// # Errors
+/// A line that breaks any of those, an empty list, or more than 64 lines; the text names it.
+pub fn checked_packagelist(listing: &[u8], roots: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let text = String::from_utf8_lossy(listing);
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        if out.len() >= MAX_PACKAGES {
+            return Err(format!("more than {MAX_PACKAGES} package paths"));
+        }
+        let shown: String = line.chars().take(MAX_SHOWN).collect();
+        let bad = || format!("package path refused: {}", copy::clean(&shown));
+        let path = Path::new(line);
+        let plain = path.is_absolute()
+            && path
+                .components()
+                .skip(1)
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| n.contains(".pkg.tar") && !n.chars().any(char::is_control));
+        let (Some(name), Some(parent), true) = (name, path.parent(), plain) else {
+            return Err(bad());
+        };
+        // The parent as written must already be canonical: paru installs the path as printed,
+        // and a symlink in it could point elsewhere by the time paru reads it.
+        let canonical = std::fs::canonicalize(parent).map_err(|_| bad())?;
+        if canonical != parent || !roots.contains(&canonical) {
+            return Err(bad());
+        }
+        let parent = canonical;
+        let checked = parent.join(name);
+        match std::fs::symlink_metadata(&checked) {
+            Ok(meta) if !meta.is_file() => return Err(bad()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(bad()),
+        }
+        if !out.contains(&checked) {
+            out.push(checked);
+        }
+    }
+    if out.is_empty() {
+        return Err("no package paths".to_owned());
+    }
+    Ok(out)
 }
 
 /// `name ver-rel` from `name-ver-rel-arch.pkg.tar.*`, else the file name.
@@ -87,11 +126,25 @@ pub fn package_label(path: &Path) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let stem = name.split(".pkg.tar").next().unwrap_or(&name);
-    let parts: Vec<&str> = stem.rsplitn(4, '-').collect();
-    match parts.as_slice() {
-        [_arch, rel, ver, pkg] => format!("{pkg} {ver}-{rel}"),
-        _ => name.clone(),
+    match split_package_name(&name) {
+        Some((pkg, version)) => format!("{pkg} {version}"),
+        None => name.clone(),
+    }
+}
+
+/// `[epoch:]pkgver-pkgrel` from a package file name, `name-ver-rel-arch.pkg.tar*`. For a VCS
+/// package this is the version `pkgver()` gave, which `.SRCINFO` does not carry.
+#[must_use]
+pub fn package_version(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    split_package_name(name).map(|(_, version)| version)
+}
+
+fn split_package_name(name: &str) -> Option<(&str, String)> {
+    let stem = name.split(".pkg.tar").next()?;
+    match stem.rsplitn(4, '-').collect::<Vec<_>>().as_slice() {
+        [_arch, rel, ver, pkg] => Some((pkg, format!("{ver}-{rel}"))),
+        _ => None,
     }
 }
 
@@ -215,20 +268,49 @@ mod tests {
     }
 
     #[test]
-    fn packagelist_output_keeps_existing_package_files_only() {
+    fn packagelist_paths_stay_in_their_roots() {
         let dir = temp_dir("list");
+        let out = temp_dir("list-out");
         let real = dir.join("toy-1:2.0-3-x86_64.pkg.tar.zst");
         std::fs::write(&real, b"").unwrap();
-        std::fs::write(dir.join("notes.txt"), b"").unwrap();
-        let listing = format!(
-            "{}\n{}\nrelative.pkg.tar.zst\n{}\n",
-            real.display(),
-            dir.join("missing-1-1-any.pkg.tar.zst").display(),
-            dir.join("notes.txt").display()
+        let roots = [
+            std::fs::canonicalize(&dir).unwrap(),
+            std::fs::canonicalize(&out).unwrap(),
+        ];
+        let later = out.join("toy-docs-1-1-any.pkg.tar.zst");
+        let listing = format!("{}\n{}\n", real.display(), later.display());
+        let got = checked_packagelist(listing.as_bytes(), &roots).unwrap();
+        assert_eq!(
+            got,
+            [
+                roots[0].join(real.file_name().unwrap()),
+                roots[1].join(later.file_name().unwrap())
+            ]
         );
-        assert_eq!(built_packages(listing.as_bytes()), [real.clone()]);
+
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::os::unix::fs::symlink("/etc", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(".", dir.join("self")).unwrap();
+        std::fs::create_dir(dir.join("d.pkg.tar.zst")).unwrap();
+        for bad in [
+            "relative-1-1-any.pkg.tar.zst".to_owned(),
+            "/usr/lib/x-1-1-any.pkg.tar.zst".to_owned(),
+            format!("{}/sub/x-1-1-any.pkg.tar.zst", dir.display()),
+            format!("{}/link/x-1-1-any.pkg.tar.zst", dir.display()),
+            format!("{}/self/x-1-1-any.pkg.tar.zst", dir.display()),
+            format!("{}/../x-1-1-any.pkg.tar.zst", dir.display()),
+            format!("{}/notes.txt", dir.display()),
+            format!("{}/d.pkg.tar.zst", dir.display()),
+        ] {
+            assert!(
+                checked_packagelist(bad.as_bytes(), &roots).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(checked_packagelist(b"", &roots).is_err());
         assert_eq!(package_label(&real), "toy 1:2.0-3");
         assert_eq!(package_label(Path::new("/x/odd.pkg.tar")), "odd.pkg.tar");
         let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(out);
     }
 }

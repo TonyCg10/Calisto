@@ -345,7 +345,7 @@ fn long_literal(line: &str) -> bool {
             {
                 j += 1;
             }
-            if j - i - 1 >= LONG_LITERAL && chars.get(j) == Some(&quote) {
+            if j - i > LONG_LITERAL && chars.get(j) == Some(&quote) {
                 return true;
             }
         }
@@ -534,14 +534,14 @@ fn outside(path: &str) -> bool {
 
 fn segment_writes(segment: &[&str]) -> bool {
     let start = segment.iter().position(|w| {
-        !(w.contains('=') && !w.starts_with(['-', '/']))
+        (!w.contains('=') || w.starts_with(['-', '/']))
             && !matches!(*w, "sudo" | "env" | "command" | "exec")
     });
     let Some(start) = start else { return false };
-    let args = segment[start + 1..].iter().filter(|w| !w.starts_with('-'));
+    let mut args = segment[start + 1..].iter().filter(|w| !w.starts_with('-'));
     match base(segment[start]) {
-        "cp" | "mv" | "install" | "ln" => args.last().is_some_and(|w| outside(w)),
-        "rm" | "mkdir" | "tee" => args.into_iter().any(|w| outside(w)),
+        "cp" | "mv" | "install" | "ln" => args.next_back().is_some_and(|w| outside(w)),
+        "rm" | "mkdir" | "tee" => args.any(|w| outside(w)),
         _ => false,
     }
 }
@@ -601,23 +601,34 @@ fn writes_outside(functions: &[Function]) -> Vec<Warning> {
     out
 }
 
+/// `.SRCINFO` is a file the PKGBUILD's author writes; the sandboxed `--printsrcinfo` is what
+/// makepkg will use. Sources and install scripts must agree, and a PKGBUILD that makes the
+/// sandboxed call fail hides both, so that is serious too.
 fn srcinfo_mismatch(facts: &Facts) -> Vec<Warning> {
     let Some(sandbox) = facts.sandbox_srcinfo else {
-        return Vec::new();
+        return vec![warn(
+            RuleId::SrcinfoMismatch,
+            Severity::Serious,
+            Some(".SRCINFO"),
+            None,
+            "the sandboxed --printsrcinfo gave nothing to compare",
+        )];
     };
-    let ours: BTreeSet<&str> = facts
-        .srcinfo
-        .sources
-        .iter()
-        .map(|s| s.raw.as_str())
-        .collect();
-    let theirs: BTreeSet<&str> = sandbox.sources.iter().map(|s| s.raw.as_str()).collect();
+    let entries = |info: &SrcInfo| -> BTreeSet<String> {
+        info.sources
+            .iter()
+            .map(|s| s.raw.clone())
+            .chain(info.install.iter().map(|i| format!("install={i}")))
+            .collect()
+    };
+    let ours = entries(facts.srcinfo);
+    let theirs = entries(sandbox);
     if ours == theirs {
         return Vec::new();
     }
-    let list = |a: &BTreeSet<&str>, b: &BTreeSet<&str>| {
+    let list = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
         a.difference(b)
-            .copied()
+            .map(String::as_str)
             .take(3)
             .collect::<Vec<_>>()
             .join(", ")
@@ -765,7 +776,8 @@ mod tests {
                 srcinfo: &self.srcinfo,
                 pkgbuild: &self.pkgbuild,
                 installs: &self.installs,
-                sandbox_srcinfo: self.sandbox.as_ref(),
+                // Unset means the sandbox agreed with `.SRCINFO`.
+                sandbox_srcinfo: Some(self.sandbox.as_ref().unwrap_or(&self.srcinfo)),
                 aur: self.aur.as_ref(),
                 previous: self.previous.as_ref(),
                 changed_files: &self.changed,
@@ -783,6 +795,36 @@ mod tests {
             "pkgbase = x\n\tpkgver = 1\n\tpkgrel = 1\n\t{body}pkgname = x\n"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn a_failed_sandbox_srcinfo_and_a_hidden_install_are_mismatches() {
+        let f = Fx::clean();
+        let facts = Facts {
+            srcinfo: &f.srcinfo,
+            pkgbuild: &f.pkgbuild,
+            installs: &f.installs,
+            sandbox_srcinfo: None,
+            aur: f.aur.as_ref(),
+            previous: f.previous.as_ref(),
+            changed_files: &f.changed,
+            now: f.now,
+        };
+        assert!(
+            judge(&facts)
+                .iter()
+                .any(|w| w.rule == RuleId::SrcinfoMismatch && w.severity == Severity::Serious)
+        );
+        let mut f = Fx::clean();
+        let mut sandbox = f.srcinfo.clone();
+        sandbox.install.push("hooks.sh".into());
+        f.sandbox = Some(sandbox);
+        let warnings = f.judge();
+        let w = warnings
+            .iter()
+            .find(|w| w.rule == RuleId::SrcinfoMismatch)
+            .unwrap();
+        assert!(w.evidence.contains("install=hooks.sh"), "{}", w.evidence);
     }
 
     #[test]

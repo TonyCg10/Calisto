@@ -12,6 +12,7 @@ pub mod flatpak;
 pub mod listeners;
 pub mod overview;
 pub mod portal;
+pub mod reviews;
 pub mod sensors;
 pub mod units;
 
@@ -37,6 +38,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // listeners:   /proc/net sockets
     // vulnerabilities: advisories (security tracker, arch-audit-style matching)
     // drift:       baseline and setuid scan
+    // reviews:     foreign packages against the AUR approval record
     // overview:    folds the others; added last
     vec![
         Box::new(flatpak::PermissionsSource),
@@ -45,6 +47,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(units::ServicesSource),
         Box::new(listeners::ListenersSource),
         Box::new(drift::DriftSource),
+        Box::new(reviews::ReviewsSource),
         Box::new(overview::OverviewSource),
     ]
 }

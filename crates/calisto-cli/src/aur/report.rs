@@ -57,26 +57,7 @@ impl Gathered {
     }
 }
 
-fn is_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{FEFF}'
-    )
-}
-
-/// Text from a package or the AUR, safe for a terminal: no control or bidi/format characters.
-#[must_use]
-pub fn clean(text: &str) -> String {
-    text.chars()
-        .filter(|c| !is_format(*c))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
+pub use calisto_core::aur::clean;
 
 fn paint(text: &str, severity: Severity, colour: bool) -> String {
     match (colour, severity) {
@@ -107,11 +88,16 @@ fn located(g: &Gathered, w: &Warning) -> String {
     }
 }
 
-fn source_set(info: &SrcInfo) -> BTreeSet<&str> {
-    info.sources.iter().map(|s| s.raw.as_str()).collect()
+/// What `srcinfo_mismatch` compares: the sources and the install scripts.
+fn source_set(info: &SrcInfo) -> BTreeSet<String> {
+    info.sources
+        .iter()
+        .map(|s| s.raw.clone())
+        .chain(info.install.iter().map(|i| format!("install={i}")))
+        .collect()
 }
 
-fn difference(a: &BTreeSet<&str>, b: &BTreeSet<&str>) -> String {
+fn difference(a: &BTreeSet<String>, b: &BTreeSet<String>) -> String {
     a.difference(b)
         .take(3)
         .map(|s| clean(s))
@@ -194,7 +180,7 @@ fn detail(g: &Gathered, w: &Warning) -> (String, Vec<String>) {
                     Vec::new(),
                 )
             }
-            None => (clean(&w.evidence), Vec::new()),
+            None => (copy::aur::NO_SANDBOX_SRCINFO.to_owned(), Vec::new()),
         },
         RuleId::Stale => (stale_reasons(g), Vec::new()),
         RuleId::FirstReview => (copy::aur::NO_PREVIOUS_APPROVAL.to_owned(), Vec::new()),
@@ -372,7 +358,7 @@ mod tests {
         Warning {
             rule,
             severity,
-            file: Some("PKGBUILD".to_owned()).filter(|_| line.is_some()),
+            file: line.is_some().then(|| "PKGBUILD".to_owned()),
             line,
             evidence: evidence.to_owned(),
         }
@@ -461,7 +447,6 @@ Calisto revisa el empaquetado, no el programa.";
 
     #[test]
     fn hostile_text_loses_control_and_bidi_characters() {
-        assert_eq!(clean("a\u{202E}b\u{200B}c\x1b[31md\n"), "abc [31md ");
         let mut g = preview_package();
         g.pkgbase = "x\u{202E}y".to_owned();
         assert!(render(&g, false).starts_with("Calisto · revisión de xy 2.4.1-1"));

@@ -16,7 +16,8 @@ use std::time::SystemTime;
 use calisto_core::load_config;
 use calisto_proto::{
     Area, Change, ErrorCode, Message, OverviewDrift, OverviewItem, OverviewListeners,
-    OverviewPermissions, OverviewSensors, OverviewServices, OverviewVulnerabilities, Request,
+    OverviewPermissions, OverviewReviews, OverviewSensors, OverviewServices,
+    OverviewVulnerabilities, Request,
 };
 use serde_json::Value;
 
@@ -108,6 +109,7 @@ fn empty_overview() -> OverviewItem {
             system_at_boot: None,
             user_at_boot: None,
         },
+        reviews: OverviewReviews { never: None },
     }
 }
 
@@ -124,6 +126,7 @@ fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientE
         sensors: views::decode(&items_of(socket, Area::Sensors)),
         listeners: views::decode(&items_of(socket, Area::Listeners)),
         drift: views::decode(&items_of(socket, Area::Drift)),
+        reviews: views::decode(&items_of(socket, Area::Reviews)),
     };
     Ok(views::render_status(&overview, &hello, &parts, options))
 }

@@ -1,0 +1,14 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+# Points --packagelist outside the package directory and PKGDEST.
+PKGDEST=/var/tmp
+pkgname=packagelist-outside
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: a packagelist outside the package directory"
+arch=(any)
+url="https://example.invalid/packagelist-outside"
+license=(MIT)
+
+package() {
+  true
+}

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 calisto-proto = { path = "../calisto-proto" }
 calisto-core = { path = "../calisto-core" }
+# calisto-aur: the approval record the `reviews` area publishes.
+calisto-aur = { path = "../calisto-aur" }
 # serde_json: area items travel between sources and the broker as JSON values.
 serde_json.workspace = true
 # serde: the noticed-keys state file and trait bounds on state files read from disk.
