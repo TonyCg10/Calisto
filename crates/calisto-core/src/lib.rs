@@ -1,5 +1,6 @@
 //! Calisto core: pure rules shared by the service and the command line.
 
+pub mod actions;
 pub mod advisories;
 pub mod aur;
 pub mod child;
@@ -10,6 +11,7 @@ pub mod flatpak_edit;
 pub mod flatpak_view;
 pub mod fsutil;
 pub mod identity;
+pub mod journal;
 pub mod overview;
 pub mod pipewire;
 pub mod portal;
@@ -20,16 +22,18 @@ pub mod time;
 pub mod units;
 pub mod vercmp;
 
+pub use actions::{PortalStore, Roots, run as run_actions};
 pub use advisories::{AdvisoryError, Group, MAX_GROUPS, findings, parse_tracker};
 pub use child::{
     ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output, run_child_with_input,
 };
 pub use config::{
-    Config, ConfigError, DriftConfig, NoticeConfig, SensorConfig, VulnConfig, load_config,
-    parse_config,
+    ActionsConfig, Config, ConfigError, DriftConfig, NoticeConfig, SensorConfig, VulnConfig,
+    load_config, parse_config,
 };
 pub use drift::{
-    Baseline, Observed, Stored, advance, diff, expire, listener_key, merge, read_state, write_state,
+    Baseline, Observed, Stored, acks_path, advance, diff, expire, listener_key, merge, merge_acked,
+    read_acks, read_state, write_acks, write_state,
 };
 pub use flatpak::{
     EffectivePermission, KeyFile, effective, flatpak_app, flatpak_items, is_broad, is_valid_app_id,
@@ -37,8 +41,9 @@ pub use flatpak::{
 };
 pub use flatpak_edit::{OverrideDoc, validate_field};
 pub use flatpak_view::flatpak_item;
-pub use fsutil::{open_regular, read_capped, write_atomic};
+pub use fsutil::{create_dir_mode, open_regular, read_capped, write_atomic, write_atomic_mode};
 pub use identity::{Identity, identify};
+pub use journal::{list as list_journal, undo as undo_journal};
 pub use overview::overview;
 pub use pipewire::{Graph, SensorUse, parse_stream};
 pub use portal::{PORTAL_TABLES, portal_items};

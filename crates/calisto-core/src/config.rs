@@ -78,9 +78,23 @@ impl Default for AurConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ActionsConfig {
+    /// Off: `act` and `undo` over the protocol answer `refused`/`disabled`.
+    pub enabled: bool,
+}
+
+impl Default for ActionsConfig {
+    fn default() -> Self {
+        ActionsConfig { enabled: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub actions: ActionsConfig,
     pub aur: AurConfig,
     pub vulnerabilities: VulnConfig,
     pub notifications: NoticeConfig,
@@ -163,6 +177,18 @@ mod tests {
     fn the_aur_lookup_is_on_unless_turned_off() {
         assert!(parse_config("").unwrap().aur.lookup);
         assert!(!parse_config("[aur]\nlookup = false\n").unwrap().aur.lookup);
+    }
+
+    #[test]
+    fn actions_are_on_unless_turned_off() {
+        assert!(parse_config("").unwrap().actions.enabled);
+        assert!(
+            !parse_config("[actions]\nenabled = false\n")
+                .unwrap()
+                .actions
+                .enabled
+        );
+        assert!(parse_config("[actions]\nenable = false\n").is_err());
     }
 
     #[test]

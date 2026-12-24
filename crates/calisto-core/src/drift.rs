@@ -19,6 +19,7 @@ pub const PART_GRANTS: &str = "grants";
 
 const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_ACKS: usize = 2048;
 
 /// What was standing when Calisto last looked. `recorded` names the parts that have been seen
 /// at least once: a part is compared only after its first recording.
@@ -251,6 +252,47 @@ pub fn merge(existing: Vec<DriftItem>, fresh: Vec<DriftItem>) -> Vec<DriftItem> 
     merged
 }
 
+/// Like `merge`, without the items whose key is in `acks`.
+#[must_use]
+pub fn merge_acked(
+    existing: Vec<DriftItem>,
+    fresh: Vec<DriftItem>,
+    acks: &[String],
+) -> Vec<DriftItem> {
+    let keep = |item: &DriftItem| !acks.contains(&item.key);
+    merge(
+        existing.into_iter().filter(keep).collect(),
+        fresh.into_iter().filter(keep).collect(),
+    )
+}
+
+/// Where the acknowledged keys live: beside the drift list.
+#[must_use]
+pub fn acks_path(drift_state: &Path) -> PathBuf {
+    drift_state.with_file_name("drift-acks.json")
+}
+
+/// The acknowledged keys, oldest first; an absent or broken file is none.
+#[must_use]
+pub fn read_acks(path: &Path) -> Vec<String> {
+    peek_state(path).unwrap_or_default()
+}
+
+/// Keeps the newest `MAX_ACKS` keys. No key left removes the file.
+///
+/// # Errors
+/// The file cannot be written or removed.
+pub fn write_acks(path: &Path, acks: &[String]) -> std::io::Result<()> {
+    if acks.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let start = acks.len().saturating_sub(MAX_ACKS);
+    write_state(path, &acks[start..])
+}
+
 /// `<proto>:<port>:<app id or "-">`; `None` for a loopback listener or a port in `ephemeral`
 /// (inclusive), which tools open at random.
 #[must_use]
@@ -293,6 +335,12 @@ pub fn read_state<T: DeserializeOwned>(path: &Path) -> Stored<T> {
     }
 }
 
+/// Reads a JSON state file without touching it: `None` when absent, unreadable or malformed.
+pub(crate) fn peek_state<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = crate::fsutil::read_capped(path, MAX_STATE_BYTES).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 fn set_aside<T>(path: &Path) -> Stored<T> {
     let mut name = path.as_os_str().to_owned();
     name.push(".broken");
@@ -305,7 +353,7 @@ fn set_aside<T>(path: &Path) -> Stored<T> {
 ///
 /// # Errors
 /// The directory or the file cannot be written.
-pub fn write_state<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+pub fn write_state<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     crate::fsutil::write_atomic(path, &bytes)
 }
@@ -536,6 +584,42 @@ mod tests {
         write_state(&path, &base).unwrap_or_default();
         assert_eq!(read_state::<Baseline>(&path), Stored::Found(base));
         assert!(!dir.join("baseline.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_acknowledged_key_does_not_come_back_with_merge_acked() {
+        let acks = vec!["a".to_owned()];
+        let merged = merge_acked(
+            vec![drift_item("b", "2026-12-01T00:00:00Z")],
+            vec![
+                drift_item("a", NOW),
+                drift_item("b", NOW),
+                drift_item("c", NOW),
+            ],
+            &acks,
+        );
+        let keys: Vec<&str> = merged.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, ["b", "c"]);
+        assert_eq!(merged[0].first_seen, "2026-12-01T00:00:00Z");
+        assert_eq!(merge(vec![], vec![drift_item("a", NOW)]).len(), 1);
+    }
+
+    #[test]
+    fn acks_keep_insertion_order_cap_at_2048_and_vanish_when_empty() {
+        let dir = std::env::temp_dir().join(format!("calisto-acks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let path = acks_path(&dir.join("drift.json"));
+        assert_eq!(path, dir.join("drift-acks.json"));
+        assert!(read_acks(&path).is_empty());
+        let many: Vec<String> = (0..MAX_ACKS + 5).map(|n| format!("k{n}")).collect();
+        write_acks(&path, &many).unwrap_or_default();
+        let back = read_acks(&path);
+        assert_eq!(back.len(), MAX_ACKS);
+        assert_eq!(back[0], "k5");
+        write_acks(&path, &[]).unwrap_or_default();
+        assert!(!path.exists());
+        write_acks(&path, &[]).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

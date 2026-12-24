@@ -1,0 +1,1695 @@
+//! Actions of protocol v2: validate, plan and apply changes to Flatpak overrides, the portal store and drift acks.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use calisto_proto::{
+    Action, ActionResult, Bus, BusPolicy, DriftItem, Effect, EntryState, Permission, Reason,
+    ResultStatus, Warning,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::drift::{acks_path, peek_state, read_acks, write_acks, write_state};
+use crate::flatpak::{KeyFile, effective, is_broad, is_valid_app_id, parse_keyfile, without_mode};
+use crate::flatpak_edit::{OverrideDoc, mode_str, validate_field};
+use crate::fsutil::{create_dir_mode, read_capped, write_atomic_mode};
+use crate::journal::{self, Record};
+use crate::portal::PORTAL_TABLES;
+
+const MAX_ACTIONS: usize = 256;
+const MAX_FILE_BYTES: u64 = 64 * 1024;
+const MAX_METADATA_BYTES: u64 = 256 * 1024;
+const MAX_PORTAL_VALUES: usize = 16;
+const NEW_FILE_MODE: u32 = 0o644;
+const NEW_DIR_MODE: u32 = 0o755;
+
+/// Where everything lives. `enabled` is the caller's decision: the configuration switch and the kill switch.
+#[derive(Debug, Clone)]
+pub struct Roots {
+    pub overrides: PathBuf,
+    pub installations: Vec<PathBuf>,
+    pub journal: PathBuf,
+    pub drift_state: PathBuf,
+    pub enabled: bool,
+}
+
+/// The portal permission store. An absent id is an empty map.
+pub trait PortalStore {
+    /// # Errors
+    /// The store cannot be read.
+    fn lookup(&self, table: &str, id: &str) -> Result<BTreeMap<String, Vec<String>>, Reason>;
+    /// Sets the grant of `app`; creates the id if missing.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn set(&self, table: &str, id: &str, app: &str, value: &[String]) -> Result<(), Reason>;
+    /// Removes the grant of `app`; an empty `app` removes the whole id.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), Reason>;
+}
+
+/// A refusal or failure: the status and the reason the result carries.
+pub(crate) type Fail = (ResultStatus, Reason);
+
+pub(crate) fn refused(reason: Reason) -> Fail {
+    (ResultStatus::Refused, reason)
+}
+
+pub(crate) fn failed(reason: Reason) -> Fail {
+    (ResultStatus::Failed, reason)
+}
+
+/// One change as the journal keeps it: whole values on both sides, so it runs either way.
+/// A `Drift` effect stores the acknowledged state it leads to; its `item` and `index` rebuild the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub(crate) enum JEffect {
+    Override {
+        app: String,
+        path: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
+    Portal {
+        table: String,
+        id: String,
+        app: String,
+        before: Option<Vec<String>>,
+        after: Option<Vec<String>>,
+    },
+    Drift {
+        key: String,
+        item: DriftItem,
+        index: usize,
+        after_acked: bool,
+    },
+}
+
+impl JEffect {
+    pub(crate) fn to_wire(&self) -> Effect {
+        match self.clone() {
+            JEffect::Override {
+                app,
+                path,
+                before,
+                after,
+            } => Effect::FlatpakOverride {
+                app,
+                path,
+                before,
+                after,
+            },
+            JEffect::Portal {
+                table,
+                id,
+                app,
+                before,
+                after,
+            } => Effect::Portal {
+                table,
+                id,
+                app,
+                before,
+                after,
+            },
+            JEffect::Drift { key, .. } => Effect::Drift { key },
+        }
+    }
+
+    /// The same change run the other way.
+    pub(crate) fn swapped(&self) -> JEffect {
+        match self.clone() {
+            JEffect::Override {
+                app,
+                path,
+                before,
+                after,
+            } => JEffect::Override {
+                app,
+                path,
+                before: after,
+                after: before,
+            },
+            JEffect::Portal {
+                table,
+                id,
+                app,
+                before,
+                after,
+            } => JEffect::Portal {
+                table,
+                id,
+                app,
+                before: after,
+                after: before,
+            },
+            JEffect::Drift {
+                key,
+                item,
+                index,
+                after_acked,
+            } => JEffect::Drift {
+                key,
+                item,
+                index,
+                after_acked: !after_acked,
+            },
+        }
+    }
+
+    /// Drops the bytes a record no longer keeps.
+    pub(crate) fn strip(&mut self) {
+        match self {
+            JEffect::Override { before, after, .. } => {
+                *before = None;
+                *after = None;
+            }
+            JEffect::Portal { before, after, .. } => {
+                *before = None;
+                *after = None;
+            }
+            JEffect::Drift { .. } => {}
+        }
+    }
+
+    /// A record read back from disk is not trusted: its names must still be ones the service would write.
+    pub(crate) fn is_sane(&self) -> bool {
+        match self {
+            JEffect::Override {
+                app, before, after, ..
+            } => {
+                valid_app(app, true)
+                    && [before, after].iter().all(|text| {
+                        text.as_ref()
+                            .is_none_or(|t| t.len() as u64 <= MAX_FILE_BYTES)
+                    })
+            }
+            JEffect::Portal {
+                table,
+                id,
+                app,
+                before,
+                after,
+            } => {
+                PORTAL_TABLES.contains(&table.as_str())
+                    && validate_field(id).is_ok()
+                    && valid_app(app, false)
+                    && [before, after]
+                        .iter()
+                        .all(|value| value.as_ref().is_none_or(|v| portal_value_ok(v)))
+            }
+            JEffect::Drift { key, .. } => validate_field(key).is_ok(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Before,
+    After,
+}
+
+impl Side {
+    fn opposite(self) -> Side {
+        match self {
+            Side::Before => Side::After,
+            Side::After => Side::Before,
+        }
+    }
+
+    fn pick<'a, T>(self, before: &'a T, after: &'a T) -> &'a T {
+        match self {
+            Side::Before => before,
+            Side::After => after,
+        }
+    }
+}
+
+/// `app` is an application id; `global` too when `allow_global`; an empty id counts only when not `allow_global`
+/// (a portal grant of the host itself).
+fn valid_app(app: &str, allow_global: bool) -> bool {
+    if allow_global {
+        app == "global" || is_valid_app_id(app)
+    } else {
+        app.is_empty() || is_valid_app_id(app)
+    }
+}
+
+fn portal_value_ok(value: &[String]) -> bool {
+    value.len() <= MAX_PORTAL_VALUES && value.iter().all(|v| validate_field(v).is_ok())
+}
+
+/// Text the editor would write back as the same thing: no edge spaces, no `[` or `#` start.
+fn plain_name(name: &str) -> bool {
+    validate_field(name).is_ok()
+        && name == name.trim()
+        && !name.contains('=')
+        && !name.starts_with(['[', '#'])
+}
+
+fn plain_entry(entry: &str) -> bool {
+    validate_field(entry).is_ok()
+        && entry == entry.trim()
+        && !entry.starts_with('!')
+        && without_mode(entry) == entry
+}
+
+fn validate(action: &Action) -> Result<(), Reason> {
+    let ok = match action {
+        Action::FlatpakEntry {
+            app,
+            permission,
+            entry,
+            mode,
+            ..
+        } => {
+            valid_app(app, true)
+                && plain_entry(entry)
+                && (mode.is_none() || *permission == Permission::Filesystems)
+        }
+        Action::FlatpakBus { app, name, .. } => valid_app(app, true) && plain_name(name),
+        Action::FlatpakEnv { app, name, value } => {
+            valid_app(app, true)
+                && plain_name(name)
+                && value
+                    .as_deref()
+                    .is_none_or(|v| v.is_empty() || (validate_field(v).is_ok() && v == v.trim()))
+        }
+        Action::FlatpakReset { app } => valid_app(app, true),
+        Action::PortalSet {
+            table,
+            id,
+            app,
+            value,
+        } => {
+            PORTAL_TABLES.contains(&table.as_str())
+                && validate_field(id).is_ok()
+                && !app.is_empty()
+                && valid_app(app, false)
+                && portal_value_ok(value)
+        }
+        Action::PortalDelete { table, id, app } => {
+            PORTAL_TABLES.contains(&table.as_str())
+                && validate_field(id).is_ok()
+                && valid_app(app, false)
+        }
+        Action::DriftAck { key } => validate_field(key).is_ok(),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(Reason::InvalidTarget)
+    }
+}
+
+/// The override file of `app`, built from a checked id only.
+pub(crate) fn override_path(roots: &Roots, app: &str) -> Option<PathBuf> {
+    valid_app(app, true).then(|| roots.overrides.join(app))
+}
+
+/// The override as it is now. A link, a directory or any other file kind is refused, and nothing
+/// is read through it.
+pub(crate) fn read_override(path: &Path) -> Result<Option<String>, Fail> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(failed(Reason::Io)),
+    };
+    if !meta.file_type().is_file() {
+        return Err(refused(Reason::InvalidTarget));
+    }
+    let bytes = match read_capped(path, MAX_FILE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return match e.kind() {
+                io::ErrorKind::NotFound => Ok(None),
+                io::ErrorKind::InvalidData => Err(refused(Reason::TooLarge)),
+                io::ErrorKind::InvalidInput => Err(refused(Reason::InvalidTarget)),
+                _ => Err(failed(Reason::Io)),
+            };
+        }
+    };
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| refused(Reason::InvalidTarget))
+}
+
+fn write_override(path: &Path, text: Option<&str>) -> Result<(), Reason> {
+    let Some(text) = text else {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Reason::Io),
+            _ => Ok(()),
+        };
+    };
+    if let Some(dir) = path.parent() {
+        create_dir_mode(dir, NEW_DIR_MODE).map_err(|_| Reason::Io)?;
+    }
+    let mode = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o7777
+        }
+        _ => NEW_FILE_MODE,
+    };
+    write_atomic_mode(path, text.as_bytes(), mode).map_err(|_| Reason::Io)
+}
+
+fn drift_state_of(roots: &Roots) -> (Vec<DriftItem>, Vec<String>) {
+    (
+        peek_state(&roots.drift_state).unwrap_or_default(),
+        read_acks(&acks_path(&roots.drift_state)),
+    )
+}
+
+/// Puts the key in the acknowledged state (out of the list, into the acks) or back (into the list at
+/// `index`, out of the acks).
+fn set_acked(
+    roots: &Roots,
+    key: &str,
+    item: &DriftItem,
+    index: usize,
+    acked: bool,
+) -> Result<(), Reason> {
+    let acks_file = acks_path(&roots.drift_state);
+    let (mut list, mut acks) = drift_state_of(roots);
+    let (list_was, acks_was) = (list.clone(), acks.clone());
+    if acked {
+        if !acks.iter().any(|k| k == key) {
+            acks.push(key.to_owned());
+        }
+        list.retain(|i| i.key != key);
+    } else {
+        acks.retain(|k| k != key);
+        if !list.iter().any(|i| i.key == key) {
+            list.insert(index.min(list.len()), item.clone());
+        }
+    }
+    let write_list = || {
+        if list == list_was {
+            return Ok(());
+        }
+        write_state(&roots.drift_state, &list).map_err(|_| Reason::Io)
+    };
+    let write_acks_file = || {
+        if acks == acks_was {
+            return Ok(());
+        }
+        write_acks(&acks_file, &acks).map_err(|_| Reason::Io)
+    };
+    // The key is never in neither place: acknowledge first, restore the list first.
+    if acked {
+        write_acks_file()?;
+        write_list()
+    } else {
+        write_list()?;
+        write_acks_file()
+    }
+}
+
+/// Does the target hold the value this effect has on `side`?
+pub(crate) fn matches(
+    effect: &JEffect,
+    side: Side,
+    roots: &Roots,
+    portal: &dyn PortalStore,
+) -> Result<bool, Reason> {
+    match effect {
+        JEffect::Override {
+            app, before, after, ..
+        } => {
+            let path = override_path(roots, app).ok_or(Reason::InvalidTarget)?;
+            match read_override(&path) {
+                Ok(current) => Ok(current == *side.pick(before, after)),
+                Err((ResultStatus::Refused, _)) => Ok(false),
+                Err((_, reason)) => Err(reason),
+            }
+        }
+        JEffect::Portal {
+            table,
+            id,
+            app,
+            before,
+            after,
+        } => Ok(portal.lookup(table, id)?.get(app) == side.pick(before, after).as_ref()),
+        JEffect::Drift {
+            key, after_acked, ..
+        } => {
+            let acked = match side {
+                Side::After => *after_acked,
+                Side::Before => !*after_acked,
+            };
+            let (list, acks) = drift_state_of(roots);
+            let in_acks = acks.iter().any(|k| k == key);
+            let in_list = list.iter().any(|i| i.key == *key);
+            Ok(if acked {
+                in_acks && !in_list
+            } else {
+                !in_acks && in_list
+            })
+        }
+    }
+}
+
+fn apply(
+    effect: &JEffect,
+    side: Side,
+    roots: &Roots,
+    portal: &dyn PortalStore,
+) -> Result<(), Reason> {
+    match effect {
+        JEffect::Override {
+            app, before, after, ..
+        } => {
+            let path = override_path(roots, app).ok_or(Reason::InvalidTarget)?;
+            write_override(&path, side.pick(before, after).as_deref())
+        }
+        JEffect::Portal {
+            table,
+            id,
+            app,
+            before,
+            after,
+        } => match side.pick(before, after) {
+            Some(value) => portal.set(table, id, app, value),
+            None => portal.delete(table, id, app),
+        },
+        JEffect::Drift {
+            key,
+            item,
+            index,
+            after_acked,
+        } => {
+            let acked = match side {
+                Side::After => *after_acked,
+                Side::Before => !*after_acked,
+            };
+            set_acked(roots, key, item, *index, acked)
+        }
+    }
+}
+
+/// Runs the effects in order on `side`. On a failure everything done so far, the failed one
+/// included, goes back to the other side, and the reason comes back.
+pub(crate) fn execute(
+    effects: &[JEffect],
+    side: Side,
+    roots: &Roots,
+    portal: &dyn PortalStore,
+) -> Result<(), Reason> {
+    for (index, effect) in effects.iter().enumerate() {
+        if let Err(reason) = apply(effect, side, roots, portal) {
+            for done in effects[..=index].iter().rev() {
+                let _ = apply(done, side.opposite(), roots, portal);
+            }
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
+struct FileDoc {
+    app: String,
+    path: PathBuf,
+    original: Option<String>,
+    doc: OverrideDoc,
+    touched: bool,
+}
+
+impl FileDoc {
+    /// The text this file would have now.
+    fn text(&self) -> Option<String> {
+        if self.touched {
+            self.doc.to_text()
+        } else {
+            self.original.clone()
+        }
+    }
+}
+
+/// Portal grants of one `(table, id)`: app to (value before, value now).
+type Grants = BTreeMap<String, (Option<Vec<String>>, Option<Vec<String>>)>;
+
+struct DriftSim {
+    list: Vec<DriftItem>,
+    acks: Vec<String>,
+}
+
+struct Plan {
+    effects: Vec<JEffect>,
+    warnings: Vec<Warning>,
+}
+
+/// Applies the actions to in-memory copies of what they touch, in order, and keeps what changed.
+struct Planner<'a> {
+    roots: &'a Roots,
+    portal: &'a dyn PortalStore,
+    files: Vec<FileDoc>,
+    grants: BTreeMap<(String, String), Grants>,
+    drift: Option<DriftSim>,
+    drift_effects: Vec<JEffect>,
+    broad: bool,
+}
+
+impl<'a> Planner<'a> {
+    fn new(roots: &'a Roots, portal: &'a dyn PortalStore) -> Self {
+        Planner {
+            roots,
+            portal,
+            files: Vec::new(),
+            grants: BTreeMap::new(),
+            drift: None,
+            drift_effects: Vec::new(),
+            broad: false,
+        }
+    }
+
+    fn file(&mut self, app: &str) -> Result<usize, Fail> {
+        if let Some(index) = self.files.iter().position(|f| f.app == app) {
+            return Ok(index);
+        }
+        let path = override_path(self.roots, app).ok_or(refused(Reason::InvalidTarget))?;
+        let original = read_override(&path)?;
+        let doc = original
+            .as_deref()
+            .map(OverrideDoc::parse)
+            .unwrap_or_default();
+        self.files.push(FileDoc {
+            app: app.to_owned(),
+            path,
+            original,
+            doc,
+            touched: false,
+        });
+        Ok(self.files.len() - 1)
+    }
+
+    fn metadata(&self, app: &str) -> Option<KeyFile> {
+        self.roots.installations.iter().find_map(|installation| {
+            let path = installation
+                .join("app")
+                .join(app)
+                .join("current/active/metadata");
+            let bytes = read_capped(&path, MAX_METADATA_BYTES).ok()?;
+            String::from_utf8(bytes).ok().map(|t| parse_keyfile(&t))
+        })
+    }
+
+    /// The global override as this batch has left it so far.
+    fn global_text(&self) -> Option<String> {
+        if let Some(file) = self.files.iter().find(|f| f.app == "global") {
+            return file.text();
+        }
+        let path = override_path(self.roots, "global")?;
+        read_override(&path).ok().flatten()
+    }
+
+    /// Do the layers below the application's own override hold the entry?
+    fn lower_has(&self, app: &str, permission: Permission, entry: &str) -> bool {
+        if app == "global" {
+            return false;
+        }
+        let metadata = self.metadata(app).unwrap_or_default();
+        let global = self.global_text().map(|text| parse_keyfile(&text));
+        effective(&metadata, global.as_ref(), None).iter().any(|p| {
+            p.permission == permission.key()
+                && p.value.iter().any(|value| without_mode(value) == entry)
+        })
+    }
+
+    fn grants_of(&mut self, table: &str, id: &str) -> Result<&mut Grants, Fail> {
+        let key = (table.to_owned(), id.to_owned());
+        if !self.grants.contains_key(&key) {
+            let found = self.portal.lookup(table, id).map_err(failed)?;
+            let grants = found
+                .into_iter()
+                .map(|(app, value)| (app, (Some(value.clone()), Some(value))))
+                .collect();
+            self.grants.insert(key.clone(), grants);
+        }
+        Ok(self.grants.entry(key).or_default())
+    }
+
+    fn drift(&mut self) -> &mut DriftSim {
+        let roots = self.roots;
+        self.drift.get_or_insert_with(|| {
+            let (list, acks) = drift_state_of(roots);
+            DriftSim { list, acks }
+        })
+    }
+
+    fn step(&mut self, action: &Action) -> Result<(), Fail> {
+        match action {
+            Action::FlatpakEntry {
+                app,
+                permission,
+                entry,
+                mode,
+                state,
+            } => {
+                let lower = self.lower_has(app, *permission, entry);
+                let index = self.file(app)?;
+                let file = &mut self.files[index];
+                let changed = file.doc.set_entry(*permission, entry, *mode, *state, lower);
+                file.touched |= changed;
+                if changed
+                    && *state == EntryState::Grant
+                    && is_broad(
+                        permission.key(),
+                        &[mode
+                            .map_or_else(|| entry.clone(), |m| format!("{entry}:{}", mode_str(m)))],
+                    )
+                {
+                    self.broad = true;
+                }
+            }
+            Action::FlatpakBus {
+                app,
+                bus,
+                name,
+                policy,
+            } => {
+                let index = self.file(app)?;
+                let file = &mut self.files[index];
+                let changed = file.doc.set_bus(*bus, name, *policy);
+                file.touched |= changed;
+                let word = match policy {
+                    BusPolicy::Talk => "talk",
+                    BusPolicy::Own => "own",
+                    _ => "",
+                };
+                if changed
+                    && *bus == Bus::Session
+                    && !word.is_empty()
+                    && is_broad("session_bus", &[format!("{name}={word}")])
+                {
+                    self.broad = true;
+                }
+            }
+            Action::FlatpakEnv { app, name, value } => {
+                let index = self.file(app)?;
+                let file = &mut self.files[index];
+                let changed = file.doc.set_env(name, value.as_deref());
+                file.touched |= changed;
+            }
+            Action::FlatpakReset { app } => {
+                let index = self.file(app)?;
+                let file = &mut self.files[index];
+                file.doc = OverrideDoc::default();
+                file.touched = true;
+            }
+            Action::PortalSet {
+                table,
+                id,
+                app,
+                value,
+            } => {
+                let grants = self.grants_of(table, id)?;
+                grants.entry(app.clone()).or_default().1 = Some(value.clone());
+            }
+            Action::PortalDelete { table, id, app } => {
+                let grants = self.grants_of(table, id)?;
+                if app.is_empty() {
+                    for grant in grants.values_mut() {
+                        grant.1 = None;
+                    }
+                } else if let Some(grant) = grants.get_mut(app) {
+                    grant.1 = None;
+                }
+            }
+            Action::DriftAck { key } => {
+                let sim = self.drift();
+                if sim.acks.iter().any(|k| k == key) {
+                    return Ok(());
+                }
+                let Some(index) = sim.list.iter().position(|i| i.key == *key) else {
+                    return Err(refused(Reason::InvalidTarget));
+                };
+                let item = sim.list.remove(index);
+                sim.acks.push(key.clone());
+                self.drift_effects.push(JEffect::Drift {
+                    key: key.clone(),
+                    item,
+                    index,
+                    after_acked: true,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Plan, Fail> {
+        let mut effects = Vec::new();
+        for file in &self.files {
+            let after = file.text();
+            if after
+                .as_ref()
+                .is_some_and(|t| t.len() as u64 > MAX_FILE_BYTES)
+            {
+                return Err(refused(Reason::TooLarge));
+            }
+            if after != file.original {
+                effects.push(JEffect::Override {
+                    app: file.app.clone(),
+                    path: std::path::absolute(&file.path)
+                        .unwrap_or_else(|_| file.path.clone())
+                        .to_string_lossy()
+                        .into_owned(),
+                    before: file.original.clone(),
+                    after,
+                });
+            }
+        }
+        for ((table, id), grants) in self.grants {
+            // The host's own grant (empty app) goes last: deleting it removes the whole id.
+            let (host, apps): (Vec<_>, Vec<_>) =
+                grants.into_iter().partition(|(app, _)| app.is_empty());
+            for (app, (before, after)) in apps.into_iter().chain(host) {
+                if before != after {
+                    effects.push(JEffect::Portal {
+                        table: table.clone(),
+                        id: id.clone(),
+                        app,
+                        before,
+                        after,
+                    });
+                }
+            }
+        }
+        effects.extend(self.drift_effects);
+        Ok(Plan {
+            effects,
+            warnings: if self.broad {
+                vec![Warning::Broad]
+            } else {
+                Vec::new()
+            },
+        })
+    }
+}
+
+fn plan(actions: &[Action], roots: &Roots, portal: &dyn PortalStore) -> Result<Plan, Fail> {
+    let mut planner = Planner::new(roots, portal);
+    for action in actions {
+        planner.step(action)?;
+    }
+    planner.finish()
+}
+
+/// Validates the whole batch, plans it against the files as they are now, and either reports the
+/// effects (`dry_run`) or applies them all behind a journal record, or none.
+#[must_use]
+pub fn run(
+    actions: &[Action],
+    dry_run: bool,
+    roots: &Roots,
+    portal: &dyn PortalStore,
+    now: &str,
+) -> ActionResult {
+    if !roots.enabled {
+        return ActionResult::failure(ResultStatus::Refused, Reason::Disabled, dry_run);
+    }
+    if actions.len() > MAX_ACTIONS || actions.iter().any(|a| validate(a).is_err()) {
+        return ActionResult::failure(ResultStatus::Refused, Reason::InvalidTarget, dry_run);
+    }
+    let Plan { effects, warnings } = match plan(actions, roots, portal) {
+        Ok(plan) => plan,
+        Err((status, reason)) => return ActionResult::failure(status, reason, dry_run),
+    };
+    if effects.is_empty() {
+        return ActionResult {
+            status: ResultStatus::Already,
+            dry_run,
+            undo_id: None,
+            reason: None,
+            warnings: Vec::new(),
+            effects: Vec::new(),
+        };
+    }
+    let wire: Vec<Effect> = effects.iter().map(JEffect::to_wire).collect();
+    let mut record = Record::new(now, None, actions.to_vec(), effects);
+    if let Err((status, reason)) = journal::check_size(&record) {
+        return ActionResult::failure(status, reason, dry_run);
+    }
+    if dry_run {
+        return ActionResult {
+            status: ResultStatus::Applied,
+            dry_run,
+            undo_id: None,
+            reason: None,
+            warnings,
+            effects: wire,
+        };
+    }
+    if let Err((status, reason)) = journal::commit(roots, portal, &mut record) {
+        return ActionResult::failure(status, reason, false);
+    }
+    journal::prune(roots);
+    ActionResult {
+        status: ResultStatus::Applied,
+        dry_run: false,
+        undo_id: Some(record.id),
+        reason: None,
+        warnings,
+        effects: wire,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod support {
+    //! Temporary directories, a fake portal store and tree snapshots for the tests of this module and `journal`.
+
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    pub struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub fn new(tag: &str) -> TempDir {
+            static COUNTER: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "calisto-{tag}-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            TempDir(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub const NOW: &str = "2026-12-24T10:00:00Z";
+
+    #[derive(Default)]
+    pub struct FakePortal {
+        pub grants: RefCell<BTreeMap<(String, String), BTreeMap<String, Vec<String>>>>,
+        /// Fails the n-th call of `set` or `delete` (1-based) with `Reason::Bus`.
+        pub fail_on_write: Cell<Option<u32>>,
+        pub writes: Cell<u32>,
+    }
+
+    impl FakePortal {
+        pub fn put(&self, table: &str, id: &str, app: &str, value: &[&str]) {
+            self.grants
+                .borrow_mut()
+                .entry((table.to_owned(), id.to_owned()))
+                .or_default()
+                .insert(
+                    app.to_owned(),
+                    value.iter().map(|v| (*v).to_owned()).collect(),
+                );
+        }
+
+        pub fn snapshot(&self) -> BTreeMap<(String, String), BTreeMap<String, Vec<String>>> {
+            self.grants
+                .borrow()
+                .iter()
+                .filter(|(_, apps)| !apps.is_empty())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        }
+
+        fn tick(&self) -> Result<(), Reason> {
+            self.writes.set(self.writes.get() + 1);
+            if self.fail_on_write.get() == Some(self.writes.get()) {
+                return Err(Reason::Bus);
+            }
+            Ok(())
+        }
+    }
+
+    impl PortalStore for FakePortal {
+        fn lookup(&self, table: &str, id: &str) -> Result<BTreeMap<String, Vec<String>>, Reason> {
+            Ok(self
+                .grants
+                .borrow()
+                .get(&(table.to_owned(), id.to_owned()))
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn set(&self, table: &str, id: &str, app: &str, value: &[String]) -> Result<(), Reason> {
+            self.tick()?;
+            self.grants
+                .borrow_mut()
+                .entry((table.to_owned(), id.to_owned()))
+                .or_default()
+                .insert(app.to_owned(), value.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), Reason> {
+            self.tick()?;
+            let mut all = self.grants.borrow_mut();
+            let key = (table.to_owned(), id.to_owned());
+            if app.is_empty() {
+                all.remove(&key);
+            } else if let Some(apps) = all.get_mut(&key) {
+                apps.remove(app);
+            }
+            Ok(())
+        }
+    }
+
+    pub struct Fixture {
+        pub dir: TempDir,
+        pub roots: Roots,
+        pub portal: FakePortal,
+    }
+
+    impl Fixture {
+        pub fn new(tag: &str) -> Fixture {
+            let dir = TempDir::new(tag);
+            let roots = Roots {
+                overrides: dir.0.join("overrides"),
+                installations: vec![dir.0.join("system"), dir.0.join("user")],
+                journal: dir.0.join("state/journal"),
+                drift_state: dir.0.join("state/drift.json"),
+                enabled: true,
+            };
+            std::fs::create_dir_all(&roots.overrides).unwrap();
+            Fixture {
+                dir,
+                roots,
+                portal: FakePortal::default(),
+            }
+        }
+
+        pub fn path(&self, app: &str) -> PathBuf {
+            self.roots.overrides.join(app)
+        }
+
+        pub fn write(&self, app: &str, text: &str) {
+            std::fs::write(self.path(app), text).unwrap();
+        }
+
+        pub fn read(&self, app: &str) -> Option<String> {
+            std::fs::read_to_string(self.path(app)).ok()
+        }
+
+        pub fn metadata(&self, app: &str, text: &str) {
+            let dir = self.dir.0.join("user/app").join(app).join("current/active");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("metadata"), text).unwrap();
+        }
+
+        pub fn run(&self, actions: &[Action], dry_run: bool) -> ActionResult {
+            run(actions, dry_run, &self.roots, &self.portal, NOW)
+        }
+
+        pub fn undo(&self, id: &str) -> ActionResult {
+            journal::undo(id, &self.roots, &self.portal, NOW)
+        }
+
+        /// Every file under the fixture except the journal: path, mode and bytes; plus the portal.
+        pub fn tree(&self) -> (BTreeMap<PathBuf, (u32, Vec<u8>)>, String) {
+            let mut out = BTreeMap::new();
+            walk(&self.dir.0, &self.dir.0, &self.roots.journal, &mut out);
+            (out, format!("{:?}", self.portal.snapshot()))
+        }
+    }
+
+    fn walk(root: &Path, dir: &Path, skip: &Path, out: &mut BTreeMap<PathBuf, (u32, Vec<u8>)>) {
+        use std::os::unix::fs::PermissionsExt;
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path == skip {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(root).unwrap().to_owned();
+            if meta.is_dir() {
+                walk(root, &path, skip, out);
+            } else {
+                let bytes = if meta.is_file() {
+                    std::fs::read(&path).unwrap()
+                } else {
+                    Vec::new()
+                };
+                out.insert(rel, (meta.permissions().mode(), bytes));
+            }
+        }
+    }
+
+    pub fn entry(app: &str, permission: Permission, entry: &str, state: EntryState) -> Action {
+        Action::FlatpakEntry {
+            app: app.to_owned(),
+            permission,
+            entry: entry.to_owned(),
+            mode: None,
+            state,
+        }
+    }
+
+    pub fn env(app: &str, name: &str, value: Option<&str>) -> Action {
+        Action::FlatpakEnv {
+            app: app.to_owned(),
+            name: name.to_owned(),
+            value: value.map(str::to_owned),
+        }
+    }
+
+    pub fn portal_set(table: &str, id: &str, app: &str, value: &[&str]) -> Action {
+        Action::PortalSet {
+            table: table.to_owned(),
+            id: id.to_owned(),
+            app: app.to_owned(),
+            value: value.iter().map(|v| (*v).to_owned()).collect(),
+        }
+    }
+
+    pub fn portal_delete(table: &str, id: &str, app: &str) -> Action {
+        Action::PortalDelete {
+            table: table.to_owned(),
+            id: id.to_owned(),
+            app: app.to_owned(),
+        }
+    }
+
+    pub fn drift_item(key: &str) -> DriftItem {
+        DriftItem {
+            key: key.to_owned(),
+            kind: calisto_proto::DriftKind::UnitAdded,
+            subject: "s".to_owned(),
+            detail: String::new(),
+            first_seen: NOW.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::support::*;
+    use super::*;
+    use calisto_proto::EntryMode;
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHAT: &str = "com.example.Chat";
+    const CHAT_FILE: &str = "# mine\n[Context]\nsockets=x11;\n\n[Environment]\nFOO=1\n";
+
+    fn chat() -> Fixture {
+        let f = Fixture::new("actions");
+        f.write(CHAT, CHAT_FILE);
+        f.write("global", "[Context]\ndevices=dri;\n");
+        f.metadata(
+            CHAT,
+            "[Application]\nname=com.example.Chat\n\n[Context]\nsockets=wayland;pulseaudio;\n",
+        );
+        f.portal.put("devices", "camera", CHAT, &["yes"]);
+        f.portal
+            .put("devices", "camera", "com.example.Cam", &["no"]);
+        crate::drift::write_state(
+            &f.roots.drift_state,
+            &vec![drift_item("a"), drift_item("b"), drift_item("c")],
+        )
+        .unwrap();
+        f
+    }
+
+    fn applied(result: &ActionResult) -> String {
+        assert_eq!(result.status, ResultStatus::Applied, "{result:?}");
+        assert!(result.undo_id.is_some(), "{result:?}");
+        result.undo_id.clone().unwrap()
+    }
+
+    #[test]
+    fn every_kind_of_action_applied_then_undone_leaves_the_tree_as_it_was() {
+        let f = chat();
+        let before = f.tree();
+        let bus = Action::FlatpakBus {
+            app: CHAT.to_owned(),
+            bus: Bus::Session,
+            name: "org.a.B".to_owned(),
+            policy: BusPolicy::Talk,
+        };
+        let scenarios: Vec<(&str, Vec<Action>)> = vec![
+            (
+                "grant",
+                vec![entry(
+                    CHAT,
+                    Permission::Sockets,
+                    "fallback-x11",
+                    EntryState::Grant,
+                )],
+            ),
+            (
+                "grant on a new file",
+                vec![entry(
+                    "com.example.New",
+                    Permission::Devices,
+                    "dri",
+                    EntryState::Grant,
+                )],
+            ),
+            (
+                "deny a lower entry",
+                vec![entry(
+                    CHAT,
+                    Permission::Sockets,
+                    "wayland",
+                    EntryState::Deny,
+                )],
+            ),
+            (
+                "default removes the entry and the file stays",
+                vec![entry(CHAT, Permission::Sockets, "x11", EntryState::Default)],
+            ),
+            ("bus", vec![bus]),
+            ("env set", vec![env(CHAT, "BAR", Some("2"))]),
+            ("env remove", vec![env(CHAT, "FOO", None)]),
+            (
+                "reset",
+                vec![Action::FlatpakReset {
+                    app: CHAT.to_owned(),
+                }],
+            ),
+            (
+                "global",
+                vec![entry(
+                    "global",
+                    Permission::Shared,
+                    "network",
+                    EntryState::Grant,
+                )],
+            ),
+            (
+                "portal set new",
+                vec![portal_set("devices", "camera", "com.example.New", &["yes"])],
+            ),
+            (
+                "portal set existing",
+                vec![portal_set("devices", "camera", CHAT, &["no"])],
+            ),
+            (
+                "portal set new id",
+                vec![portal_set("location", "location", CHAT, &["EXACT", "0"])],
+            ),
+            (
+                "portal delete one",
+                vec![portal_delete("devices", "camera", CHAT)],
+            ),
+            (
+                "portal delete all",
+                vec![portal_delete("devices", "camera", "")],
+            ),
+            (
+                "drift ack",
+                vec![Action::DriftAck {
+                    key: "b".to_owned(),
+                }],
+            ),
+            (
+                "everything at once",
+                vec![
+                    env(CHAT, "BAR", Some("2")),
+                    entry(
+                        "com.example.New",
+                        Permission::Devices,
+                        "dri",
+                        EntryState::Grant,
+                    ),
+                    portal_delete("devices", "camera", ""),
+                    Action::DriftAck {
+                        key: "a".to_owned(),
+                    },
+                    Action::DriftAck {
+                        key: "c".to_owned(),
+                    },
+                ],
+            ),
+        ];
+        for (name, actions) in scenarios {
+            let done = f.run(&actions, false);
+            let id = applied(&done);
+            assert_ne!(f.tree(), before, "{name}: nothing changed");
+            let undone = f.undo(&id);
+            assert_eq!(undone.status, ResultStatus::Applied, "{name}: {undone:?}");
+            assert_eq!(f.tree(), before, "{name}: tree differs after undo");
+        }
+    }
+
+    #[test]
+    fn a_deny_writes_a_negation_when_the_metadata_holds_the_entry() {
+        let f = chat();
+        let r = f.run(
+            &[entry(
+                CHAT,
+                Permission::Sockets,
+                "wayland",
+                EntryState::Deny,
+            )],
+            false,
+        );
+        applied(&r);
+        assert!(
+            f.read(CHAT).unwrap().contains("sockets=x11;!wayland;"),
+            "{:?}",
+            f.read(CHAT)
+        );
+        let r = f.run(
+            &[entry(CHAT, Permission::Devices, "dri", EntryState::Deny)],
+            false,
+        );
+        applied(&r);
+        assert!(
+            f.read(CHAT).unwrap().contains("devices=!dri;"),
+            "{:?}",
+            f.read(CHAT)
+        );
+        let r = f.run(
+            &[entry(CHAT, Permission::Devices, "kvm", EntryState::Deny)],
+            false,
+        );
+        assert_eq!(r.status, ResultStatus::Already, "{r:?}");
+    }
+
+    #[test]
+    fn act_uses_the_file_as_it_is_now() {
+        let f = chat();
+        let actions = [env(CHAT, "NEW", Some("1"))];
+        let preview = f.run(&actions, true);
+        assert!(
+            matches!(&preview.effects[0], Effect::FlatpakOverride { before: Some(b), .. } if b == CHAT_FILE)
+        );
+        let changed = "[Context]\nsockets=wayland;\n";
+        f.write(CHAT, changed);
+        let done = f.run(&actions, false);
+        applied(&done);
+        let Effect::FlatpakOverride { before, after, .. } = &done.effects[0] else {
+            panic!("{done:?}")
+        };
+        assert_eq!(before.as_deref(), Some(changed));
+        assert_eq!(f.read(CHAT).as_deref(), after.as_deref());
+        assert_eq!(
+            f.read(CHAT).unwrap(),
+            "[Context]\nsockets=wayland;\n\n[Environment]\nNEW=1\n"
+        );
+    }
+
+    #[test]
+    fn a_link_a_directory_and_a_fifo_as_the_override_are_refused_and_nothing_is_written() {
+        let f = chat();
+        let outside = f.dir.0.join("outside");
+        std::fs::write(&outside, "[Context]\nsockets=x11;\n").unwrap();
+        std::os::unix::fs::symlink(&outside, f.path("com.example.Link")).unwrap();
+        std::fs::create_dir(f.path("com.example.Dir")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(f.path("com.example.Fifo"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let before = f.tree();
+        for app in ["com.example.Link", "com.example.Dir", "com.example.Fifo"] {
+            for dry in [true, false] {
+                let r = f.run(&[env(app, "A", Some("1"))], dry);
+                assert_eq!(r.status, ResultStatus::Refused, "{app}: {r:?}");
+                assert_eq!(r.reason, Some(Reason::InvalidTarget), "{app}");
+                assert!(r.effects.is_empty());
+            }
+        }
+        assert_eq!(f.tree(), before);
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            "[Context]\nsockets=x11;\n"
+        );
+        assert!(
+            std::fs::symlink_metadata(f.path("com.example.Link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!f.roots.journal.exists());
+    }
+
+    #[test]
+    fn a_batch_with_an_invalid_third_action_writes_nothing() {
+        let f = chat();
+        let before = f.tree();
+        let r = f.run(
+            &[
+                env(CHAT, "A", Some("1")),
+                portal_set("devices", "camera", CHAT, &["no"]),
+                env(CHAT, "B;C", Some("1")),
+            ],
+            false,
+        );
+        assert_eq!(
+            (r.status, r.reason),
+            (ResultStatus::Refused, Some(Reason::InvalidTarget))
+        );
+        assert_eq!(f.tree(), before);
+        assert!(!f.roots.journal.exists());
+    }
+
+    #[test]
+    fn hostile_names_are_refused() {
+        let f = chat();
+        let bad = [
+            env("../x", "A", Some("1")),
+            env("a/b.c", "A", Some("1")),
+            env("", "A", Some("1")),
+            env(CHAT, "A=B", Some("1")),
+            env(CHAT, "A", Some("x;y")),
+            env(CHAT, "A", Some(" x")),
+            env(CHAT, " A", Some("x")),
+            entry(CHAT, Permission::Sockets, "!x11", EntryState::Grant),
+            entry(CHAT, Permission::Sockets, "x11:rw", EntryState::Grant),
+            entry(CHAT, Permission::Sockets, "", EntryState::Grant),
+            entry(CHAT, Permission::Sockets, "a\nb", EntryState::Grant),
+            Action::FlatpakEntry {
+                app: CHAT.to_owned(),
+                permission: Permission::Sockets,
+                entry: "x11".to_owned(),
+                mode: Some(EntryMode::Rw),
+                state: EntryState::Grant,
+            },
+            Action::FlatpakReset {
+                app: "../global".to_owned(),
+            },
+            portal_set("documents", "x", CHAT, &["a"]),
+            portal_set("devices", "camera", "", &["a"]),
+            portal_set("devices", "camera", "../x", &["a"]),
+            portal_set("devices", "camera", CHAT, &["a;b"]),
+            portal_delete("devices", "", CHAT),
+            portal_delete("devices", "camera", "global"),
+            Action::DriftAck { key: String::new() },
+        ];
+        let before = f.tree();
+        for action in bad {
+            let r = f.run(std::slice::from_ref(&action), false);
+            assert_eq!(
+                (r.status, r.reason),
+                (ResultStatus::Refused, Some(Reason::InvalidTarget)),
+                "{action:?}"
+            );
+        }
+        let values: Vec<&str> = vec!["v"; 17];
+        assert_eq!(
+            f.run(&[portal_set("devices", "camera", CHAT, &values)], true)
+                .status,
+            ResultStatus::Refused
+        );
+        assert_eq!(f.tree(), before);
+    }
+
+    #[test]
+    fn a_filesystem_entry_with_a_mode_is_written_with_it() {
+        let f = chat();
+        let a = Action::FlatpakEntry {
+            app: CHAT.to_owned(),
+            permission: Permission::Filesystems,
+            entry: "xdg-download".to_owned(),
+            mode: Some(EntryMode::Ro),
+            state: EntryState::Grant,
+        };
+        applied(&f.run(&[a], false));
+        assert!(
+            f.read(CHAT)
+                .unwrap()
+                .contains("filesystems=xdg-download:ro;")
+        );
+    }
+
+    #[test]
+    fn dry_run_writes_nothing_and_warns_on_a_broad_grant_only() {
+        let f = chat();
+        let before = f.tree();
+        let home = Action::FlatpakEntry {
+            app: CHAT.to_owned(),
+            permission: Permission::Filesystems,
+            entry: "home".to_owned(),
+            mode: None,
+            state: EntryState::Grant,
+        };
+        let r = f.run(&[home], true);
+        assert_eq!(
+            (r.status, r.dry_run, r.undo_id.clone()),
+            (ResultStatus::Applied, true, None)
+        );
+        assert_eq!(r.warnings, vec![Warning::Broad]);
+        assert_eq!(r.effects.len(), 1);
+        let wayland = f.run(
+            &[entry(
+                CHAT,
+                Permission::Sockets,
+                "wayland",
+                EntryState::Grant,
+            )],
+            true,
+        );
+        assert!(wayland.warnings.is_empty());
+        let devices = f.run(
+            &[entry(CHAT, Permission::Devices, "all", EntryState::Grant)],
+            true,
+        );
+        assert_eq!(devices.warnings, vec![Warning::Broad]);
+        let bus = Action::FlatpakBus {
+            app: CHAT.to_owned(),
+            bus: Bus::Session,
+            name: "org.freedesktop.Flatpak".to_owned(),
+            policy: BusPolicy::Talk,
+        };
+        assert_eq!(f.run(&[bus], true).warnings, vec![Warning::Broad]);
+        let quiet = Action::FlatpakBus {
+            app: CHAT.to_owned(),
+            bus: Bus::Session,
+            name: "org.a.B".to_owned(),
+            policy: BusPolicy::Talk,
+        };
+        assert!(f.run(&[quiet], true).warnings.is_empty());
+        let both = f.run(
+            &[
+                entry(CHAT, Permission::Devices, "all", EntryState::Grant),
+                entry(CHAT, Permission::Filesystems, "host", EntryState::Grant),
+            ],
+            true,
+        );
+        assert_eq!(both.warnings, vec![Warning::Broad]);
+        assert_eq!(f.tree(), before);
+        assert!(!f.roots.journal.exists());
+    }
+
+    #[test]
+    fn a_broad_grant_that_changes_nothing_does_not_warn() {
+        let f = chat();
+        f.write(CHAT, "[Context]\ndevices=all;\n");
+        let r = f.run(
+            &[entry(CHAT, Permission::Devices, "all", EntryState::Grant)],
+            true,
+        );
+        assert_eq!(r.status, ResultStatus::Already);
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn already_creates_no_record_and_writes_nothing() {
+        let f = chat();
+        let before = f.tree();
+        let r = f.run(
+            &[
+                entry(CHAT, Permission::Sockets, "x11", EntryState::Grant),
+                env(CHAT, "FOO", Some("1")),
+                portal_set("devices", "camera", CHAT, &["yes"]),
+                portal_delete("devices", "camera", "com.example.Nobody"),
+                entry(
+                    "com.example.Missing",
+                    Permission::Sockets,
+                    "x11",
+                    EntryState::Default,
+                ),
+            ],
+            false,
+        );
+        assert_eq!(r.status, ResultStatus::Already, "{r:?}");
+        assert_eq!(r.undo_id, None);
+        assert_eq!(f.tree(), before);
+        assert!(!f.roots.journal.exists());
+        let ack = f.run(
+            &[Action::DriftAck {
+                key: "a".to_owned(),
+            }],
+            false,
+        );
+        applied(&ack);
+        let again = f.run(
+            &[Action::DriftAck {
+                key: "a".to_owned(),
+            }],
+            false,
+        );
+        assert_eq!(again.status, ResultStatus::Already);
+        let unknown = f.run(
+            &[Action::DriftAck {
+                key: "zz".to_owned(),
+            }],
+            false,
+        );
+        assert_eq!(
+            (unknown.status, unknown.reason),
+            (ResultStatus::Refused, Some(Reason::InvalidTarget))
+        );
+        assert_eq!(crate::journal::list(&f.roots).len(), 1);
+    }
+
+    #[test]
+    fn a_drift_ack_leaves_the_key_out_of_the_list_and_in_the_acks() {
+        let f = chat();
+        applied(&f.run(
+            &[Action::DriftAck {
+                key: "b".to_owned(),
+            }],
+            false,
+        ));
+        let list: Vec<DriftItem> = peek_state(&f.roots.drift_state).unwrap();
+        let keys: Vec<&str> = list.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, ["a", "c"]);
+        assert_eq!(read_acks(&acks_path(&f.roots.drift_state)), ["b"]);
+    }
+
+    #[test]
+    fn a_file_over_64_kib_is_too_large_to_read_and_to_write() {
+        let f = chat();
+        f.write("com.example.Big", &format!("#{}\n", "x".repeat(64 * 1024)));
+        let r = f.run(&[env("com.example.Big", "A", Some("1"))], false);
+        assert_eq!(
+            (r.status, r.reason),
+            (ResultStatus::Refused, Some(Reason::TooLarge))
+        );
+        let near = format!("[Context]\n#{}\n", "x".repeat(64 * 1024 - 20));
+        f.write("com.example.Near", &near);
+        let r = f.run(&[env("com.example.Near", "A", Some("1234567890"))], false);
+        assert_eq!(
+            (r.status, r.reason),
+            (ResultStatus::Refused, Some(Reason::TooLarge)),
+            "{r:?}"
+        );
+        assert_eq!(f.read("com.example.Near").unwrap(), near);
+    }
+
+    #[test]
+    fn the_written_file_keeps_its_mode_and_a_new_one_is_0644() {
+        let f = chat();
+        std::fs::set_permissions(f.path(CHAT), std::fs::Permissions::from_mode(0o600)).unwrap();
+        applied(&f.run(&[env(CHAT, "NEW", Some("1"))], false));
+        let mode = std::fs::metadata(f.path(CHAT))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o600);
+        applied(&f.run(&[env("com.example.New", "NEW", Some("1"))], false));
+        let mode = std::fs::metadata(f.path("com.example.New"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o644);
+        assert!(!f.path("com.example.New.tmp").exists());
+    }
+
+    #[test]
+    fn disabled_refuses_run_and_undo() {
+        let mut f = chat();
+        let id = applied(&f.run(&[env(CHAT, "NEW", Some("1"))], false));
+        f.roots.enabled = false;
+        let before = f.tree();
+        for dry in [true, false] {
+            let r = f.run(&[env(CHAT, "OTHER", Some("1"))], dry);
+            assert_eq!(
+                (r.status, r.reason),
+                (ResultStatus::Refused, Some(Reason::Disabled))
+            );
+        }
+        let r = f.undo(&id);
+        assert_eq!(
+            (r.status, r.reason),
+            (ResultStatus::Refused, Some(Reason::Disabled))
+        );
+        assert_eq!(f.tree(), before);
+    }
+
+    #[test]
+    fn a_portal_failure_in_the_middle_restores_the_file_and_leaves_no_record() {
+        let f = chat();
+        let before = f.tree();
+        f.portal.fail_on_write.set(Some(2));
+        let r = f.run(
+            &[
+                env(CHAT, "NEW", Some("1")),
+                entry(
+                    "com.example.New",
+                    Permission::Devices,
+                    "dri",
+                    EntryState::Grant,
+                ),
+                portal_set("devices", "camera", CHAT, &["no"]),
+                portal_set("devices", "camera", "com.example.Other", &["no"]),
+                Action::DriftAck {
+                    key: "a".to_owned(),
+                },
+            ],
+            false,
+        );
+        assert_eq!(
+            (r.status, r.reason),
+            (ResultStatus::Failed, Some(Reason::Bus)),
+            "{r:?}"
+        );
+        assert_eq!(r.undo_id, None);
+        assert_eq!(f.tree(), before);
+        assert!(crate::journal::list(&f.roots).is_empty());
+        let leftovers = std::fs::read_dir(&f.roots.journal).map_or(0, Iterator::count);
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn portal_delete_with_an_empty_app_undoes_every_app() {
+        let f = chat();
+        f.portal.put("devices", "camera", "", &["yes"]);
+        let before = f.tree();
+        let r = f.run(&[portal_delete("devices", "camera", "")], false);
+        let id = applied(&r);
+        assert_eq!(r.effects.len(), 3, "{r:?}");
+        assert!(f.portal.snapshot().is_empty());
+        applied(&f.undo(&id));
+        assert_eq!(f.tree(), before);
+        assert_eq!(
+            f.portal.snapshot()[&("devices".to_owned(), "camera".to_owned())].len(),
+            3
+        );
+    }
+
+    #[test]
+    fn lower_layers_include_the_global_override_this_batch_writes() {
+        let f = chat();
+        let r = f.run(
+            &[
+                entry("global", Permission::Devices, "kvm", EntryState::Grant),
+                entry(CHAT, Permission::Devices, "kvm", EntryState::Deny),
+            ],
+            false,
+        );
+        applied(&r);
+        assert!(
+            f.read(CHAT).unwrap().contains("devices=!kvm;"),
+            "{:?}",
+            f.read(CHAT)
+        );
+    }
+
+    #[test]
+    fn a_batch_of_more_than_256_actions_is_refused() {
+        let f = chat();
+        let actions = vec![env(CHAT, "A", Some("1")); 257];
+        assert_eq!(f.run(&actions, true).status, ResultStatus::Refused);
+    }
+}
