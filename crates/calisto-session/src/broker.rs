@@ -315,17 +315,16 @@ impl Broker {
     }
 
     fn broadcast(&mut self, area: Area, message: &Message) {
-        let lines = [
-            Arc::new(encode_message(PROTOCOL_VERSION, message)),
-            Arc::new(encode_message(2, message)),
-        ];
+        // One encoding per protocol version that has a listener.
+        let mut lines: [Option<Line>; 2] = [None, None];
         // A full queue or a closed one drops the subscriber: it reconnects and resynchronises.
         self.subscribers.retain(|subscriber| {
             !subscriber.areas.contains(&area)
-                || match subscriber
-                    .queue
-                    .try_send(Arc::clone(&lines[usize::from(subscriber.version >= 2)]))
-                {
+                || match subscriber.queue.try_send(Arc::clone(
+                    lines[usize::from(subscriber.version >= 2)].get_or_insert_with(|| {
+                        Arc::new(encode_message(subscriber.version.min(2), message))
+                    }),
+                )) {
                     Ok(()) => true,
                     Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
                 }

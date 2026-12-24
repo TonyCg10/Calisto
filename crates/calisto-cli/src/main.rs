@@ -285,7 +285,8 @@ fn talk(args: &Args) -> Result<(), Failure> {
             live(result, copy::WATCH_NEEDS_SERVICE)
         }
         (Command::Area(Area::Journal), json) => {
-            let items = offline::read_area(Area::Journal).map_err(|_| ClientError::NoSocket)?;
+            let items = offline::read_area(Area::Journal)
+                .map_err(|_| Failure::NeedsService(copy::NO_JOURNAL_DIR))?;
             if json {
                 println!("{}", Value::Array(items));
             } else {

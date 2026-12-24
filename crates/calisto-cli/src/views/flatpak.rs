@@ -1,6 +1,6 @@
 //! `calisto flatpak`: each application's override and the broad permissions that are on.
 
-use calisto_proto::FlatpakItem;
+use calisto_proto::{FlatpakItem, Origin};
 
 use super::{Cell, RenderOptions, Style, app_name, table};
 use crate::copy;
@@ -23,18 +23,10 @@ pub fn render(items: &[FlatpakItem], options: &RenderOptions) -> String {
             let user = item
                 .context
                 .iter()
-                .filter(|e| e.origin == calisto_proto::Origin::User)
+                .filter(|e| e.origin == Origin::User)
                 .count()
-                + item
-                    .bus
-                    .iter()
-                    .filter(|b| b.origin == calisto_proto::Origin::User)
-                    .count()
-                + item
-                    .env
-                    .iter()
-                    .filter(|e| e.origin == calisto_proto::Origin::User)
-                    .count();
+                + item.bus.iter().filter(|b| b.origin == Origin::User).count()
+                + item.env.iter().filter(|e| e.origin == Origin::User).count();
             vec![
                 Cell::plain(&app_name(&item.app)),
                 Cell::plain(copy::flatpak_state(item)),
@@ -55,7 +47,7 @@ pub fn render(items: &[FlatpakItem], options: &RenderOptions) -> String {
 
 #[cfg(test)]
 mod tests {
-    use calisto_proto::{AppKind, AppRef, ContextEntry, EntryMode, Origin, Permission};
+    use calisto_proto::{AppKind, AppRef, ContextEntry, EntryMode, Permission};
 
     use super::super::fixtures::options;
     use super::*;

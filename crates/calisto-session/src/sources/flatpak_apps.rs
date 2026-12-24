@@ -15,10 +15,6 @@ use crate::{Context, Source, display_name};
 const POLL: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_millis(250);
 
-fn read_text(path: &Path) -> Option<String> {
-    read_capped(path)
-}
-
 /// Every installed application, then every leftover override, then `global`. An application present in
 /// several installations is read from the first.
 #[must_use]
@@ -27,7 +23,7 @@ pub fn collect_flatpak_items(installations: &[PathBuf], overrides: &Path) -> Vec
         .iter()
         .map(|inst| inst.join("exports/share"))
         .collect();
-    let global_text = read_text(&overrides.join("global"));
+    let global_text = read_capped(&overrides.join("global"));
     let global = global_text.as_deref().map(parse_keyfile);
     let mut installed = BTreeSet::new();
     let mut items = Vec::new();
@@ -40,10 +36,11 @@ pub fn collect_flatpak_items(installations: &[PathBuf], overrides: &Path) -> Vec
                 .join("app")
                 .join(&id)
                 .join("current/active/metadata");
-            let Some(metadata) = read_text(&metadata_path).map(|text| parse_keyfile(&text)) else {
+            let Some(metadata) = read_capped(&metadata_path).map(|text| parse_keyfile(&text))
+            else {
                 continue;
             };
-            let own_text = read_text(&overrides.join(&id));
+            let own_text = read_capped(&overrides.join(&id));
             let own = own_text.as_deref().map(parse_keyfile);
             let mut item = flatpak_item(
                 &id,
@@ -62,7 +59,7 @@ pub fn collect_flatpak_items(installations: &[PathBuf], overrides: &Path) -> Vec
         if installed.contains(&id) || id == "global" || !is_valid_app_id(&id) {
             continue;
         }
-        if let Some(text) = read_text(&overrides.join(&id)) {
+        if let Some(text) = read_capped(&overrides.join(&id)) {
             let own = parse_keyfile(&text);
             items.push(flatpak_item(&id, None, None, Some(&own), Some(&text)));
         }
