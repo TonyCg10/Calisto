@@ -1,0 +1,16 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=sleeper
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: build sleeps"
+arch=(any)
+url="https://example.invalid/sleeper"
+license=(MIT)
+
+build() {
+  sleep SLEEP_ARG
+}
+
+package() {
+  install -Dm644 /dev/null "$pkgdir/usr/share/sleeper/empty"
+}

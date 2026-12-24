@@ -1,0 +1,17 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=reads-home
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: build reads a key in the real home"
+arch=(any)
+url="https://example.invalid/reads-home"
+license=(MIT)
+
+build() {
+  { cat "$HOME/.ssh/id_test" || echo "no key here"; } > "$startdir/out.txt" 2>&1
+  true
+}
+
+package() {
+  install -Dm644 /dev/null "$pkgdir/usr/share/reads-home/empty"
+}

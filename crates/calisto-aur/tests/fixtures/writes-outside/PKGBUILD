@@ -1,0 +1,23 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=writes-outside
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: package writes outside the package"
+arch=(any)
+url="https://example.invalid/writes-outside"
+license=(MIT)
+
+build() {
+  true
+}
+
+package() {
+  for target in /usr/local/x "$HOME/x"; do
+    if echo x > "$target" 2>/dev/null; then
+      echo "wrote $target" >> "$startdir/result.txt"
+    else
+      echo "denied $target" >> "$startdir/result.txt"
+    fi
+  done
+  install -Dm644 /dev/null "$pkgdir/usr/share/writes-outside/empty"
+}

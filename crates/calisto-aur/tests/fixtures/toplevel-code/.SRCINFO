@@ -1,0 +1,6 @@
+pkgbase = toplevel-code
+	pkgver = 1.0
+	pkgrel = 1
+	arch = any
+
+pkgname = toplevel-code

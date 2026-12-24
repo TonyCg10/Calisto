@@ -1,0 +1,6 @@
+pkgbase = writes-outside
+	pkgver = 1.0
+	pkgrel = 1
+	arch = any
+
+pkgname = writes-outside

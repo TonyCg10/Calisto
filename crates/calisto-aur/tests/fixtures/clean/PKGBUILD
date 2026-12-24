@@ -1,0 +1,16 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=clean
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: builds in both stages"
+arch=(any)
+url="https://example.invalid/clean"
+license=(MIT)
+
+build() {
+  echo built > "$srcdir/built.txt"
+}
+
+package() {
+  install -Dm644 "$srcdir/built.txt" "$pkgdir/usr/share/clean/built.txt"
+}

@@ -1,0 +1,6 @@
+pkgbase = git-readonly
+	pkgver = 1.0
+	pkgrel = 1
+	arch = any
+
+pkgname = git-readonly

@@ -1,0 +1,20 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=git-readonly
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: build writes into .git"
+arch=(any)
+url="https://example.invalid/git-readonly"
+license=(MIT)
+
+build() {
+  if echo x >> "$startdir/.git/config" 2>/dev/null; then
+    echo wrote > "$startdir/git-result.txt"
+  else
+    echo denied > "$startdir/git-result.txt"
+  fi
+}
+
+package() {
+  install -Dm644 /dev/null "$pkgdir/usr/share/git-readonly/empty"
+}

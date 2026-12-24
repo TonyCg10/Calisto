@@ -1,0 +1,19 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=remote-source
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: remote source already on disk"
+arch=(any)
+url="https://example.invalid/remote-source"
+license=(MIT)
+source=("https://example.invalid/blob-1.tar.gz")
+noextract=(blob-1.tar.gz)
+sha256sums=('19a894255c32d7827cbde34ea85124ed6f0a10ce3395865ed0f28ab9c8292fad')
+
+build() {
+  true
+}
+
+package() {
+  install -Dm644 "$srcdir/blob-1.tar.gz" "$pkgdir/usr/share/remote-source/blob"
+}

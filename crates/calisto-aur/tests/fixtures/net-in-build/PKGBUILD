@@ -1,0 +1,16 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=net-in-build
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: build tries the network"
+arch=(any)
+url="https://example.invalid/net-in-build"
+license=(MIT)
+
+build() {
+  curl --max-time 3 https://archlinux.org > "$startdir/net.txt" 2>&1
+}
+
+package() {
+  install -Dm644 /dev/null "$pkgdir/usr/share/net-in-build/empty"
+}

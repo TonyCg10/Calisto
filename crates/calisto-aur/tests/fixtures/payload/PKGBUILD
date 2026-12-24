@@ -1,0 +1,18 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=payload
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: installs privileged payload"
+arch=(any)
+url="https://example.invalid/payload"
+license=(MIT)
+install=payload.install
+
+build() {
+  true
+}
+
+package() {
+  install -Dm644 /dev/null "$pkgdir/usr/lib/systemd/system/payload.service"
+  install -Dm4755 /dev/null "$pkgdir/usr/bin/payload-su"
+}

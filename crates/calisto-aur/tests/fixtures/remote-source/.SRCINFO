@@ -1,0 +1,9 @@
+pkgbase = remote-source
+	pkgver = 1.0
+	pkgrel = 1
+	arch = any
+	noextract = blob-1.tar.gz
+	source = https://example.invalid/blob-1.tar.gz
+	sha256sums = 19a894255c32d7827cbde34ea85124ed6f0a10ce3395865ed0f28ab9c8292fad
+
+pkgname = remote-source

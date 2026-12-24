@@ -1,0 +1,9 @@
+pkgbase = clean
+	pkgver = 1.0
+	pkgrel = 1
+	arch = any
+	pkgdesc = Calisto sandbox test fixture: builds in both stages
+	url = https://example.invalid/clean
+	license = MIT
+
+pkgname = clean

@@ -1,0 +1,18 @@
+# Maintainer: Calisto tests <tests@example.invalid>
+pkgname=toplevel-code
+pkgver=1.0
+pkgrel=1
+pkgdesc="Calisto sandbox test fixture: top-level code in the PKGBUILD"
+arch=(any)
+url="https://example.invalid/toplevel-code"
+license=(MIT)
+
+touch "$HOME/marker" /tmp/calisto-f2-toplevel-marker
+
+build() {
+  true
+}
+
+package() {
+  install -Dm644 /dev/null "$pkgdir/usr/share/toplevel-code/empty"
+}
