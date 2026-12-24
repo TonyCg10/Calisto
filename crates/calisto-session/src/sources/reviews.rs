@@ -16,8 +16,9 @@ use crate::log::warn;
 use crate::pacman::foreign_versions;
 use crate::{Context, Source};
 
-const EVERY: Duration = Duration::from_secs(60);
-const SLICE: Duration = Duration::from_millis(250);
+// Two `stat` calls; `pacman -Qm` runs only when one of the two times moved.
+const EVERY: Duration = Duration::from_secs(2);
+const SLICE: Duration = Duration::from_millis(500);
 
 pub struct ReviewsSource;
 

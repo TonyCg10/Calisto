@@ -369,9 +369,9 @@ pub fn status_listeners(exposed: u32, names: &[String], local: u32) -> String {
 
 pub fn status_services(system: u32, user: u32) -> String {
     let system = if system == 1 {
-        "1 servicio de sistema".to_owned()
+        "1 unidad de sistema".to_owned()
     } else {
-        format!("{system} servicios de sistema")
+        format!("{system} unidades de sistema")
     };
     format!("{system} · {user} de usuario")
 }

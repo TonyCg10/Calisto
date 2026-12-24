@@ -1,6 +1,7 @@
 //! Report of an AUR package review: Spanish text, `--json`, the status and log tables.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use calisto_core::aur::{Approval, AurInfo, LogEntry, Record, RuleId, Severity, SrcInfo, Warning};
@@ -260,7 +261,13 @@ pub fn render_status(
             let approved = match approval {
                 Some(a) => {
                     let date = views::short_date(&a.approved_at).unwrap_or_default();
-                    Cell::plain(&format!("{} ({date})", a.version))
+                    // A VCS package is approved at the version its `pkgver()` then built.
+                    let built = a.packagelist.iter().any(|p| {
+                        calisto_aur::package_version(Path::new(p)).as_deref()
+                            == Some(version.as_str())
+                    });
+                    let shown = if built { version } else { &a.version };
+                    Cell::plain(&format!("{shown} ({date})"))
                 }
                 None => Cell::styled(copy::aur::NEVER_REVIEWED, Style::Yellow),
             };

@@ -18,6 +18,8 @@ pub enum RpcError {
     NotInAur,
     Child(ChildError),
     BadReply,
+    /// `aur.lookup = false` in the configuration; no request was made.
+    Disabled,
 }
 
 impl fmt::Display for RpcError {
@@ -27,6 +29,7 @@ impl fmt::Display for RpcError {
             RpcError::NotInAur => f.write_str("not in the AUR"),
             RpcError::Child(e) => write!(f, "curl: {e}"),
             RpcError::BadReply => f.write_str("unexpected AUR reply"),
+            RpcError::Disabled => f.write_str("AUR lookup is off in the configuration"),
         }
     }
 }

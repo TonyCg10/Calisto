@@ -25,6 +25,8 @@ const ONCE_DEADLINE: Duration = Duration::from_secs(5);
 const V4L2_EVERY: Duration = Duration::from_secs(10);
 const MISSING_RETRY: Duration = Duration::from_secs(60);
 const RESTART_FIRST: Duration = Duration::from_secs(1);
+/// `pw-dump --monitor` prints the whole graph at once; silence this long means it hangs.
+const FIRST_ARRAY: Duration = Duration::from_secs(15);
 const RESTART_LAST: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(500);
 const SLEEP_SLICE: Duration = Duration::from_millis(100);
@@ -170,6 +172,7 @@ struct Params {
     v4l2_scan: bool,
     v4l2_every: Duration,
     missing_retry: Duration,
+    first_array: Duration,
 }
 
 pub struct SensorsSource;
@@ -187,6 +190,7 @@ impl Source for SensorsSource {
             v4l2_scan: ctx.config.sensors.v4l2_scan,
             v4l2_every: V4L2_EVERY,
             missing_retry: MISSING_RETRY,
+            first_array: FIRST_ARRAY,
         };
         thread::spawn(move || run(&ctx.publisher, &ctx.shutdown, &params))
     }
@@ -212,6 +216,11 @@ fn run(publisher: &Publisher, shutdown: &AtomicBool, params: &Params) {
             Err(ChildError::Missing) => {
                 publisher.unavailable(Area::Sensors, "pw-dump is not installed");
                 sleep_unless_stopped(params.missing_retry, shutdown);
+            }
+            Err(ChildError::TimedOut) => {
+                publisher.unavailable(Area::Sensors, "pw-dump gave no data");
+                sleep_unless_stopped(restart_delay(attempt), shutdown);
+                attempt = attempt.saturating_add(1);
             }
             Err(_) => {
                 publisher.unavailable(Area::Sensors, "pw-dump stopped");
@@ -246,7 +255,12 @@ fn watch(
     let mut scanned = Instant::now();
     let mut scan_pending = params.v4l2_scan;
     let mut announced = false;
+    let started = Instant::now();
     while !shutdown.load(Ordering::Acquire) {
+        if !announced && started.elapsed() >= params.first_array {
+            child.stop();
+            return Err(ChildError::TimedOut);
+        }
         let wait = POLL.min(params.v4l2_every);
         let got = child.read(&mut buffer, wait)?;
         let mut changed = false;
@@ -311,6 +325,7 @@ mod tests {
             v4l2_scan: false,
             v4l2_every: Duration::from_millis(50),
             missing_retry: Duration::from_millis(20),
+            first_array: Duration::from_millis(300),
         }
     }
 
@@ -354,6 +369,20 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)),
             Ok(Command::Unavailable { .. })
         ));
+        shutdown.store(true, Ordering::Release);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_pw_dump_that_prints_nothing_makes_the_area_unavailable() {
+        let tmp = TempDir::new("sensors-silent");
+        let (rx, shutdown, handle) = run_in_thread(params(&["sleep", "30"], tmp.path()));
+        let Ok(Command::Unavailable { area, reason }) = rx.recv_timeout(Duration::from_secs(5))
+        else {
+            panic!("expected unavailable");
+        };
+        assert_eq!(area, Area::Sensors);
+        assert_eq!(reason, "pw-dump gave no data");
         shutdown.store(true, Ordering::Release);
         handle.join().unwrap();
     }

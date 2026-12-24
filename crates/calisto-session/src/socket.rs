@@ -24,7 +24,7 @@ use crate::log;
 
 pub const SOCKET_ENV: &str = "CALISTO_SOCKET";
 const DEFAULT_SOCKET_NAME: &str = "calisto.sock";
-const ACCEPT_POLL: Duration = Duration::from_millis(20);
+const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A reply from the broker takes at most the 2 s of a waiting `get`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);

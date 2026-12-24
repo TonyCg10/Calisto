@@ -320,7 +320,7 @@ Cámara y micro     Micrófono: Floorp, desde hace 12 min
 Permisos Flatpak   12 apps con permisos amplios · 7 ajustes huérfanos
 AUR                2 de 5 paquetes sin revisar
 Puertos            2 abiertos a la red (Steam 27036, magnetitad 1760) · 14 locales
-Inicio             12 servicios de sistema · 4 de usuario
+Inicio             12 unidades de sistema · 4 de usuario
 Cambios (24 h)     1 nuevo: «example.service» arranca al inicio
 
 Detalle: calisto vulns | sensors | permissions | reviews | listeners | services | drift";

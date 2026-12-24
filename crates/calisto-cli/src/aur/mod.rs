@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use calisto_aur::{PACMAN_LOCAL, by_base, fetch_aur_info, load_record, record_path};
+use calisto_aur::{PACMAN_LOCAL, RpcError, by_base, fetch_aur_info, load_record, record_path};
 
 use crate::args::{Args, AurCommand, SetupMode};
 use crate::copy;
@@ -39,7 +39,16 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
                     Err(e) => return fail(&e.to_string()),
                 },
             };
-            let fetch = |pkgbase: &str, names: &[String]| fetch_aur_info(pkgbase, names, &shutdown);
+            // An unreadable configuration keeps the default: the lookup stays on.
+            let lookup = calisto_core::load_config(calisto_session::config_path().as_deref())
+                .map_or(true, |c| c.aur.lookup);
+            let fetch = |pkgbase: &str, names: &[String]| {
+                if lookup {
+                    fetch_aur_info(pkgbase, names, &shutdown)
+                } else {
+                    Err(RpcError::Disabled)
+                }
+            };
             let env = gate::Env {
                 dir: &dir,
                 expected: expected.as_deref(),

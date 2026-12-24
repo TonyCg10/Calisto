@@ -8,11 +8,22 @@ Restart=on-failure
 RestartSec=2s
 Nice=10
 NoNewPrivileges=yes
-# Deliberately minimal. ProtectSystem=, PrivateTmp= and similar options need a
-# mount or user namespace in a user unit, and nobody has checked under systemd
-# that the service still reads /proc/<pid>/fd and exe of the user's other
-# processes from inside one; listeners and sensors need that. Hardening this
-# unit is a follow-up after the first live run.
+# Hardening that needs no mount or user namespace: checked on the author's
+# machine on 2026-12-24 that the service still attributes ports and sensors to
+# the user's other processes with these set.
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# The service walks /usr and /proc; without a ceiling the kernel's file caches
+# for that are charged to it and never given back (100 MB measured).
+MemoryHigh=64M
+# Left out on purpose: ProtectSystem=, ProtectHome=, PrivateTmp= put a user
+# unit in a user namespace, where /proc/<pid>/fd of other processes is denied.
 
 [Install]
 WantedBy=default.target

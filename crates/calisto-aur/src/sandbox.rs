@@ -276,7 +276,8 @@ pub fn check_writable(path: &Path, home: &Path, runtime: Option<&Path>) -> Resul
                 let name = first.as_os_str().to_string_lossy();
                 name.starts_with('.') && name != HOME_CACHE
             });
-        if home.starts_with(path) || hidden {
+        // `~/.cache` itself would hand a build every cache of the author's applications.
+        if home.starts_with(path) || hidden || path == home.join(HOME_CACHE) {
             return refuse();
         }
     }
@@ -441,6 +442,7 @@ mod tests {
             "/home/alice/.local/share/other",
             "/home/alice/.local/bin",
             "/home/alice/.mozilla",
+            "/home/alice/.cache",
             "/tmp",
             "/var/tmp",
             "/var",

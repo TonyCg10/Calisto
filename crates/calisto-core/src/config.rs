@@ -65,9 +65,23 @@ impl Default for SensorConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AurConfig {
+    /// Ask the AUR who maintains a package at each review. Off: the gate says "not checked".
+    pub lookup: bool,
+}
+
+impl Default for AurConfig {
+    fn default() -> Self {
+        AurConfig { lookup: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub aur: AurConfig,
     pub vulnerabilities: VulnConfig,
     pub notifications: NoticeConfig,
     pub drift: DriftConfig,
@@ -143,6 +157,12 @@ mod tests {
         );
         assert_eq!(load_config(None).unwrap(), Config::default());
         assert_eq!(parse_config("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn the_aur_lookup_is_on_unless_turned_off() {
+        assert!(parse_config("").unwrap().aur.lookup);
+        assert!(!parse_config("[aur]\nlookup = false\n").unwrap().aur.lookup);
     }
 
     #[test]
