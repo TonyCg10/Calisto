@@ -91,7 +91,7 @@ pub struct EffectivePermission {
     pub set_by: SetBy,
 }
 
-fn split_list(raw: Option<&str>) -> Vec<String> {
+pub(crate) fn split_list(raw: Option<&str>) -> Vec<String> {
     raw.map(|raw| {
         raw.split(';')
             .map(str::trim)
@@ -104,7 +104,7 @@ fn split_list(raw: Option<&str>) -> Vec<String> {
 }
 
 /// `home:ro` -> `home`.
-fn without_mode(entry: &str) -> &str {
+pub(crate) fn without_mode(entry: &str) -> &str {
     for suffix in [":ro", ":rw", ":create"] {
         if let Some(base) = entry.strip_suffix(suffix) {
             return base;

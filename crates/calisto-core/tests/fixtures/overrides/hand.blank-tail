@@ -1,0 +1,7 @@
+[Context]
+filesystems=home:ro;!xdg-music;
+
+
+[Session Bus Policy]
+org.a.B=see
+

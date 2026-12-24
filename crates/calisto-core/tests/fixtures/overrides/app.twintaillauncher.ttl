@@ -1,0 +1,4 @@
+[Context]
+sockets=wayland
+features=!devel
+filesystems=!/media;!/run/media;!/mnt;!~/.local/share/applications;/mnt/samsungT7/JUEGOS

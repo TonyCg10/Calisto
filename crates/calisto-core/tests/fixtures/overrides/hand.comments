@@ -1,0 +1,11 @@
+# Written by hand: comments, blank lines and an unknown section survive.
+
+[Context]
+# network first
+filesystems=xdg-download:ro;!host;
+sockets=wayland;
+
+# end of Context
+
+[Foo]
+bar=baz

@@ -1,0 +1,9 @@
+[Context]
+devices=dri;
+
+[Session Bus Policy]
+org.freedesktop.Flatpak=talk
+org.gnome.SessionManager=none
+
+[System Bus Policy]
+org.freedesktop.NetworkManager=see

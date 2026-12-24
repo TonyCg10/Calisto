@@ -1,0 +1,11 @@
+[Environment]
+B=2
+A=1
+
+[Session Bus Policy]
+org.b.B=talk
+org.a.A=own
+
+[Context]
+persistent=.mozilla;
+shared=network;ipc;

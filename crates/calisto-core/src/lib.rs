@@ -6,6 +6,8 @@ pub mod child;
 pub mod config;
 pub mod drift;
 pub mod flatpak;
+pub mod flatpak_edit;
+pub mod flatpak_view;
 pub mod fsutil;
 pub mod identity;
 pub mod overview;
@@ -33,6 +35,8 @@ pub use flatpak::{
     EffectivePermission, KeyFile, effective, flatpak_app, flatpak_items, is_broad, is_valid_app_id,
     orphan_item, parse_keyfile,
 };
+pub use flatpak_edit::{OverrideDoc, validate_field};
+pub use flatpak_view::flatpak_item;
 pub use fsutil::{open_regular, read_capped, write_atomic};
 pub use identity::{Identity, identify};
 pub use overview::overview;
