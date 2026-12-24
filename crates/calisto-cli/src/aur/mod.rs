@@ -4,12 +4,12 @@ mod gate;
 mod report;
 mod setup;
 
-use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use calisto_aur::{fetch_aur_info, load_record, record_path};
+use calisto_aur::{PACMAN_LOCAL, by_base, fetch_aur_info, load_record, record_path};
 
 use crate::args::{Args, AurCommand, SetupMode};
 use crate::copy;
@@ -44,6 +44,7 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
                 expected: expected.as_deref(),
                 record: &record,
                 fetch: &fetch,
+                sandbox: &gate::sandboxed_srcinfo,
                 shutdown: &shutdown,
                 now: SystemTime::now(),
             };
@@ -95,16 +96,11 @@ fn status(args: &Args, options: &RenderOptions) -> ExitCode {
     let Some(path) = record_path() else {
         return fail(copy::aur::NO_RECORD_PATH);
     };
-    let (Ok(foreign), Ok(installed)) = (
-        calisto_session::foreign_packages(),
-        calisto_session::installed_packages(),
-    ) else {
+    let Ok(foreign) = calisto_session::foreign_versions() else {
         return fail(copy::aur::NO_PACMAN);
     };
-    let installed: BTreeMap<String, String> = installed
-        .into_iter()
-        .filter(|(name, _)| foreign.contains(name))
-        .collect();
+    // Keyed by package base like the record and the `reviews` area.
+    let installed = by_base(&foreign, Path::new(PACMAN_LOCAL));
     let record = load_record(&path);
     if args.json {
         println!("{}", report::status_json(&installed, &record));

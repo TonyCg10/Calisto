@@ -36,6 +36,8 @@ pub struct Env<'a> {
     pub expected: Option<&'a str>,
     pub record: &'a Path,
     pub fetch: Fetch<'a>,
+    /// The sandboxed `--printsrcinfo`; tests inject one that runs nothing.
+    pub sandbox: &'a dyn Fn(&Path) -> Option<SrcInfo>,
     pub shutdown: &'a AtomicBool,
     pub now: SystemTime,
 }
@@ -64,9 +66,9 @@ impl Terminal {
     }
 }
 
-// F2.3 swap: replace with `calisto_aur::sandboxed_srcinfo`.
-fn sandboxed_srcinfo(_dir: &Path, _shutdown: &AtomicBool) -> Option<SrcInfo> {
-    None
+/// `--printsrcinfo` in the same offline sandbox the wrapper uses; never outside it.
+pub fn sandboxed_srcinfo(dir: &Path) -> Option<SrcInfo> {
+    calisto_aur::sandboxed_srcinfo_of(dir, &calisto_aur::Env::from_process())
 }
 
 fn valid_pkgbase(name: &str) -> bool {
@@ -146,7 +148,7 @@ pub fn read_package(env: &Env, record: &Record) -> Result<Gathered, String> {
 
 /// Fills in what needs a child or the network: the sandboxed `.SRCINFO`, the AUR, the rules.
 pub fn complete(g: &mut Gathered, env: &Env) {
-    g.sandbox = sandboxed_srcinfo(env.dir, env.shutdown);
+    g.sandbox = (env.sandbox)(env.dir);
     g.aur = (env.fetch)(&g.pkgbase).ok();
     g.warnings = judge(&Facts {
         srcinfo: &g.srcinfo,
@@ -413,6 +415,7 @@ mod tests {
             expected: Some("example-bin"),
             record: &f.record,
             fetch,
+            sandbox: &|_| None,
             shutdown: stop,
             now: UNIX_EPOCH + Duration::from_secs(1_800_000_000),
         }
