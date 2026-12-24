@@ -139,13 +139,13 @@ fn context_entries(
         .filter(|(_, seen)| !installed || seen.positive)
         .take(MAX_FLATPAK_LIST)
         .map(|((permission, base), seen)| {
-            let states = stages
+            let per_stage = stages
                 .each_ref()
                 .map(|stage| stage.get(&(permission, base.clone())).copied());
-            let final_state = states[2];
+            let final_state = per_stage[2];
             let on = final_state.is_some();
-            let mode = states.iter().rev().find_map(|state| *state).flatten();
-            let origin = last_change(states, None).unwrap_or(seen.last);
+            let mode = per_stage.iter().rev().find_map(|state| *state).flatten();
+            let origin = last_change(per_stage, None).unwrap_or(seen.last);
             let shown = match mode {
                 Some(mode) => format!("{base}:{}", crate::flatpak_edit::mode_str(mode)),
                 None => base.clone(),
@@ -175,12 +175,12 @@ fn bus_entries(layers: &[(Origin, Option<&KeyFile>)], stages: &[BusStage; 3]) ->
     }
     seen.into_iter()
         .filter_map(|((index, name), last)| {
-            let states = stages
+            let per_stage = stages
                 .each_ref()
                 .map(|stage| stage.get(&(index, name.clone())).map(String::as_str));
-            let policy = policy_from(states[2].unwrap_or("none"))?;
+            let policy = policy_from(per_stage[2].unwrap_or("none"))?;
             let bus = BUSES[index].0;
-            let origin = last_change(states, None).unwrap_or(last);
+            let origin = last_change(per_stage, None).unwrap_or(last);
             let on = policy != BusPolicy::None;
             let broad = on
                 && bus == Bus::Session
@@ -570,17 +570,18 @@ mod tests {
 
     #[test]
     fn the_lists_stop_at_256() {
+        use std::fmt::Write;
         let mut text = String::from("[Context]\nfilesystems=");
         for n in 0..300 {
-            text.push_str(&format!("/p{n:03};"));
+            let _ = write!(text, "/p{n:03};");
         }
         text.push_str("\n[Session Bus Policy]\n");
         for n in 0..300 {
-            text.push_str(&format!("org.n{n:03}.X=talk\n"));
+            let _ = writeln!(text, "org.n{n:03}.X=talk");
         }
         text.push_str("[Environment]\n");
         for n in 0..300 {
-            text.push_str(&format!("V{n:03}=1\n"));
+            let _ = writeln!(text, "V{n:03}=1");
         }
         let own = kf(&text);
         let item = flatpak_item("com.example.Gone", None, None, Some(&own), None);

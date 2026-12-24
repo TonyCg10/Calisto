@@ -1,6 +1,6 @@
 //! The `journal` area (protocol v2): one item per recorded change, re-read when the directory changes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
@@ -27,7 +27,7 @@ impl Source for JournalSource {
 /// `list_journal` reads only the journal directory; the other roots are not touched.
 fn journal_roots(state_dir: &Path) -> Roots {
     Roots {
-        overrides: Default::default(),
+        overrides: PathBuf::default(),
         installations: Vec::new(),
         journal: state_dir.join("journal"),
         drift_state: state_dir.join("drift.json"),

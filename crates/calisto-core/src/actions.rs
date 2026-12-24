@@ -889,9 +889,11 @@ pub(crate) mod support {
 
     pub const NOW: &str = "2026-12-24T10:00:00Z";
 
+    type GrantMap = BTreeMap<(String, String), BTreeMap<String, Vec<String>>>;
+
     #[derive(Default)]
     pub struct FakePortal {
-        pub grants: RefCell<BTreeMap<(String, String), BTreeMap<String, Vec<String>>>>,
+        pub grants: RefCell<GrantMap>,
         /// Fails the n-th call of `set` or `delete` (1-based) with `Reason::Bus`.
         pub fail_on_write: Cell<Option<u32>>,
         pub writes: Cell<u32>,
@@ -1122,6 +1124,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn every_kind_of_action_applied_then_undone_leaves_the_tree_as_it_was() {
         let f = chat();
         let before = f.tree();

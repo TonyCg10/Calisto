@@ -225,6 +225,7 @@ mod tests {
     /// A permission store served on a private peer connection, never on a real bus.
     struct FakeStore(Arc<StdMutex<Grants>>);
 
+    #[allow(clippy::needless_pass_by_value)]
     #[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
     impl FakeStore {
         fn lookup(
@@ -249,11 +250,12 @@ mod tests {
         fn set_permission(
             &self,
             table: String,
-            _create: bool,
+            create: bool,
             id: String,
             app: String,
             permissions: Vec<String>,
         ) -> zbus::fdo::Result<()> {
+            let _ = create;
             let mut grants = self
                 .0
                 .lock()
@@ -295,7 +297,7 @@ mod tests {
         let grants = Arc::new(StdMutex::new(Grants::new()));
         let (a, b) = UnixStream::pair().expect("pair");
         let guid = zbus::Guid::generate();
-        let served = Arc::clone(&grants);
+        let shared = Arc::clone(&grants);
         let server = thread::spawn(move || {
             zbus::blocking::connection::Builder::unix_stream(b)
                 .server(guid)
@@ -303,7 +305,7 @@ mod tests {
                 .p2p()
                 .serve_at(
                     "/org/freedesktop/impl/portal/PermissionStore",
-                    FakeStore(served),
+                    FakeStore(shared),
                 )
                 .expect("serve")
                 .build()

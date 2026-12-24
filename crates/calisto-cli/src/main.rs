@@ -89,7 +89,9 @@ fn undo_command(target: Option<&str>) -> ExitCode {
     let now = calisto_core::rfc3339(SystemTime::now());
     match undo_ids(&roots, &portal, target, &now) {
         Ok(lines) => {
-            lines.iter().for_each(|line| println!("{line}"));
+            for line in &lines {
+                println!("{line}");
+            }
             ExitCode::SUCCESS
         }
         Err(message) => fail(&message),
