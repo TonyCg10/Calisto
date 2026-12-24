@@ -1,0 +1,70 @@
+# Calisto
+
+Calisto is a security centre for a Linux desktop: it shows what the machine's
+software can do and is doing, puts control on the software you install from
+outside the distribution's repositories, and lets you block what you saw,
+reversibly.
+
+It targets one setup: an Arch-based system (CachyOS) with the
+[niri](https://github.com/niri-wm/niri) compositor and a greetd login. It is a
+sibling of [Celestina](https://github.com/TonyCg10/Celestina), a desktop suite
+that shows Calisto's state in a window, and of
+[Melibea](https://github.com/TonyCg10/Melibea), a niri controller. Calisto
+works without either.
+
+**Status: design.** The repository holds documents and no code yet. The first
+implementation phase is F1 in [ROADMAP.md](ROADMAP.md).
+
+## What it covers
+
+| Area | What you get |
+|---|---|
+| Installing from the AUR | A review of the PKGBUILD and install scripts with the changes since the last version, warnings about a new maintainer or new download hosts, and a build inside bubblewrap with no access to your home and no network after the sources are fetched |
+| AppImage | Signature check when the file carries one, extraction without running the file, desktop integration, updates |
+| Running isolated | A permission profile per application (network, files, camera, microphone, GPU) on bubblewrap and the XDG portals |
+| Permissions | What each application was granted, what it uses now (camera, microphone, screen), revoking, and the Flatpak overrides that Flatseal edits |
+| Services | What starts at boot, what listens on which port, what depends on a unit, and disabling or masking it with a warning |
+| Network | Which process connects where, a notice on a new destination, and blocking per application |
+| Vulnerabilities | A notice when an installed package has a known advisory |
+| Antivirus | ClamAV run for you: new downloads when they arrive, the rest in quiet hours, quarantine with restore |
+
+Calisto reuses bubblewrap, the XDG portals, systemd, nftables, eBPF, ClamAV,
+arch-audit and paru. [DESIGN.md](DESIGN.md) says, per area, what it integrates
+and what it writes.
+
+## What it promises
+
+- **See first, block later.** Every area ships read-only before it can change
+  anything.
+- **A failure of Calisto never costs you the network, the login or your
+  applications.** Nothing in the boot or login path depends on it.
+- **Every block is undone from a terminal**, with `calisto undo`, with
+  `calisto panic`, or with the plain system commands the documents list. Both
+  commands work with the services stopped.
+- **Nothing leaves the machine.** No telemetry. The four outbound requests it
+  can make are listed in [DESIGN.md](DESIGN.md) and each has a switch.
+- **It states its limits.** [THREAT_MODEL.md](THREAT_MODEL.md) lists what
+  Calisto does not protect against.
+
+## Parts
+
+| Part | Runs as | Role |
+|---|---|---|
+| `calisto-session` | your user | Most areas: permissions, sensors, services, vulnerabilities, AUR review and build, AppImage, isolation, antivirus |
+| `calistod` | root, three capabilities | Socket and connection attribution for every process, network rules |
+| `calisto` | your user | The command line; works without the suite |
+| Barita | your user | The window inside Celestina; lives in Celestina's repository |
+
+They speak the versioned local protocol in [PROTOCOL.md](PROTOCOL.md).
+
+## Documents
+
+- [DESIGN.md](DESIGN.md): components, privilege boundaries, decisions.
+- [THREAT_MODEL.md](THREAT_MODEL.md): what Calisto defends and what it does not.
+- [PROTOCOL.md](PROTOCOL.md): the local socket protocol, draft of version 1.
+- [ROADMAP.md](ROADMAP.md): phases and their exits.
+- [AGENTS.md](AGENTS.md): rules for agents that work on this repository.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,158 @@
+# Calisto threat model
+
+Date 2026-12-24. Status: approved with the design. Review it at the start of
+each phase that adds a privilege, a parser of hostile input or an action that
+changes the system (F2 to F8), and amend it in the same
+delivery.
+
+Where this document and a plan differ, this document wins.
+
+## 1. Who and what
+
+**The person.** One user at the seat of their own machine, administrator of
+it, who installs software from the distribution's repositories, Flatpak, the
+AUR and AppImage files.
+
+**Assets, in order.**
+
+1. The ability to log in, reach the network and open applications.
+2. Secrets in the home directory: SSH and GPG keys, browser profiles, the
+   keyring, tokens in configuration files.
+3. The root account and the integrity of system files.
+4. Privacy at the sensors: camera, microphone, screen.
+5. Knowledge of what the machine runs and talks to.
+
+Asset 1 ranks first on purpose. A security tool that locks its owner out has
+failed, so every design choice prefers an open failure to a closed one.
+
+**Trust boundaries.**
+
+| Boundary | Trusted side | Untrusted side |
+|---|---|---|
+| AUR build sandbox | The host, the home directory | The PKGBUILD, its sources, its build |
+| Application sandbox | The session, the home directory | The application inside its profile |
+| Scanner sandbox | The session | The files being scanned |
+| Session socket | `calisto-session` | Any process with the user's uid |
+| System socket | `calistod` | Any local process |
+| Kernel events | `calistod` | Process names and arguments, which the process chooses |
+| Downloads | Calisto | Every byte from the AUR, an AppImage, an update server |
+
+## 2. Adversaries
+
+| Id | Adversary | In scope |
+|---|---|---|
+| A1 | A malicious or taken-over AUR package | Yes |
+| A2 | A tampered or malicious AppImage | Yes |
+| A3 | An application that does more than its purpose needs: reads the whole home, opens the microphone, phones home | Yes |
+| A4 | Software that persists: a new unit, a new listener, a new autostart entry | Visibility only |
+| A5 | Known-vulnerable installed packages | Notice only |
+| A6 | Known malware in a downloaded file | Signature detection only |
+| A7 | Code already running unsandboxed with the user's uid | No: see section 5 |
+| A8 | Code running as root or in the kernel | No |
+| A9 | A compromised package from the distribution's repositories | No |
+| A10 | Physical access, the boot chain, firmware | No |
+| A11 | A remote attacker against Calisto itself | Calisto listens on no network socket |
+
+## 3. What Calisto does about each threat
+
+| Id | Threat | Defence | What remains |
+|---|---|---|---|
+| T1 | A PKGBUILD reads keys or tokens from the home directory while building | The build sees an empty home | Nothing in the build stages. See T3 for after the install |
+| T2 | A build downloads a second payload | `build()`, `check()` and `package()` run with no network | `prepare()` runs with network, because well-formed packages fetch dependencies there. The review flags network tools in every function |
+| T3 | The package installs a root scriptlet, a setuid binary, a unit, a hook, a kernel module | The review lists privileged payload before the build and again from the built package | **Once approved, it runs as root.** The sandbox protects the build, not the installed result. DKMS modules build as root outside the sandbox at each kernel update |
+| T4 | A package changes hands and the new maintainer adds a payload | Maintainer, source hosts and the full diff are compared with the last approved commit | A patient attacker who changes little, or hides code in a large upstream source the review does not read |
+| T5 | Obfuscated code passes the review | Rules for decoded content piped to a shell and for `eval` of downloaded data | Obfuscation the rules do not know. The review assists a person; it does not prove a package safe |
+| T6 | An AppImage was replaced on its download path | Signature check with a pinned key, when the file is signed | Most AppImage files are unsigned. The first download of a signed one trusts whatever key it carries |
+| T7 | An AppImage runs hostile code when inspected | Calisto reads the payload and never runs the file's own extractor | A flaw in Calisto's squashfs reader, which runs as the user inside a sandbox |
+| T8 | An application reads more of the home than it needs | A profile exposes named paths only | Applications without a profile, which is every application until the person makes one |
+| T9 | An application records the screen or logs keys through Wayland | Sandboxed clients arrive through security-context and niri denies them the privileged protocols | Unsandboxed clients. X11 clients can observe each other |
+| T10 | An application opens the camera or microphone unnoticed | The sensor view and, from the shell, an indicator | Capture that bypasses both PipeWire and the video devices Calisto can inspect. Calisto shows use; it prevents it only inside a profile |
+| T11 | Something adds a service, a listener or an autostart entry | Drift report against the last baseline | It is a report. Calisto does not stop the change |
+| T12 | An application contacts an unexpected host | Connection view, new-destination notice, per-application block | See section 4 |
+| T13 | An installed package has a public advisory | Notice with the fixed version | Advisories the tracker lacks; AUR and Flatpak software |
+| T14 | A downloaded file carries known malware | Scan on arrival, quarantine | Anything without a signature. ClamAV's coverage of Linux threats is thin |
+| T15 | A Flatpak application holds broad static permissions | The permission view flags them and Barita edits the overrides | An application that stops working when narrowed; the person decides |
+
+## 4. Limits of the network area
+
+- Calisto sees addresses, ports and the names systemd-resolved returned. It
+  does not see content, and with TLS nobody on the machine does without
+  breaking it.
+- An application that resolves names itself (DNS over HTTPS inside a browser)
+  shows an address without a name.
+- A block on one application does not stop it from asking an allowed one: a
+  script can call `curl`, a page can make the browser fetch.
+- Exfiltration to a destination the application legitimately uses looks like
+  normal traffic.
+- Attribution rests on cgroups. Applications that share a cgroup share a
+  verdict (DESIGN.md, section 7).
+- A process with root can remove the table or the tracing programs.
+- Blocking is a list of explicit drops over an open default. It is not an
+  allow-list firewall.
+
+## 5. What Calisto does not protect against
+
+- **Root and kernel compromise.** Anything with root can blind `calistod`,
+  edit its rules or unload its programs.
+- **The distribution's own packages.** A compromised official package installs
+  as root through pacman with no review by Calisto.
+- **Approved root payload.** Install scriptlets, pacman hooks, units and
+  kernel modules of a package the person approved.
+- **Code already running as the user, unsandboxed.** It can read the home,
+  talk to `calisto-session`, edit profiles and the user's configuration,
+  start any application without its profile, and stop the user service. The
+  session side of Calisto informs the person; it is no barrier against their
+  own uid. Only what `calistod` enforces (network rules, behind polkit
+  authentication) resists it.
+- **Unprofiled applications.** Everything from the repositories runs with the
+  user's full rights unless the person gives it a profile.
+- **Windows programs under Wine or Proton** without a profile: they see the
+  home as any other program does.
+- **Browser extensions and the pages a browser loads.**
+- **New malware and zero-day flaws.**
+- **The phone link, remote desktops and other machines.**
+- **Physical access, the bootloader, firmware, disk encryption.**
+- **Mistakes of approval.** Calisto asks before a risky step. A person who
+  approves without reading gains nothing from the question.
+
+## 6. Calisto as a target
+
+Calisto adds code that runs with privilege and code that reads hostile input.
+The design keeps those two apart.
+
+| Surface | Risk | Mitigation |
+|---|---|---|
+| `calistod` | A flaw there is a flaw with root's capabilities | Three capabilities, `NoNewPrivileges`, a read-only system, no home access, a system-call filter, no network socket, no parsing of application-controlled files |
+| System socket | A local process sends malformed or oversized requests | One line per connection, 64 KiB bound, strict schema with unknown fields refused, a connection limit per uid, every request authorised |
+| polkit subject | A racing process borrows another's identity | The subject comes from the socket's pidfd, never from a bare pid |
+| eBPF programs | A flaw affects the kernel | The verifier bounds them; they only observe until F7; their links die with the process |
+| Process names in events | A process names itself to mislead | Identity comes from the cgroup and the executable, never from the command name alone; the views label which rule matched |
+| Network rules | A wrong rule cuts the network | Open default, confirmation window with automatic revert, protected list, table deleted on stop |
+| Session socket | Another process of the user drives Calisto | Accepted: see section 5. No request there grants more than the uid already has |
+| PKGBUILD handling | Reading one runs it | Text-only review; every makepkg call inside the sandbox |
+| Build sandbox | An escape reaches the home | bubblewrap with user, pid, ipc and uts namespaces, no session bus, no Wayland socket; an escape needs a kernel or bubblewrap flaw |
+| Scanner | A crafted file exploits ClamAV | The scanner runs as the user with read-only access and no network |
+| AppImage reader | A crafted image exploits the reader | A memory-safe reader, bounded sizes and counts, extraction into a private directory, run isolated |
+| Update and metadata downloads | A server returns hostile data | TLS, size bounds, strict parsing; an AppImage update must match the pinned key |
+| Quarantine | A restore puts malware back; a move loses a file | Restore is an explicit action that names the detection; a move across filesystems verifies the copy before it removes the source |
+| Journal and baselines | Tampering hides a change or forges an undo | Files of the user are only as strong as the uid (section 5); the system journal sits under root |
+
+## 7. Invariants
+
+A change that breaks one of these is a defect, whatever its purpose.
+
+1. Nothing in the boot or login path depends on a Calisto unit.
+2. With both services stopped or removed, the network, the login and every
+   application work.
+3. `calistod` holds `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` and no other
+   capability.
+4. Root parses no file that an application, a package or a download controls.
+5. No PKGBUILD is sourced or run outside the build sandbox.
+6. The nftables table `inet calisto` is the only place Calisto writes network
+   rules, and its base chains have policy `accept`.
+7. No action touches the protected list.
+8. Every change records its inverse before it runs, and `calisto undo` and
+   `calisto panic` work without the services.
+9. Calisto deletes no file of the user.
+10. Calisto makes no outbound request beyond the four in DESIGN.md and sends
+    nothing beyond what that table lists.

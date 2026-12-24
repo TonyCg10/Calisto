@@ -1,0 +1,440 @@
+# Calisto design
+
+Date 2026-12-24. Status: approved by the author on 2026-12-24 with the
+recommended answer to D1–D11 (section 12). No code exists yet.
+
+## 1. Purpose
+
+Calisto gives one person control over the security of their own desktop:
+
+1. **Control where there is none.** Software from the AUR and AppImage files
+   arrives with no review, no isolation and no permission model. Calisto
+   reviews it before it installs, builds it without access to the home
+   directory and can run it with a permission profile, as Flatpak does for
+   its own applications.
+2. **See what happens.** Which application uses the camera, the microphone or
+   the screen, which permissions it holds, which services start at boot, which
+   ports listen and which process connects where.
+3. **Act after seeing.** Revoke, disable, mask, block and quarantine, each
+   reversible.
+
+The reference machine runs CachyOS (Arch base), niri and greetd, with systemd
+262, polkit 128, bubblewrap 0.13, xdg-desktop-portal 1.22, PipeWire 1.6 and
+ufw as the inbound firewall. The kernel has Landlock, the BPF LSM, BTF and
+unprivileged user namespaces.
+
+## 2. Principles
+
+- **Read-only first.** An area can change the system only in a phase after
+  the one that made it visible.
+- **Least privilege, split by process.** Work that the user can do runs as the
+  user. Root holds the smallest set of capabilities that the remaining work
+  needs.
+- **Fail open.** When Calisto crashes, hangs or is removed, the network, the
+  login and every application keep working as if it had never been installed.
+- **Reversible from a terminal.** Each change records its inverse first.
+- **Reuse.** Calisto composes bubblewrap, xdg-dbus-proxy, the portals,
+  systemd, nftables, eBPF, ClamAV, arch-audit and paru. It writes the glue,
+  the rules and the views.
+- **Explainable rules.** A warning names the rule that fired and the evidence.
+  No learned scoring.
+- **Local.** No telemetry, no account, no cloud lookup of what the machine
+  runs.
+- **Honest limits.** THREAT_MODEL.md states what each area leaves exposed, and
+  the views repeat it where a person decides.
+
+## 3. Non-goals
+
+- A package manager. paru resolves, updates and installs; Calisto gates and
+  isolates the build.
+- A second service manager. Celestina's Hematita starts, stops and restarts
+  units; Calisto owns the security view and the disable and mask actions.
+- Network configuration (Celestina's Cuprita) or an inbound firewall (ufw).
+- Kernel, boot chain, firmware or disk-encryption hardening.
+- Multi-user administration. Calisto serves the one person at the seat.
+- An interactive prompt on every new connection. Section 6.6 says when the
+  project revisits that.
+
+## 4. Components
+
+```text
+ Barita (Celestina)        calisto (CLI)          other clients
+        \                      |                      /
+         +---------- $XDG_RUNTIME_DIR/calisto.sock ---+     protocol, 0600
+                               |
+                 calisto-session        user service, no privilege
+                 permissions, sensors, services, vulnerabilities,
+                 AUR review and build, AppImage, launcher, antivirus
+                               |  reads only
+                 /run/calisto/calistod.sock                 protocol, polkit
+                               |
+                 calistod               system service, three capabilities
+                 listeners of every process, connections (eBPF),
+                 network rules (nftables)
+```
+
+| Component | Runs as | Owns |
+|---|---|---|
+| `calisto-proto` | library | The wire: envelope, areas, bounds, fixtures. No IO |
+| `calisto-core` | library | Pure domain: models, drift, review rules, the undo journal's rules, profile resolution. No IO beyond what tests can fake |
+| `calisto-session` | the user, `systemd --user` service | Every area that needs no privilege, and the relay of `calistod`'s read-only areas |
+| `calistod` | root with a bounded capability set, system service | Attribution of sockets and connections across users, the nftables table |
+| `calisto-ebpf` | kernel, loaded by `calistod` | Tracing programs; observation only until F7 |
+| `calisto-run` | the user | The launcher that starts one application inside its profile |
+| `calisto` | the user | The command line. It links `calisto-core`, so `status`, `undo` and `panic` work with both services stopped |
+| Barita | the user, in Celestina | The window. It consumes the protocol through a client crate written in Celestina's repository, as `melibea-client` does for Melibea |
+
+A client connects to the session socket for everything it reads.
+`calisto-session` relays `calistod`'s read-only areas, so a client needs one
+connection. A request that changes network rules goes from the client straight
+to `calistod`, so polkit judges the process that asked.
+
+Without Calisto installed the session socket does not exist; Barita shows
+"not installed" and the rest of the suite is unaffected.
+
+## 5. Privilege boundaries
+
+| Work | Runs as | Why there |
+|---|---|---|
+| Portal permission store, Flatpak overrides | user | Session bus and files under the home directory |
+| Camera, microphone, screen in use | user | PipeWire belongs to the session |
+| Unit inventory, enabled state, dependencies | user | systemd answers these on both buses without authorisation |
+| Disable, mask, stop a unit | user process, authorised by systemd's own polkit actions | No Calisto privilege involved; the same path as Hematita |
+| Vulnerability check | user | Compares public advisories with the local package list |
+| AUR review and build | user, inside bubblewrap | The build must not reach the home directory; unprivileged user namespaces suffice |
+| AppImage reading, launcher | user | bubblewrap needs no privilege |
+| ClamAV scans, quarantine | user, scanner isolated | The scanner parses hostile files; it runs read-only with no network |
+| Socket and connection attribution for other users' processes | `calistod` | Needs kernel tracing |
+| Network rules | `calistod` | Needs `CAP_NET_ADMIN` |
+
+`calistod`'s unit grants `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` in both
+`CapabilityBoundingSet=` and `AmbientCapabilities=`, with `NoNewPrivileges=`,
+`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=`, a system-call filter
+and write access to `/var/lib/calisto` and `/run/calisto` only. It opens no
+network socket, reads no file from a home directory and parses nothing an
+application controls beyond kernel events and the bounded protocol line.
+
+Resolving another user's executable path needs either `CAP_SYS_PTRACE` or an
+eBPF task iterator. F4 starts with a spike that tries the iterator. A fourth
+capability is a decision for the author, not for a plan.
+
+**Authorisation.** `calistod` reads the peer's credentials and pidfd from the
+socket and asks polkit with a `unix-process` subject built from that pidfd.
+
+| polkit action | Default | Covers |
+|---|---|---|
+| `org.calisto.read` | yes for an active local session, no otherwise | Every read-only request |
+| `org.calisto.network.modify` | `auth_admin`, not kept | Adding, changing or removing a network rule |
+
+The session socket has mode `0600`. A process with the user's uid can use it;
+THREAT_MODEL.md states what that means.
+
+## 6. Areas
+
+### 6.1 Installing from the AUR
+
+A PKGBUILD is a bash script. Reading it with `makepkg` already runs its
+top-level code, so Calisto never sources one outside the sandbox. The static
+review reads files as text.
+
+1. **Fetch.** Clone or update the package's AUR git repository into Calisto's
+   data directory.
+2. **Review.** Diff `PKGBUILD`, the `.install` scripts, patches and `.SRCINFO`
+   against the last approved commit, and apply the rules:
+
+   | Rule | Evidence |
+   |---|---|
+   | Maintainer changed | AUR RPC maintainer against the recorded one |
+   | New source host | Hosts in `.SRCINFO` against the approved set |
+   | Unverified source | A non-VCS source with checksum `SKIP` |
+   | Install script added or changed | The diff of `*.install` |
+   | Network use after fetch | `curl`, `wget`, `git clone`, `pip install`, `npm install` and their kin inside `build()`, `check()` or `package()` |
+   | Obfuscation | Decoded or downloaded content piped to a shell, `eval` of a variable built from a download |
+   | Privileged payload | A setuid bit, a systemd unit, a pacman hook, a udev rule, a polkit rule, a sudoers or PAM file in the package |
+   | Writes outside the build | A path outside `$srcdir` and `$pkgdir` |
+   | Stale or orphaned | Out-of-date flag, no maintainer, first submission date |
+
+   Each warning shows the rule, the file and the line. The person approves a
+   commit; Calisto records the approval.
+3. **Build, stage A, with network.** `makepkg --nobuild` inside bubblewrap:
+   sources fetched and verified, extracted, `prepare()` run. The sandbox has a
+   read-only `/usr`, an empty home, a private GnuPG home, the build directory
+   as the only writable path, no session bus, no Wayland socket and new pid,
+   ipc and uts namespaces.
+4. **Build, stage B, without network.** `makepkg --noextract` in the same
+   sandbox plus a new network namespace: `build()`, `check()`, `package()`.
+5. **Hand over.** Calisto lists what the built package installs (privileged
+   payload first) and leaves the installation to paru and pacman.
+
+Calisto hooks into paru through `paru.conf`: `Makepkg` points to a wrapper
+that maps each `makepkg` call onto the stages, and `PreBuildCommand` runs the
+review gate. The shell's update action runs paru in a terminal, so it gains
+the gate and the sandbox without a change. Packages installed through another
+front end stay outside Calisto.
+
+Integrate paru, makepkg, bubblewrap, the AUR RPC and git. Write the rules, the
+stage wrapper and the review record.
+
+### 6.2 AppImage
+
+- **Read without running.** Calisto finds the payload after the ELF runtime
+  and extracts it with a Rust squashfs reader. It never calls
+  `--appimage-extract`, which runs code from the file.
+- **Signature.** When the file carries the signature and key sections,
+  Calisto verifies them and pins the key on first use. A later version signed
+  by another key, or unsigned after a signed one, is a warning that needs an
+  explicit approval.
+- **Scan.** The file and its extracted tree pass through the antivirus area
+  once that exists.
+- **Integrate.** Desktop entry and icon under the user's data directory, with
+  `Exec` pointing to `calisto-run`.
+- **Update.** Calisto reads the embedded update information, checks the
+  release it names, downloads the new file, verifies it against the pinned
+  key and keeps the previous version for rollback.
+
+Write this area; no existing tool does it without running the file or adding
+a resident daemon.
+
+### 6.3 Running isolated
+
+A profile is a TOML file per application under
+`$XDG_CONFIG_HOME/calisto/profiles/`. Its categories mirror Flatpak's, so one
+screen edits both kinds:
+
+| Key | Meaning |
+|---|---|
+| `network` | Own network namespace or the host's |
+| `filesystems` | Paths and XDG directories, each read-only or read-write; nothing else of the home exists |
+| `devices` | `dri` for the GPU, named devices, or none |
+| `sockets` | Wayland, PulseAudio/PipeWire, X11 |
+| `portals` | Camera, microphone, screen cast, file chooser, notifications |
+| `bus` | Session bus names the application may talk to |
+
+`calisto-run` composes bubblewrap, xdg-dbus-proxy and the
+`wp-security-context-v1` Wayland protocol. niri then treats the client as
+restricted and denies it the privileged protocols (screen copy among them).
+Camera and microphone reach the application through the portals, never
+through a raw device or the PipeWire socket, unless the profile grants them.
+
+The portals identify Flatpak applications. Giving a bubblewrap sandbox an
+identity they accept is the open risk of this area; F5 starts with a spike
+(D7).
+
+Calisto writes its launcher entries under
+`$XDG_DATA_HOME/applications/`, which shadow the system entries. Deleting an
+entry removes the isolation for that application.
+
+Integrate bubblewrap, xdg-dbus-proxy and the portals. Write the launcher and
+the profile model. Bubblejail is the design reference, not a dependency.
+
+### 6.4 Permissions
+
+- **Portal permissions.** Read the permission store on the session bus
+  (camera, microphone, location, notifications, background, screen cast).
+  Follow its change signal to keep a history of grants. Revoke by deleting or
+  setting the entry.
+- **Flatpak permissions.** Read each application's metadata and the override
+  files under `$XDG_DATA_HOME/flatpak/overrides/`, the format Flatseal
+  edits. Show the effective value of each permission and whether the
+  application or the person set it. Flag broad grants (`devices=all`,
+  `filesystems=host` or `home`, the X11 socket, wide bus access) and
+  overrides for applications that are no longer installed. Edit, reset and
+  the global override arrive with Barita. System-wide overrides need root
+  and stay out.
+- **In use now.** Follow the PipeWire graph through `pw-dump --monitor` as a
+  bounded child: an input stream linked to an audio source is a microphone in
+  use, one linked to a video source is a camera, and a video source created
+  by the screen-cast portal with a consumer is a screen share. For cameras
+  opened through V4L2 directly, Calisto checks which of the user's processes
+  hold a video device open.
+- **Unsandboxed applications** hold every permission the user has. The view
+  says so instead of showing an empty list.
+
+Integrate the permission store, Flatpak's files and PipeWire. Write the
+projection.
+
+### 6.5 Services
+
+For each system and user unit Calisto shows: what it does (description,
+documentation and the package that owns its unit file), whether it starts at
+boot, what requires or wants it, and what it listens on (socket units and
+live sockets).
+
+Actions, from F6: disable, mask and stop, sent to systemd over D-Bus with
+interactive authorisation. Before an action Calisto lists the units that
+depend on the target. It refuses the protected list (section 8).
+
+Starting, stopping and restarting during normal use stay in Hematita. Barita
+links there.
+
+### 6.6 Network
+
+**Seeing (F4).** eBPF tracing programs report each new TCP connection and
+each new UDP destination with the cgroup, pid and command. `calistod` maps
+the cgroup to an application identity (section 7) and the address to the name
+systemd-resolved last returned for it, through resolved's monitor interface.
+It keeps a bounded recent history in memory and persists, per application,
+the set of destinations seen, so a new one raises a notice. It stores no
+payload.
+
+"What for" is a best effort: the name, the port's registered service, the
+unit's description and the owning package. Calisto shows a destination; it
+cannot show intent.
+
+**Blocking (F7).** Rules live in the nftables table `inet calisto`, beside
+ufw's tables and independent of them. Its base chain keeps policy `accept`
+and holds explicit drops, matched by the application's cgroup and optionally
+by destination. A new or changed rule set reverts by itself unless the person
+confirms within 60 seconds. The unit's `ExecStopPost=` deletes the table, so
+a crash or a stop ends in an open network.
+
+**Asking on each new connection** (the OpenSnitch model) holds a connection
+until a person answers. It is the feature most able to break the network, so
+it waits until blocking has seen daily use. The project then compares an
+in-kernel cgroup hook with embedding `opensnitchd`.
+
+Write the tracing and the attribution with aya. Reuse nftables and
+systemd-resolved.
+
+### 6.7 Vulnerabilities
+
+Calisto runs arch-audit and reads its machine output; if a version offers
+none, Calisto fetches the tracker's public JSON and compares it with the
+local package database. It adds what the tracker does not cover: AUR packages
+flagged out of date or orphaned, and Flatpak applications on an end-of-life
+runtime. Each finding says whether a fixed version is available.
+
+The Arch security tracker receives updates irregularly. The view shows the
+age of its data.
+
+### 6.8 Antivirus
+
+- **Engine.** A `clamd` instance of the user's own, started on demand and
+  stopped when idle, isolated read-only with no network. It reads the
+  signature database that the system's `freshclam` already maintains. A
+  resident system `clamd` would hold more than 1 GB of memory, and on-access
+  scanning with fanotify can block file opens; Calisto uses neither.
+- **On arrival.** A watch on the downloads directory and on the AppImage
+  directory scans a file once its writer closed it. Partial downloads wait.
+- **The rest.** A user timer scans the configured paths at the lowest CPU and
+  IO priority, only on mains power and while the session is idle.
+- **Quarantine.** A detection moves the file to
+  `$XDG_DATA_HOME/calisto/quarantine/` with its original path, hash and
+  signature name recorded. Across filesystems Calisto copies, verifies and
+  only then removes the source. Restore moves it back. Calisto deletes
+  nothing.
+
+ClamAV detects by signature and its signatures lean toward Windows malware.
+This area is last in the roadmap for that reason.
+
+## 7. Application identity
+
+Every area names applications the same way. Calisto resolves an identity in
+this order and reports which rule matched:
+
+1. Flatpak: the scope `app-flatpak-<id>-<n>.scope`.
+2. Calisto profile: the scope `app-calisto-<id>-<n>.scope` that `calisto-run`
+   creates.
+3. Desktop application: the scope `app-<id>-<n>.scope`.
+4. Service: the system or user unit that owns the cgroup.
+5. Fallback: the executable path and the package that owns it.
+
+Rule 3 needs a launcher that starts each application in its own scope.
+Celestina's shell starts applications with `setsid` today, so they share the
+shell's cgroup and fall to rule 5. A small Celestina change (F3) fixes that;
+until then per-application network rules for unsandboxed applications are
+unreliable and the views say so.
+
+## 8. Fail-safe rules
+
+- No unit requires, binds to or orders itself after a Calisto unit. Calisto
+  ships no PAM module, no initramfs hook, no bootloader entry and no pacman
+  hook that can abort a transaction.
+- `/etc/calisto/disabled`, when present, makes `calistod` start inert: it
+  serves `hello` with mode `disabled`, attaches no program and loads no rule.
+- eBPF programs only observe until F7. Their links belong to the `calistod`
+  process and are not pinned: when it exits, the kernel detaches them.
+- The network table's policy is `accept`, loopback is never matched, and a
+  rule change needs confirmation (6.6).
+- **Protected list.** No action stops, disables, masks, isolates or blocks:
+  `greetd`, `systemd-logind`, `dbus` and `dbus-broker`, `polkit`,
+  `NetworkManager`, `systemd-resolved`, `systemd-journald`, `user@`, the
+  compositor, the session's shell, Calisto's own units, and the processes of
+  the terminal that runs the command. The list is code with tests; a
+  configuration file can extend it and cannot shorten it.
+- A sandboxed launch that fails says why and offers the unsandboxed command;
+  it never fails silently.
+- Quarantine is the only automatic change, and it is a move with restore.
+
+**Undo.** Each service keeps an append-only journal: the action, its inverse
+and its state. `calisto undo <id>` and `calisto undo --all` replay inverses.
+`calisto panic` deletes the nftables table and sets a flag that makes
+`calisto-run` start applications without their profiles. Both commands work
+with the services stopped. The manual equivalents:
+
+```sh
+sudo nft delete table inet calisto
+sudo systemctl disable --now calistod
+systemctl --user disable --now calisto-session
+systemctl unmask <unit>
+rm ~/.local/share/applications/calisto-*.desktop
+```
+
+## 9. Storage
+
+| Path | Content |
+|---|---|
+| `$XDG_CONFIG_HOME/calisto/config.toml` | The user's settings; never created by Calisto |
+| `$XDG_CONFIG_HOME/calisto/profiles/` | Application profiles |
+| `$XDG_STATE_HOME/calisto/` | Journal, drift baselines, review records |
+| `$XDG_DATA_HOME/calisto/` | AUR clones and build directories, AppImage versions, quarantine |
+| `$XDG_RUNTIME_DIR/calisto.sock` | Session socket |
+| `/etc/calisto/calistod.toml`, `/etc/calisto/disabled` | System settings, the kill switch |
+| `/var/lib/calisto/` | Network rules, known destinations, the system journal |
+| `/run/calisto/calistod.sock` | System socket |
+
+Network rules sit under root's directory because root enforces them. Profiles
+sit in the user's directory: a process with the user's uid could start the
+application without its profile anyway.
+
+## 10. Outbound requests
+
+Calisto makes four kinds of request, each with a switch in the configuration:
+
+| Request | To | Sends |
+|---|---|---|
+| Advisory list | `security.archlinux.org` | Nothing about the machine; it downloads the whole list |
+| AUR metadata and git | `aur.archlinux.org` | The names of the AUR packages being reviewed |
+| AppImage update check | The address embedded in each AppImage | A request for the latest release |
+| Sources of an AUR build | The hosts in the approved `.SRCINFO` | What makepkg sends today |
+
+ClamAV's signatures come from the system's `freshclam`, which Calisto does
+not start or configure.
+
+## 11. Neighbours
+
+| Project | Relation |
+|---|---|
+| Celestina shell | Shows polkit prompts as the session's agent. Its update action runs paru and inherits the AUR gate. F3 asks it to start applications in scopes. A bar indicator for camera and microphone would be a shell feature that reads Calisto |
+| Barita (Celestina) | The window. Lives in Celestina, follows its preview-before-build rule and its Spanish product copy |
+| Hematita | Keeps start, stop and restart of units |
+| Cuprita | Keeps network configuration |
+| Melibea and the niri fork | F9: the fork exposes whether a window's client is restricted and offers a window rule for it. The Melibea daemon is not involved unless a shell needs the flag through its protocol |
+
+## 12. Decisions
+
+Approved by the author on 2026-12-24.
+
+| Id | Decision | Chosen | Rejected and why |
+|---|---|---|---|
+| D1 | One root service or two processes | `calistod` minimal, `calisto-session` unprivileged | One root service with a module per area: every parser and child would run as root |
+| D2 | Transport | Unix socket, newline-delimited JSON, as Melibea | D-Bus: closer to polkit, but a second convention and a dependency for recovery |
+| D3 | Services against Hematita | Calisto owns the security view and disable, mask | Moving everything to Calisto: two start and stop paths |
+| D4 | Network engine | Own eBPF tracing, nftables for blocking; no per-connection prompt yet | OpenSnitch: mature, but a Go daemon and a Python/Qt interface beside Calisto's own |
+| D5 | ClamAV mode | User-level `clamd` on demand, isolated; no on-access scanning | Resident `clamd`: over 1 GB of memory. fanotify: can block file opens |
+| D6 | AUR front end | Hook into paru | Own installer: repeats paru |
+| D7 | Portal identity of isolated applications | Spike at the start of F5 | Isolation without portals: no file chooser, no camera prompt |
+| D8 | Name of the Celestina window | Barita (barite, the shielding mineral) | Galena, Obsidiana |
+| D9 | ufw | Stays for inbound; Calisto shows its state | Replacing it |
+| D10 | Language of the command line | Spanish for people, English for `--json`, the protocol and diagnostics | English throughout |
+| D11 | Outbound requests | The four of section 10, each switchable | None proposed |
