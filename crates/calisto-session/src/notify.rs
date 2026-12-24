@@ -201,6 +201,13 @@ impl Noticer {
     }
 }
 
+/// Notification servers may read the body as markup; a unit or file name must not inject any.
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -216,7 +223,7 @@ struct Bus {
 impl Bus {
     fn send(&mut self, notice: &Notice) {
         if self.connection.is_none() {
-            self.connection = Connection::session().ok();
+            self.connection = crate::sources::portal::session_bus();
         }
         let Some(connection) = &self.connection else {
             self.complain("session bus not reachable");
@@ -234,7 +241,7 @@ impl Bus {
                 0u32,
                 "",
                 notice.summary.as_str(),
-                notice.body.as_str(),
+                escape_markup(&notice.body).as_str(),
                 actions,
                 hints,
                 -1i32,

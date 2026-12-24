@@ -186,6 +186,7 @@ name = "calisto-core"
 version = "0.1.0"
 dependencies = [
  "calisto-proto",
+ "rustix",
  "serde",
  "serde_json",
  "toml",

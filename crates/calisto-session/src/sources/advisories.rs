@@ -34,8 +34,10 @@ pub struct CurlFetcher;
 
 impl Fetcher for CurlFetcher {
     fn fetch(&self, shutdown: &AtomicBool) -> Result<Vec<u8>, SourceError> {
+        // `-q` first: a `~/.curlrc` must not add a proxy, `insecure` or a second URL.
         let argv = [
             "curl",
+            "-q",
             "--silent",
             "--show-error",
             "--fail",
@@ -191,13 +193,17 @@ fn run(ctx: &Context, fetcher: &dyn Fetcher) {
         }
         if dirty {
             dirty = false;
-            publish(ctx, loaded.as_ref());
+            if !publish(ctx, loaded.as_ref()) {
+                // pacman failed: the next database check retries.
+                db_stamp = None;
+            }
         }
         thread::sleep(SLICE);
     }
 }
 
-fn publish(ctx: &Context, loaded: Option<&Loaded>) {
+/// False when the installed packages could not be read.
+fn publish(ctx: &Context, loaded: Option<&Loaded>) -> bool {
     let installed = match installed_packages() {
         Ok(installed) => installed,
         Err(error) => {
@@ -206,13 +212,14 @@ fn publish(ctx: &Context, loaded: Option<&Loaded>) {
                 ctx.publisher
                     .unavailable(Area::Vulnerabilities, NOT_FETCHED);
             }
-            return;
+            return false;
         }
     };
     match outcome(loaded, &installed) {
         Ok(items) => ctx.publisher.publish(&items),
         Err(reason) => ctx.publisher.unavailable(Area::Vulnerabilities, reason),
     }
+    true
 }
 
 #[cfg(test)]

@@ -12,6 +12,8 @@ calisto-proto = { path = "../calisto-proto" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+# rustix: non-blocking open flag without unsafe, so a FIFO planted in a data directory cannot hang a read.
+rustix.workspace = true
 
 [lints]
 workspace = true

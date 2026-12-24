@@ -59,6 +59,15 @@ pub fn boot_closure(roots: &[&str], wants: &BTreeMap<String, Vec<String>>) -> BT
     seen
 }
 
+/// Units nobody installed: no unit file behind them (`run-u12.service`, bus-activated
+/// `dbus-:1.5-x@0.service`), or an instance of a template that is not enabled (`coredump@1-2.service`).
+fn is_transient(unit: &UnitFacts) -> bool {
+    let enabled = unit.enabled.starts_with("enabled");
+    let backed = unit.fragment.is_some() && !unit.enabled.is_empty() && unit.enabled != "transient";
+    let instance = unit.name.contains('@');
+    !enabled && (!backed || instance)
+}
+
 /// Items for the services, sorted by key. `at_boot` holds `<scope>:<unit>` keys; `owners`
 /// maps a fragment path to its package. Templates and kinds other than service, socket and
 /// timer are left out.
@@ -71,6 +80,9 @@ pub fn service_items(
     let mut items = BTreeMap::new();
     for unit in units {
         if unit.name.contains("@.") || !KINDS.iter().any(|kind| unit.name.ends_with(kind)) {
+            continue;
+        }
+        if is_transient(unit) {
             continue;
         }
         let key = format!("{}:{}", scope_word(unit.scope), unit.name);
@@ -213,5 +225,31 @@ mod tests {
         assert!(items[0].at_boot && items[0].protected);
         assert_eq!(items[0].package.as_deref(), Some("dbus"));
         assert!(!items[1].at_boot && items[1].package.is_none());
+    }
+
+    #[test]
+    fn transient_units_and_idle_instances_are_left_out() {
+        let backed = |name: &str, enabled: &str| UnitFacts {
+            fragment: Some(format!("/usr/lib/systemd/system/{name}")),
+            enabled: enabled.to_owned(),
+            ..facts(name)
+        };
+        let transient = UnitFacts {
+            enabled: String::new(),
+            ..facts("dbus-:1.128-org.a11y@0.service")
+        };
+        let units = [
+            transient,
+            backed("systemd-coredump@1-2-x.service", "static"),
+            backed("getty@tty1.service", "enabled"),
+            backed("sshd.service", "enabled"),
+            backed("static.service", "static"),
+        ];
+        let items = service_items(&units, &BTreeSet::new(), &BTreeMap::new());
+        let names: Vec<&str> = items.iter().map(|i| i.unit.as_str()).collect();
+        assert_eq!(
+            names,
+            ["getty@tty1.service", "sshd.service", "static.service"]
+        );
     }
 }

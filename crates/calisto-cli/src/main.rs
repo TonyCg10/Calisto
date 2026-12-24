@@ -14,8 +14,8 @@ use std::time::SystemTime;
 
 use calisto_core::load_config;
 use calisto_proto::{
-    Area, Change, Message, OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions,
-    OverviewSensors, OverviewServices, OverviewVulnerabilities, Request,
+    Area, Change, ErrorCode, Message, OverviewDrift, OverviewItem, OverviewListeners,
+    OverviewPermissions, OverviewSensors, OverviewServices, OverviewVulnerabilities, Request,
 };
 use serde_json::Value;
 
@@ -133,6 +133,9 @@ fn area_live(socket: &Path, area: Area, options: &RenderOptions) -> Result<Strin
             Ok(views::render_area(area, &items, options).unwrap_or_default())
         }
         Message::Unavailable { reason, .. } => Ok(copy::unavailable_area(&reason)),
+        Message::Error(e) if e.code == ErrorCode::Unavailable => {
+            Ok(copy::unavailable_area(&e.message))
+        }
         Message::Error(e) => Err(ClientError::Protocol(e)),
         _ => Err(ClientError::BadMessage("unexpected message".to_owned())),
     }
@@ -270,7 +273,11 @@ fn talk(args: &Args) -> Result<(), Failure> {
 }
 
 fn main() -> ExitCode {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let args = match parse_args(
+        std::env::args_os()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned()),
+    ) {
         Ok(args) => args,
         Err(e) => {
             eprintln!("calisto: {e}");

@@ -118,8 +118,10 @@ fn collect_scope(connection: &Connection, scope: Scope) -> Result<ScopeFacts, So
     let mut wants = BTreeMap::new();
     for unit in loaded.into_iter().take(MAX_UNITS) {
         if started.elapsed() > COLLECT_DEADLINE {
-            warn("systemd collection ran past its deadline; kept what it has");
-            break;
+            // A partial list would read as mass removal, then mass addition.
+            return Err(SourceError(
+                "systemd collection ran past its deadline".to_owned(),
+            ));
         }
         let (name, description, _, active, _, _, path, ..) = unit;
         if name.ends_with(".device") {
@@ -192,14 +194,13 @@ fn collect_scope(connection: &Connection, scope: Scope) -> Result<ScopeFacts, So
 /// Units of the managers on the given buses, `package` filled from `pacman -Qo`.
 ///
 /// # Errors
-/// Both buses are absent, or every bus given failed.
+/// Both buses are absent, or a bus given failed or ran past its deadline.
 pub fn collect_units(
     system: Option<&Connection>,
     user: Option<&Connection>,
 ) -> Result<Vec<ServiceItem>, SourceError> {
     let mut units = Vec::new();
     let mut at_boot = BTreeSet::new();
-    let mut failure = None;
     let mut reached = 0;
     for (connection, scope) in [(system, Scope::System), (user, Scope::User)] {
         let Some(connection) = connection else {
@@ -213,14 +214,12 @@ pub fn collect_units(
                 }
                 units.extend(facts);
             }
-            Err(error) => {
-                warn(&error.to_string());
-                failure = Some(error);
-            }
+            // One bus failing is the area failing: half a list would drift.
+            Err(error) => return Err(error),
         }
     }
     if reached == 0 {
-        return Err(failure.unwrap_or_else(|| SourceError("no systemd bus".to_owned())));
+        return Err(SourceError("no systemd bus".to_owned()));
     }
     let paths: Vec<String> = units
         .iter()

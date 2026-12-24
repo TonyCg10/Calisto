@@ -23,9 +23,6 @@ const TICK: Duration = Duration::from_millis(250);
 
 /// One text file, capped; a non-regular file, a read error or a file over the cap is skipped.
 fn read_capped(path: &Path) -> Option<String> {
-    if !std::fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
     match calisto_core::read_capped(path, MAX_FILE_BYTES) {
         Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
@@ -152,7 +149,7 @@ impl Source for PermissionsSource {
 /// No Flatpak installation and no session bus.
 pub fn collect_permissions_once() -> Result<Vec<PermissionItem>, super::SourceError> {
     let layout = Layout::discover();
-    let connection = zbus::blocking::Connection::session().ok();
+    let connection = super::portal::session_bus();
     if layout.installations.is_empty() && connection.is_none() {
         return Err(super::SourceError(
             "no Flatpak installation and no session bus".to_owned(),
@@ -174,7 +171,7 @@ pub fn collect_permissions_once() -> Result<Vec<PermissionItem>, super::SourceEr
 
 fn run(ctx: &Context) {
     let layout = Layout::discover();
-    let connection = zbus::blocking::Connection::session().ok();
+    let connection = super::portal::session_bus();
     if layout.installations.is_empty() && connection.is_none() {
         ctx.publisher.unavailable(
             Area::Permissions,

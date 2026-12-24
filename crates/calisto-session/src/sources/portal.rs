@@ -16,6 +16,15 @@ const PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const MAX_IDS: usize = 1024;
 const MAX_APPS: usize = 256;
 
+/// A session-bus connection whose calls give up after 5 s: a hung store must not hang a source.
+pub(crate) fn session_bus() -> Option<Connection> {
+    zbus::blocking::connection::Builder::session()
+        .ok()?
+        .method_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()
+}
+
 fn list(connection: &Connection, table: &str) -> Result<Vec<String>, zbus::Error> {
     let reply = connection.call_method(Some(STORE), PATH, Some(STORE), "List", &(table,))?;
     reply.body().deserialize::<Vec<String>>()

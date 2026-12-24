@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use calisto_core::identify;
-use calisto_proto::{AppKind, AppRef};
+use calisto_proto::{AppKind, AppRef, bound_text};
 
 use crate::desktop::{default_data_dirs, display_name};
 use crate::pacman::package_owners;
@@ -137,10 +137,10 @@ fn app_of_pid_with(
     };
     AppRef {
         kind: identity.kind,
-        id: identity.id,
-        name,
-        exe,
-        unit: identity.unit,
+        id: bound_text(&identity.id),
+        name: bound_text(&name),
+        exe: exe.as_deref().map(bound_text),
+        unit: identity.unit.as_deref().map(bound_text),
         package,
     }
 }

@@ -35,6 +35,8 @@ fn run(ctx: &Context) {
     while !ctx.shutdown.load(Ordering::Acquire) {
         let changed = follower.poll(POLL);
         dirty |= changed.iter().any(|area| *area != Area::Overview);
+        // `drift.last_day` ages without any area changing.
+        dirty |= last.is_some_and(|at| at.elapsed() >= Duration::from_secs(60));
         if dirty && last.is_none_or(|at| at.elapsed() >= AT_MOST_EVERY) {
             dirty = false;
             last = Some(Instant::now());

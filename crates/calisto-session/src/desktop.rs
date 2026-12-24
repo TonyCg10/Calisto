@@ -1,6 +1,5 @@
 //! Display names from `.desktop` files (`Name=` of `[Desktop Entry]`).
 
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +36,7 @@ pub fn default_data_dirs() -> Vec<PathBuf> {
 
 fn name_key(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
-    File::open(path)
+    calisto_core::open_regular(path)
         .ok()?
         .take(MAX_DESKTOP_BYTES)
         .read_to_end(&mut bytes)

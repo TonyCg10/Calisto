@@ -110,7 +110,8 @@ fn signal_group(child: &Child, signal: Signal) {
     }
 }
 
-/// `SIGTERM` to the group, `SIGKILL` if the leader outlives the grace period; always reaps.
+/// `SIGTERM` to the group, then `SIGKILL` to whatever is left after the grace period or the
+/// leader's exit; always reaps.
 fn terminate(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
@@ -119,10 +120,11 @@ fn terminate(child: &mut Child) {
     let end = Instant::now() + TERM_GRACE;
     while Instant::now() < end {
         if matches!(child.try_wait(), Ok(Some(_))) {
-            return;
+            break;
         }
         thread::sleep(Duration::from_millis(10));
     }
+    // Also when the leader left: a grandchild may have ignored SIGTERM and holds the pipe.
     signal_group(child, Signal::KILL);
     let _ = child.wait();
 }

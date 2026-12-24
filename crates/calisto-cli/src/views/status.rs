@@ -162,7 +162,11 @@ pub fn render_status(
     }
     out.push(String::new());
     out.push(copy::STATUS_FOOTER.to_owned());
+    // Names and subjects come from other programs' files: no control bytes reach the terminal.
     out.join("\n")
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect()
 }
 
 #[cfg(test)]
@@ -248,6 +252,16 @@ mod tests {
                 first_seen: "2026-12-24T10:00:00Z".to_owned(),
             }],
         }
+    }
+
+    #[test]
+    fn control_bytes_in_a_name_never_reach_the_terminal() {
+        let mut parts = StatusParts::default();
+        let mut item = sensor(SensorKind::Microphone, "x", "2026-12-24T10:00:00Z");
+        item.app.name = "evil\u{1b}[2K\u{1b}]0;x\u{7}".to_owned();
+        parts.sensors = vec![item];
+        let text = render_status(&overview(), &hello(BTreeMap::new()), &parts, &options(80));
+        assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'));
     }
 
     #[test]

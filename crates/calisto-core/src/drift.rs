@@ -262,7 +262,11 @@ pub fn listener_key(item: &ListenerItem, ephemeral: (u16, u16)) -> Option<String
         Proto::Tcp => "tcp",
         Proto::Udp => "udp",
     };
-    let app = item.app.as_ref().map_or("-", |app| app.id.as_str());
+    let app = item
+        .app
+        .as_ref()
+        .filter(|app| !app.id.is_empty())
+        .map_or("-", |app| app.id.as_str());
     Some(format!("{proto}:{}:{app}", item.port))
 }
 
