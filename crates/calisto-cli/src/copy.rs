@@ -322,6 +322,11 @@ pub fn status_permissions(broad: u32, orphan: u32) -> String {
     format!("{apps} · {settings}")
 }
 
+/// A port whose process this user cannot read: it belongs to root or another account.
+pub fn port_of_another_user(port: u16) -> String {
+    format!("{port} de otro usuario")
+}
+
 pub fn status_listeners(exposed: u32, names: &[String], local: u32) -> String {
     let open = match (exposed, names.is_empty()) {
         (0, _) => "ninguno abierto a la red".to_owned(),

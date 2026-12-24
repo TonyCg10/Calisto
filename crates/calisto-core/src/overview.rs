@@ -55,10 +55,16 @@ pub fn overview(
             .as_deref()
             .map(|items| count(items, |item| item.kind == kind))
     };
+    // Ports, not sockets: one port open on IPv4, IPv6, TCP and UDP is one thing to a person.
     let exposure_count = |exposure: Exposure| {
-        listeners
-            .as_deref()
-            .map(|items| count(items, |item| item.exposure == exposure))
+        listeners.as_deref().map(|items| {
+            let ports: BTreeSet<u16> = items
+                .iter()
+                .filter(|item| item.exposure == exposure)
+                .map(|item| item.port)
+                .collect();
+            u32::try_from(ports.len()).unwrap_or(u32::MAX)
+        })
     };
     let at_boot = |scope: Scope| {
         services
@@ -191,6 +197,34 @@ mod tests {
             None,
         );
         assert_eq!(item.drift.last_day, Some(2));
+    }
+
+    #[test]
+    fn a_port_open_on_several_sockets_counts_once() {
+        let socket = |proto: &str, address: &str, port: u16, exposure: &str| {
+            json!({"key": format!("{proto}:{address}:{port}"), "proto": proto, "address": address,
+                   "port": port, "exposure": exposure, "app": null, "pid": null,
+                   "attribution": "own_only"})
+        };
+        let item = overview(
+            &states(vec![(
+                Area::Listeners,
+                AreaState::Ready,
+                vec![
+                    socket("tcp", "0.0.0.0", 5355, "any"),
+                    socket("tcp", "::", 5355, "any"),
+                    socket("udp", "0.0.0.0", 5355, "any"),
+                    socket("udp", "0.0.0.0", 1760, "any"),
+                    socket("tcp", "127.0.0.53", 53, "loopback"),
+                    socket("udp", "127.0.0.53", 53, "loopback"),
+                ],
+            )]),
+            SystemTime::UNIX_EPOCH,
+            None,
+        );
+        assert_eq!(item.listeners.any, Some(2));
+        assert_eq!(item.listeners.lan, Some(0));
+        assert_eq!(item.listeners.loopback, Some(1));
     }
 
     #[test]

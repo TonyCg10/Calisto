@@ -86,7 +86,10 @@ fn listeners(overview: &OverviewItem, parts: &StatusParts) -> Option<String> {
     let mut names: Vec<String> = Vec::new();
     for item in exposed {
         let name = item.app.as_ref().map(app_name);
-        let text = name.map_or_else(|| item.port.to_string(), |n| format!("{n} {}", item.port));
+        let text = name.map_or_else(
+            || copy::port_of_another_user(item.port),
+            |n| format!("{n} {}", item.port),
+        );
         if !names.contains(&text) {
             names.push(text);
         }
@@ -262,6 +265,23 @@ mod tests {
         parts.sensors = vec![item];
         let text = render_status(&overview(), &hello(BTreeMap::new()), &parts, &options(80));
         assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'));
+    }
+
+    #[test]
+    fn ports_name_a_service_without_its_suffix_and_mark_another_users() {
+        let mut parts = parts();
+        let mut service = listener(1760, "magnetitad.service");
+        if let Some(app) = service.app.as_mut() {
+            app.kind = calisto_proto::AppKind::Unit;
+        }
+        let mut unowned = listener(5355, "");
+        unowned.app = None;
+        parts.listeners = vec![service, unowned];
+        let text = render_status(&overview(), &hello(BTreeMap::new()), &parts, &options(80));
+        assert!(
+            text.contains("(magnetitad 1760, 5355 de otro usuario)"),
+            "{text}"
+        );
     }
 
     #[test]

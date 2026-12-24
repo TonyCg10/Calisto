@@ -164,7 +164,9 @@ One item with key `overview`:
  "permissions":{"broad":12,"orphan":7},"drift":{"last_day":4},"services":{"system_at_boot":12,"user_at_boot":4}}
 ```
 
-A count is `null` when its area is not `ready`. `permissions.broad` counts
+A count is `null` when its area is not `ready`. `listeners` counts distinct
+port numbers per exposure, not sockets: a port open on IPv4, IPv6, TCP and UDP
+counts once. `permissions.broad` counts
 applications with at least one broad permission. `vulnerabilities.data_as_of`
 is the newest `data_as_of` among the findings, or the cache's time when there
 are none.

@@ -107,8 +107,18 @@ fn listens(connection: &Connection, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Facts of one manager and its `Wants`/`Requires` map, for the closure from `default.target`.
-type ScopeFacts = (Vec<UnitFacts>, BTreeMap<String, Vec<String>>);
+/// Facts of one manager, its `Wants`/`Requires` map and the unit its boot starts from.
+type ScopeFacts = (Vec<UnitFacts>, BTreeMap<String, Vec<String>>, String);
+
+/// `default.target` is an alias on the system manager (`graphical.target`), and units are
+/// listed under their real name, so the closure must start from what the alias resolves to.
+fn default_target(connection: &Connection) -> String {
+    manager_call(connection, "GetDefaultTarget")
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<String>().ok())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "default.target".to_owned())
+}
 
 fn collect_scope(connection: &Connection, scope: Scope) -> Result<ScopeFacts, SourceError> {
     let started = Instant::now();
@@ -188,7 +198,11 @@ fn collect_scope(connection: &Connection, scope: Scope) -> Result<ScopeFacts, So
             }
         }
     }
-    Ok((facts.into_values().collect(), wants))
+    Ok((
+        facts.into_values().collect(),
+        wants,
+        default_target(connection),
+    ))
 }
 
 /// Units of the managers on the given buses, `package` filled from `pacman -Qo`.
@@ -207,9 +221,9 @@ pub fn collect_units(
             continue;
         };
         match collect_scope(connection, scope) {
-            Ok((facts, wants)) => {
+            Ok((facts, wants, root)) => {
                 reached += 1;
-                for name in boot_closure(&["default.target"], &wants) {
+                for name in boot_closure(&[root.as_str()], &wants) {
                     at_boot.insert(format!("{}:{name}", scope_word(scope)));
                 }
                 units.extend(facts);

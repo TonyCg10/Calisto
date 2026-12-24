@@ -11,7 +11,7 @@ mod vulns;
 use std::time::SystemTime;
 
 use calisto_core::parse_rfc3339;
-use calisto_proto::{AppRef, Area};
+use calisto_proto::{AppKind, AppRef, Area};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -148,6 +148,9 @@ pub fn app_name(app: &AppRef) -> String {
     };
     if name.is_empty() {
         copy::UNKNOWN_APP.to_owned()
+    } else if app.kind == AppKind::Unit {
+        // A service is named by what it is; the suffix is in the Services view.
+        name.strip_suffix(".service").unwrap_or(name).to_owned()
     } else {
         name.clone()
     }
