@@ -120,7 +120,7 @@ regular is refused. The service builds every path itself.
 | `effects` | `target` `flatpak_override` (`app`, `path`, whole `before` and `after` texts, `null` = no file), `portal` (`table`, `id`, `app`, `before`, `after` as value lists or `null`), `drift` (`key`) |
 
 `act` computes from the files as they are when it runs, not as an earlier `dry_run` saw them; `before` shows
-the file the action really changed.
+the file the action changed.
 
 ## 6. Undo
 
