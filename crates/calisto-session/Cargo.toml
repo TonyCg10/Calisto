@@ -15,5 +15,8 @@ serde_json.workspace = true
 # rustix: process-group signals for children and getuid, without unsafe.
 rustix.workspace = true
 
+# zbus: the portal permission store and its Changed signal, blocking API on the session bus.
+zbus.workspace = true
+
 [lints]
 workspace = true

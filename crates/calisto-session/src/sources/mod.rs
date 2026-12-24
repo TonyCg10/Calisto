@@ -2,6 +2,9 @@
 
 use calisto_core::Config;
 
+pub mod flatpak;
+pub mod portal;
+
 use crate::Source;
 
 /// Sources for this configuration. Each area chunk adds its line below; an area with no
@@ -15,7 +18,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // vulnerabilities: advisories (security tracker, arch-audit-style matching)
     // drift:       baseline and setuid scan
     // overview:    folds the others; added last
-    Vec::new()
+    vec![Box::new(flatpak::PermissionsSource)]
 }
 
 #[cfg(test)]

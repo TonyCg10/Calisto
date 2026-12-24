@@ -1,7 +1,9 @@
 //! Calisto core: pure rules shared by the service and the command line.
 
 pub mod config;
+pub mod flatpak;
 pub mod identity;
+pub mod portal;
 pub mod protected;
 pub mod store;
 pub mod time;
@@ -10,7 +12,12 @@ pub use config::{
     Config, ConfigError, DriftConfig, NoticeConfig, SensorConfig, VulnConfig, load_config,
     parse_config,
 };
+pub use flatpak::{
+    EffectivePermission, KeyFile, effective, flatpak_app, flatpak_items, is_broad, is_valid_app_id,
+    orphan_item, parse_keyfile,
+};
 pub use identity::{Identity, identify};
+pub use portal::{PORTAL_TABLES, portal_items};
 pub use protected::is_protected;
 pub use store::{AreaStore, Replaced, to_entries};
 pub use time::{parse_rfc3339, rfc3339};
