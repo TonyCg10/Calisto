@@ -19,6 +19,7 @@ use calisto_proto::{
     decode_request, encode_message,
 };
 
+use crate::actions::Job;
 use crate::broker::{Command, Line};
 use crate::log;
 
@@ -28,6 +29,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A reply from the broker takes at most the 2 s of a waiting `get`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Actions wait for the worker and the permission store (5 s a call).
+const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 64;
 const SUBSCRIBER_QUEUE: usize = 256;
 /// A subscriber may send nothing useful after its request; more than this ends it.
@@ -192,6 +195,7 @@ fn accept_error_is_fatal(error: &io::Error) -> bool {
 pub(crate) fn accept_loop(
     listener: &UnixListener,
     tx: &Sender<Command>,
+    jobs: &Sender<Job>,
     running: &std::sync::atomic::AtomicBool,
 ) {
     let live = Arc::new(AtomicUsize::new(0));
@@ -204,10 +208,10 @@ pub(crate) fn accept_loop(
                 }
                 live.fetch_add(1, Ordering::AcqRel);
                 let guard = LiveGuard(Arc::clone(&live));
-                let tx = tx.clone();
+                let (tx, jobs) = (tx.clone(), jobs.clone());
                 let spawned = thread::Builder::new()
                     .name("calisto-conn".to_owned())
-                    .spawn(move || serve(&stream, &tx, &guard));
+                    .spawn(move || serve(&stream, &tx, &jobs, &guard));
                 if let Err(e) = spawned {
                     log::warn(&format!("cannot start a connection thread: {e}"));
                 }
@@ -224,14 +228,14 @@ pub(crate) fn accept_loop(
     }
 }
 
-fn write_message(mut stream: &UnixStream, message: &Message) -> io::Result<()> {
-    stream.write_all(&encode_message(PROTOCOL_VERSION, message))
+fn write_message(mut stream: &UnixStream, version: u32, message: &Message) -> io::Result<()> {
+    stream.write_all(&encode_message(version, message))
 }
 
 fn refuse_busy(stream: &UnixStream) {
     let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
     let error = ProtocolError::new(ErrorCode::Busy, "too many connections");
-    let _ = write_message(stream, &Message::Error(error));
+    let _ = write_message(stream, PROTOCOL_VERSION, &Message::Error(error));
 }
 
 /// One request line within [`IO_TIMEOUT`] in total, so a slow trickle cannot hold a thread.
@@ -284,27 +288,30 @@ fn ask<T>(tx: &Sender<Command>, command: impl FnOnce(Sender<T>) -> Command) -> O
     wait.recv_timeout(REPLY_TIMEOUT).ok()
 }
 
-fn serve(stream: &UnixStream, tx: &Sender<Command>, _guard: &LiveGuard) {
+fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: &LiveGuard) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let request = read_request(stream).and_then(|line| decode_request(&line));
     let request = match request {
-        Ok(envelope) => envelope.request,
+        Ok(envelope) => envelope,
         Err(error) => {
-            let _ = write_message(stream, &Message::Error(error));
+            let _ = write_message(stream, PROTOCOL_VERSION, &Message::Error(error));
             return;
         }
     };
-    let reply = match request {
-        Request::Hello => ask(tx, |reply| Command::Hello { reply }),
+    let version = request.version;
+    let reply = match request.request {
+        Request::Hello => ask(tx, |reply| Command::Hello { version, reply }),
         Request::Get { area } => ask(tx, |reply| Command::Get { area, reply }),
         Request::Subscribe { areas } => {
-            subscribe(stream, tx, areas);
+            subscribe(stream, tx, version, areas);
             return;
         }
-        Request::Act { .. } | Request::Undo { .. } => Some(Message::Error(ProtocolError::new(
-            ErrorCode::Unavailable,
-            "actions are not served yet",
-        ))),
+        request @ (Request::Act { .. } | Request::Undo { .. }) => {
+            let (reply, wait) = mpsc::channel();
+            jobs.send(Job { request, reply })
+                .ok()
+                .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
+        }
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(
@@ -312,13 +319,18 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, _guard: &LiveGuard) {
             "the service is stopping",
         ))
     });
-    let _ = write_message(stream, &message);
+    let _ = write_message(stream, version, &message);
     let _ = stream.shutdown(Shutdown::Both);
 }
 
 static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(1);
 
-fn subscribe(stream: &UnixStream, tx: &Sender<Command>, areas: Vec<calisto_proto::Area>) {
+fn subscribe(
+    stream: &UnixStream,
+    tx: &Sender<Command>,
+    version: u32,
+    areas: Vec<calisto_proto::Area>,
+) {
     let Ok(writer_stream) = stream.try_clone() else {
         return;
     };
@@ -328,7 +340,16 @@ fn subscribe(stream: &UnixStream, tx: &Sender<Command>, areas: Vec<calisto_proto
     let writer = thread::Builder::new()
         .name("calisto-sub".to_owned())
         .spawn(move || write_lines(id, &writer_stream, &lines, &writer_tx));
-    if writer.is_err() || tx.send(Command::Subscribe { id, areas, queue }).is_err() {
+    if writer.is_err()
+        || tx
+            .send(Command::Subscribe {
+                id,
+                version,
+                areas,
+                queue,
+            })
+            .is_err()
+    {
         return;
     }
     // Wait for the client to hang up; the writer thread owns everything that is sent.

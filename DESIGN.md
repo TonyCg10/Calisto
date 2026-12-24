@@ -467,7 +467,9 @@ rm ~/.local/share/applications/calisto-*.desktop
 |---|---|
 | `$XDG_CONFIG_HOME/calisto/config.toml` | The user's settings; never created by Calisto |
 | `$XDG_CONFIG_HOME/calisto/profiles/` | Application profiles |
-| `$XDG_STATE_HOME/calisto/` | Journal, drift baselines, the AUR approval record (`aur/approvals.json`) |
+| `$XDG_STATE_HOME/calisto/` | Drift baselines, the AUR approval record (`aur/approvals.json`), acknowledged drift keys (`drift-acks.json`) |
+| `$XDG_STATE_HOME/calisto/journal/` | The action journal: one `j-NNNNNN.json` per change, mode 0600 in a 0700 directory, with the previous and written contents of what the change touched |
+| `$XDG_DATA_HOME/flatpak/overrides/` | Flatpak overrides: the only files outside Calisto's directories that F3 writes, one change at a time and only on request |
 | `$XDG_DATA_HOME/calisto/` | AppImage versions, quarantine |
 | `$XDG_CONFIG_HOME/paru/paru.conf` | Two `[bin]` keys and `MinimumReleaseAge`, only on `calisto aur setup --write`, with a `.calisto-backup` copy; paru keeps its own clones |
 | `$XDG_RUNTIME_DIR/calisto.sock` | Session socket |

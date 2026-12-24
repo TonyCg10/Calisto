@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use calisto_core::load_config;
-use calisto_session::{Service, config_path, socket_path, sources, state_dir};
+use calisto_session::{ActionsBackend, Service, config_path, socket_path, sources, state_dir};
 
 const USAGE: &str = "usage: calisto-session [--config PATH]";
 
@@ -64,7 +64,13 @@ fn main() -> ExitCode {
     }
     let sources = sources(&config);
     // SIGTERM's default action ends the process; the cgroup kill reaps any child.
-    let _service = match Service::start(&path, sources, &config, &state) {
+    let _service = match Service::start_with(
+        &path,
+        sources,
+        &config,
+        &state,
+        ActionsBackend::discover(&config, &state),
+    ) {
         Ok(service) => service,
         Err(e) => {
             eprintln!("calisto-session: {e}");

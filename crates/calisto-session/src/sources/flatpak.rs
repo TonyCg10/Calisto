@@ -22,7 +22,7 @@ const COALESCE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(250);
 
 /// One text file, capped; a non-regular file, a read error or a file over the cap is skipped.
-fn read_capped(path: &Path) -> Option<String> {
+pub(crate) fn read_capped(path: &Path) -> Option<String> {
     match calisto_core::read_capped(path, MAX_FILE_BYTES) {
         Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
@@ -38,7 +38,7 @@ fn read_keyfile(path: &Path) -> Option<KeyFile> {
 }
 
 /// Names of the entries of `dir` that are valid application ids.
-fn app_ids(dir: &Path) -> Vec<String> {
+pub(crate) fn app_ids(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -96,13 +96,13 @@ pub fn collect_flatpak(installations: &[PathBuf], overrides: &Path) -> Vec<Permi
     items
 }
 
-struct Layout {
-    installations: Vec<PathBuf>,
-    overrides: PathBuf,
+pub(crate) struct Layout {
+    pub(crate) installations: Vec<PathBuf>,
+    pub(crate) overrides: PathBuf,
 }
 
 impl Layout {
-    fn discover() -> Layout {
+    pub(crate) fn discover() -> Layout {
         let user = crate::xdg_dir("XDG_DATA_HOME", ".local/share").map(|dir| dir.join("flatpak"));
         let mut installations = vec![PathBuf::from("/var/lib/flatpak")];
         installations.extend(user.iter().cloned());
@@ -114,7 +114,7 @@ impl Layout {
     }
 
     /// Modification times of what changes when an application or an override does.
-    fn stamps(&self) -> Vec<(PathBuf, Option<SystemTime>)> {
+    pub(crate) fn stamps(&self) -> Vec<(PathBuf, Option<SystemTime>)> {
         let mut dirs = vec![self.overrides.clone()];
         for installation in &self.installations {
             let apps = installation.join("app");

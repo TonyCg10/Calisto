@@ -12,8 +12,11 @@ that shows Calisto's state in a window, and of
 [Melibea](https://github.com/TonyCg10/Melibea), a niri controller. Calisto
 works without either.
 
-**Status: 0.2.** F1 (read-only areas, `calisto` and `calisto-session`) and F2
-(the AUR gate and the build sandbox) are built; [ROADMAP.md](ROADMAP.md) has
+**Status: 0.3.** F1 (read-only areas, `calisto` and `calisto-session`), F2
+(the AUR gate and the build sandbox) and the first actions are built: Flatpak
+overrides and portal grants can be changed over protocol v2
+([PROTOCOL-V2.md](PROTOCOL-V2.md)), every change goes into a journal, and
+`calisto undo` reverses it; [ROADMAP.md](ROADMAP.md) has
 the phases.
 
 ## Installing from the AUR through Calisto

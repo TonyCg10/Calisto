@@ -22,5 +22,9 @@ rustix.workspace = true
 # zbus: the portal permission store and its Changed signal, blocking API on the session bus.
 zbus.workspace = true
 
+[dev-dependencies]
+# p2p: the permission store tests serve a fake store on a private peer connection, never on a bus.
+zbus = { workspace = true, features = ["p2p"] }
+
 [lints]
 workspace = true

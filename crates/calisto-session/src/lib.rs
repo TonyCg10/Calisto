@@ -1,5 +1,6 @@
 //! Calisto session service: area sources, the ordering broker and the session socket.
 
+mod actions;
 mod broker;
 use calisto_core::child;
 mod copy;
@@ -24,6 +25,7 @@ use std::time::Duration;
 use calisto_core::Config;
 use calisto_proto::Area;
 
+pub use actions::{ActionsBackend, DbusPortalStore};
 pub use broker::{Publisher, TapMessage};
 pub use child::{ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output};
 pub use desktop::{default_data_dirs, display_name};
@@ -99,17 +101,35 @@ impl Service {
         config: &Config,
         state_dir: &Path,
     ) -> Result<Service, SocketError> {
+        Service::start_with(path, sources, config, state_dir, None)
+    }
+
+    /// Like `start`, with the backend that serves `act` and `undo`. Without one they answer
+    /// `refused`/`disabled` and `hello` does not offer actions.
+    ///
+    /// # Errors
+    /// The socket path is taken by a file or a live service, or the filesystem fails.
+    pub fn start_with(
+        path: &Path,
+        sources: Vec<Box<dyn Source>>,
+        config: &Config,
+        state_dir: &Path,
+        backend: Option<ActionsBackend>,
+    ) -> Result<Service, SocketError> {
+        let manage = backend.as_ref().is_some_and(ActionsBackend::offered);
         let BoundSocket { listener, identity } = socket::bind(path)?;
         let (tx, rx) = mpsc::channel();
         let broker = thread::Builder::new()
             .name("calisto-broker".to_owned())
-            .spawn(move || broker::run(&rx))
+            .spawn(move || broker::run(&rx, manage))
             .map_err(|source| SocketError::Io {
                 path: path.to_owned(),
                 action: "start the broker for",
                 source,
             })?;
         let publisher = Publisher::new(tx.clone());
+        let (jobs, job_rx) = mpsc::channel();
+        actions::spawn(job_rx, backend, publisher.clone());
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut covered = Vec::new();
         for source in sources {
@@ -130,7 +150,7 @@ impl Service {
             .name("calisto-accept".to_owned())
             .spawn({
                 let (tx, running) = (tx.clone(), Arc::clone(&running));
-                move || socket::accept_loop(&listener, &tx, &running)
+                move || socket::accept_loop(&listener, &tx, &jobs, &running)
             });
         Ok(Service {
             path: path.to_owned(),

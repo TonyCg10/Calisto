@@ -5,7 +5,8 @@ merged once, with all its parts done, and each ends in something a person
 uses. Every area becomes visible in one phase and gains actions in a later
 one.
 
-- **Active phase:** F2 (built; in the author's trial). F1 is merged and in use.
+- **Active phase:** F3 (Calisto's part built on branch `f3-actions`, not merged). F1 is merged and in use; F2 is
+  built and in the author's trial.
 - **Design:** [DESIGN.md](DESIGN.md), approved 2026-12-24
 
 ## Sequence
@@ -125,14 +126,23 @@ permissions as Flatseal does.
   (DESIGN.md section 7).
 - Here: the first actions in a new protocol version (`act`, `dry_run`,
   `undo`, area `journal`): edit and reset a Flatpak override, the global
-  override, set or delete a portal permission.
-- `calisto undo`.
+  override, set or delete a portal permission, acknowledge a drift item
+  (`drift_ack`; PROTOCOL.md section 10 lists it, this roadmap did not). The
+  protocol is [PROTOCOL-V2.md](PROTOCOL-V2.md).
+- `calisto undo`, `calisto journal` and `calisto flatpak`.
+- `[actions] enabled = false` switches the actions off.
 
 ### Out
 
 - Actions on units, the network or files outside Flatpak's override
   directory and the permission store.
 - System-wide Flatpak overrides.
+
+### Status
+
+Calisto 0.3 is built (`docs/evidence/2026-12-f3-calisto.md`). The window and the
+shell change are in the other repository. Not yet tried on the author's
+machine: the round trip with Flatseal.
 
 ### Exit
 

@@ -8,8 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use calisto_core::{
-    Baseline, Observed, Stored, advance, expire, listener_key, merge, read_state, rfc3339,
-    write_state,
+    Baseline, Observed, Stored, acks_path, advance, expire, listener_key, merge_acked, read_acks,
+    read_state, rfc3339, write_state,
 };
 use calisto_proto::{
     Area, AreaState, DriftItem, ListenerItem, PermSource, PermissionItem, Scope, ServiceItem,
@@ -241,7 +241,11 @@ fn run(ctx: &Context) {
                 Err(error) => warn(&format!("{} not written: {error}", baseline_path.display())),
             }
         }
-        let merged = expire(merge(drift.clone(), fresh), now);
+        // An acknowledgement rewrites the file under this loop: the file is the truth, and an
+        // acknowledged key never comes back through `fresh`.
+        let on_disk: Vec<DriftItem> = expire(load(&drift_path), now);
+        let acks = read_acks(&acks_path(&drift_path));
+        let merged = expire(merge_acked(on_disk, fresh, &acks), now);
         let changed = merged != drift;
         drift = merged;
         if changed {

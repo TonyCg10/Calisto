@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use calisto_core::{AreaStore, Replaced, to_entries};
 use calisto_proto::{
-    Area, AreaState, Hello, Item, MAX_MESSAGE_BYTES, Message, Mode, PROTOCOL_VERSION,
+    ActionKind, Area, AreaState, Hello, Item, MAX_MESSAGE_BYTES, Message, Mode, PROTOCOL_VERSION,
     SUPPORTED_VERSIONS, encode_message,
 };
 use serde_json::Value;
@@ -41,6 +41,7 @@ pub(crate) enum Command {
         area: Area,
     },
     Hello {
+        version: u32,
         reply: Sender<Message>,
     },
     Get {
@@ -49,6 +50,7 @@ pub(crate) enum Command {
     },
     Subscribe {
         id: u64,
+        version: u32,
         areas: Vec<Area>,
         queue: SyncSender<Line>,
     },
@@ -124,6 +126,7 @@ fn deliver(queue: &SyncSender<TapMessage>, message: TapMessage) -> bool {
 
 struct Subscriber {
     id: u64,
+    version: u32,
     areas: Vec<Area>,
     queue: SyncSender<Line>,
 }
@@ -139,10 +142,13 @@ struct Broker {
     subscribers: Vec<Subscriber>,
     pending: Vec<PendingGet>,
     taps: Vec<SyncSender<TapMessage>>,
+    /// Whether `hello` offers actions to a version-2 peer.
+    manage: bool,
 }
 
-pub(crate) fn run(rx: &Receiver<Command>) {
+pub(crate) fn run(rx: &Receiver<Command>, manage: bool) {
     let mut broker = Broker {
+        manage,
         stores: Area::ALL
             .into_iter()
             .map(|area| (area, AreaStore::new(area)))
@@ -201,11 +207,16 @@ impl Broker {
                     self.announce(area);
                 }
             }
-            Command::Hello { reply } => {
-                let _ = reply.send(Message::Hello(self.hello()));
+            Command::Hello { version, reply } => {
+                let _ = reply.send(Message::Hello(self.hello(version)));
             }
             Command::Get { area, reply } => self.get(area, reply),
-            Command::Subscribe { id, areas, queue } => self.subscribe(id, areas, queue),
+            Command::Subscribe {
+                id,
+                version,
+                areas,
+                queue,
+            } => self.subscribe(id, version, areas, queue),
             Command::Tap { queue } => self.tap(queue),
             Command::Drop(id) => self.subscribers.retain(|s| s.id != id),
             Command::Count { reply } => {
@@ -219,18 +230,25 @@ impl Broker {
         self.stores.get_mut(&area)
     }
 
-    fn hello(&self) -> Hello {
+    /// A version-1 peer sees what version 1 always showed: no v2 area, no `actions`, mode `observe`.
+    fn hello(&self, version: u32) -> Hello {
+        let manage = self.manage && version >= 2;
         Hello {
             service: "calisto-session".to_owned(),
             calisto_version: env!("CARGO_PKG_VERSION").to_owned(),
             supported_versions: SUPPORTED_VERSIONS.to_vec(),
-            mode: Mode::Observe,
+            mode: if manage { Mode::Manage } else { Mode::Observe },
             areas: self
                 .stores
                 .iter()
+                .filter(|(area, _)| area.min_version() <= version)
                 .map(|(area, store)| (*area, store.status()))
                 .collect(),
-            actions: Vec::new(),
+            actions: if manage {
+                ActionKind::ALL.to_vec()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -297,11 +315,17 @@ impl Broker {
     }
 
     fn broadcast(&mut self, area: Area, message: &Message) {
-        let line: Line = Arc::new(encode_message(PROTOCOL_VERSION, message));
+        let lines = [
+            Arc::new(encode_message(PROTOCOL_VERSION, message)),
+            Arc::new(encode_message(2, message)),
+        ];
         // A full queue or a closed one drops the subscriber: it reconnects and resynchronises.
         self.subscribers.retain(|subscriber| {
             !subscriber.areas.contains(&area)
-                || match subscriber.queue.try_send(Arc::clone(&line)) {
+                || match subscriber
+                    .queue
+                    .try_send(Arc::clone(&lines[usize::from(subscriber.version >= 2)]))
+                {
                     Ok(()) => true,
                     Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
                 }
@@ -323,21 +347,23 @@ impl Broker {
         }
     }
 
-    fn subscribe(&mut self, id: u64, areas: Vec<Area>, queue: SyncSender<Line>) {
+    fn subscribe(&mut self, id: u64, version: u32, areas: Vec<Area>, queue: SyncSender<Line>) {
         // Same thread as every publish: the snapshot is the state just before any later change.
         for area in &areas {
             let Some(store) = self.stores.get(area) else {
                 continue;
             };
-            let line: Line = Arc::new(encode_message(
-                PROTOCOL_VERSION,
-                &status_message(store, *area),
-            ));
+            let line: Line = Arc::new(encode_message(version, &status_message(store, *area)));
             if queue.try_send(line).is_err() {
                 return;
             }
         }
-        self.subscribers.push(Subscriber { id, areas, queue });
+        self.subscribers.push(Subscriber {
+            id,
+            version,
+            areas,
+            queue,
+        });
     }
 
     fn resolve_pending(&mut self, area: Area) {

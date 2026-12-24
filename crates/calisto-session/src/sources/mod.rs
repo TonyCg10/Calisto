@@ -9,6 +9,8 @@ use crate::Source;
 pub mod advisories;
 pub mod drift;
 pub mod flatpak;
+pub mod flatpak_apps;
+pub mod journal;
 pub mod listeners;
 pub mod overview;
 pub mod portal;
@@ -42,6 +44,8 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // overview:    folds the others; added last
     vec![
         Box::new(flatpak::PermissionsSource),
+        Box::new(flatpak_apps::FlatpakAppsSource),
+        Box::new(journal::JournalSource),
         Box::new(sensors::SensorsSource),
         Box::new(advisories::AdvisoriesSource),
         Box::new(units::ServicesSource),

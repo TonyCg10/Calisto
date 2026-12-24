@@ -30,7 +30,7 @@ fn list(connection: &Connection, table: &str) -> Result<Vec<String>, zbus::Error
     reply.body().deserialize::<Vec<String>>()
 }
 
-fn lookup(
+pub(crate) fn lookup(
     connection: &Connection,
     table: &str,
     id: &str,
@@ -116,4 +116,52 @@ fn changed_rule() -> Result<zbus::MatchRule<'static>, zbus::Error> {
         .interface(STORE)?
         .member("Changed")?
         .build())
+}
+
+/// `SetPermission` with `create`: a grant for one application.
+pub(crate) fn set_permission(
+    connection: &Connection,
+    table: &str,
+    id: &str,
+    app: &str,
+    value: &[String],
+) -> Result<(), zbus::Error> {
+    connection
+        .call_method(
+            Some(STORE),
+            PATH,
+            Some(STORE),
+            "SetPermission",
+            &(table, true, id, app, value),
+        )
+        .map(|_| ())
+}
+
+/// `DeletePermission` for one application, or `Delete` of the whole id when `app` is empty.
+pub(crate) fn delete_permission(
+    connection: &Connection,
+    table: &str,
+    id: &str,
+    app: &str,
+) -> Result<(), zbus::Error> {
+    if app.is_empty() {
+        connection
+            .call_method(Some(STORE), PATH, Some(STORE), "Delete", &(table, id))
+            .map(|_| ())
+    } else {
+        connection
+            .call_method(
+                Some(STORE),
+                PATH,
+                Some(STORE),
+                "DeletePermission",
+                &(table, id, app),
+            )
+            .map(|_| ())
+    }
+}
+
+/// The store has no such table or id: for a write this is the state the caller wants.
+pub(crate) fn is_not_found(error: &zbus::Error) -> bool {
+    matches!(error, zbus::Error::MethodError(name, _, _) if name.as_str().ends_with(".NotFound"))
 }

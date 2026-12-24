@@ -71,7 +71,7 @@ failed, so every design choice prefers an open failure to a closed one.
 | T12 | An application contacts an unexpected host | Connection view, new-destination notice, per-application block | See section 4 |
 | T13 | An installed package has a public advisory | Notice with the fixed version | Advisories the tracker lacks; AUR and Flatpak software |
 | T14 | A downloaded file carries known malware | Scan on arrival, quarantine | Anything without a signature. ClamAV's coverage of Linux threats is thin |
-| T15 | A Flatpak application holds broad static permissions | The permission view flags them and Barita edits the overrides | An application that stops working when narrowed; the person decides |
+| T15 | A Flatpak application holds broad static permissions | The permission view flags them and a client edits the overrides through `act`, with a dry run that warns before a broad grant and an undo for every change | An application that stops working when narrowed; the person decides |
 
 ## 4. Limits of the network area
 
@@ -135,6 +135,8 @@ The design keeps those two apart.
 | AppImage reader | A crafted image exploits the reader | A memory-safe reader, bounded sizes and counts, extraction into a private directory, run isolated |
 | Update and metadata downloads | A server returns hostile data | TLS, size bounds, strict parsing; an AppImage update must match the pinned key |
 | Quarantine | A restore puts malware back; a move loses a file | Restore is an explicit action that names the detection; a move across filesystems verifies the copy before it removes the source |
+| Actions (F3) | A process with the user's uid drives `act` to widen an application's permissions | It could already write the override files and call the permission store; `act` adds no privilege. Inputs are bounded and validated, every path is built by Calisto, a symlink or a non-regular file is refused, and `[actions] enabled = false` or the kill switch turns it off |
+| Action journal | The journal holds past override contents | Mode 0600 in a 0700 directory, newest 256 records keep contents; the files hold only what the user's own override files held |
 | Journal and baselines | Tampering hides a change or forges an undo | Files of the user are only as strong as the uid (section 5); the system journal sits under root |
 
 ## 7. Invariants

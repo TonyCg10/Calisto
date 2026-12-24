@@ -57,10 +57,11 @@ pub(crate) fn connect(service: &Service) -> UnixStream {
 }
 
 pub(crate) fn send(stream: &mut UnixStream, request: Request) {
-    let line = encode_request(&RequestEnvelope {
-        version: 1,
-        request,
-    });
+    send_at(stream, 1, request);
+}
+
+pub(crate) fn send_at(stream: &mut UnixStream, version: u32, request: Request) {
+    let line = encode_request(&RequestEnvelope { version, request });
     stream.write_all(&line).expect("send");
 }
 
@@ -70,6 +71,13 @@ pub(crate) fn read_message(reader: &mut BufReader<UnixStream>) -> Option<Message
         Ok(0) | Err(_) => None,
         Ok(_) => decode_message(&line).ok().map(|(_, message)| message),
     }
+}
+
+/// One request at `version` on its own connection, one reply.
+pub(crate) fn ask_at(service: &Service, version: u32, request: Request) -> Message {
+    let mut stream = connect(service);
+    send_at(&mut stream, version, request);
+    read_message(&mut BufReader::new(stream)).expect("a reply")
 }
 
 /// One request on its own connection, one reply.
