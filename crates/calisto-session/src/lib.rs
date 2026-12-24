@@ -2,8 +2,11 @@
 
 mod broker;
 mod child;
+mod copy;
 mod desktop;
+mod follow;
 mod log;
+mod notify;
 mod pacman;
 mod proc;
 mod socket;
@@ -21,7 +24,7 @@ use std::time::Duration;
 use calisto_core::Config;
 use calisto_proto::Area;
 
-pub use broker::Publisher;
+pub use broker::{Publisher, TapMessage};
 pub use child::{ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output};
 pub use desktop::{default_data_dirs, display_name};
 pub use pacman::{

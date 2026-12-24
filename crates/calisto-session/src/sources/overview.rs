@@ -1,0 +1,46 @@
+//! Area `overview`: counts folded from every other area, published at most once a second.
+
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+
+use calisto_core::overview;
+use calisto_proto::Area;
+
+use super::advisories::cache_time;
+use crate::follow::Follower;
+use crate::{Context, Source};
+use std::sync::atomic::Ordering;
+
+const POLL: Duration = Duration::from_millis(250);
+const AT_MOST_EVERY: Duration = Duration::from_secs(1);
+
+pub struct OverviewSource;
+
+impl Source for OverviewSource {
+    fn area(&self) -> Area {
+        Area::Overview
+    }
+
+    fn spawn(self: Box<Self>, ctx: Context) -> JoinHandle<()> {
+        // The notice thread follows the same tap; it ends with the shutdown flag.
+        drop(crate::notify::spawn(&ctx));
+        thread::spawn(move || run(&ctx))
+    }
+}
+
+fn run(ctx: &Context) {
+    let mut follower = Follower::new(&ctx.publisher);
+    let mut last: Option<Instant> = None;
+    let mut dirty = true;
+    while !ctx.shutdown.load(Ordering::Acquire) {
+        let changed = follower.poll(POLL);
+        dirty |= changed.iter().any(|area| *area != Area::Overview);
+        if dirty && last.is_none_or(|at| at.elapsed() >= AT_MOST_EVERY) {
+            dirty = false;
+            last = Some(Instant::now());
+            let as_of = cache_time(&ctx.state_dir);
+            let item = overview(&follower.states, SystemTime::now(), as_of.as_deref());
+            ctx.publisher.publish(&[item]);
+        }
+    }
+}
