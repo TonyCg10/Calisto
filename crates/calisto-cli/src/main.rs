@@ -1,6 +1,7 @@
 //! `calisto`: asks the session service and prints what it answers.
 
 mod args;
+mod aur;
 mod client;
 mod copy;
 mod offline;
@@ -268,7 +269,7 @@ fn talk(args: &Args) -> Result<(), Failure> {
             }
             Ok(())
         }
-        (Command::CheckConfig | Command::Version | Command::Help, _) => Ok(()),
+        (Command::CheckConfig | Command::Version | Command::Help | Command::Aur(_), _) => Ok(()),
     }
 }
 
@@ -295,6 +296,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::CheckConfig => check_config(args.config.as_deref()),
+        Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(Failure::Client(e)) => fail(&e.to_string()),

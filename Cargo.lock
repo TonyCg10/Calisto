@@ -184,6 +184,7 @@ dependencies = [
 name = "calisto-cli"
 version = "0.1.0"
 dependencies = [
+ "calisto-aur",
  "calisto-core",
  "calisto-proto",
  "calisto-session",

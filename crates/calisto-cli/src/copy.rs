@@ -20,6 +20,11 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   drift                  cambios respecto a la línea base
   watch [ÁREA…]          sigue los cambios de una o varias áreas
   check-config           comprueba el archivo de configuración
+  aur gate               revisa el paquete AUR del directorio actual (lo llama paru)
+  aur review DIR         revisa un paquete AUR sin preguntar ni guardar
+  aur status             paquetes AUR instalados y su última aprobación
+  aur log [PAQUETE]      historial de aprobaciones y compilaciones
+  aur setup              muestra los ajustes de paru; --write los añade, --remove los quita
   version                muestra la versión
   help                   muestra esta ayuda
 
@@ -362,3 +367,162 @@ pub fn status_drift(count: u32, newest: Option<(DriftKind, &str)>) -> String {
 
 pub const NO_STATE_DIR: &str = "no hay directorio de estado: define XDG_STATE_HOME o HOME";
 pub const DRIFT_UNREADABLE: &str = "drift.json ilegible o demasiado grande";
+
+/// Words of `calisto aur`.
+pub mod aur {
+    use calisto_core::aur::{LogEvent, RuleId, Severity};
+
+    pub const LIMIT: &str = "Calisto revisa el empaquetado, no el programa.";
+    pub const NETWORK_NOTE: &str = "Si aceptas, este paquete compilará con red.";
+    pub const NOT_CHECKED: &str =
+        "No se pudo consultar el AUR: mantenedor y antigüedad sin comprobar.";
+    pub const NO_WARNINGS: &str = "  Sin avisos.";
+    pub const WRONG_NAME: &str = "No coincide.";
+    pub const DECLINED: &str = "No se compila.";
+    pub const NO_TERMINAL: &str = "no hay terminal para preguntar; no se compila";
+    pub const NEVER_REVIEWED: &str = "nunca revisado";
+    pub const BUILDS_WITH_NETWORK: &str = "compila con red";
+    pub const NO_FOREIGN: &str = "No hay paquetes AUR ni locales instalados.";
+    pub const EMPTY_LOG: &str = "El historial está vacío.";
+    pub const HEAD_STATUS: [&str; 5] = [
+        "Paquete",
+        "Instalado",
+        "Aprobado",
+        "Avisos aceptados",
+        "Red",
+    ];
+    pub const HEAD_LOG: [&str; 4] = ["Cuándo", "Paquete", "Versión", "Qué"];
+    pub const NO_PACMAN: &str = "no se pudo leer pacman -Qm";
+    pub const MISSING_PKGBUILD: &str = "no hay PKGBUILD en el directorio";
+    pub const MISSING_SRCINFO: &str = "no hay .SRCINFO en el directorio";
+    pub const BAD_NAME: &str = "el nombre del paquete base no es válido";
+    pub const NO_RECORD_PATH: &str = "no hay ruta del registro: define XDG_STATE_HOME o HOME";
+    pub const NO_CONFIG_PATH: &str = "no hay ruta de paru.conf: define XDG_CONFIG_HOME o HOME";
+    pub const NO_PREFIX: &str =
+        "no hay ruta de calisto-makepkg: define CALISTO_PREFIX o HOME con una ruta absoluta";
+
+    pub fn error(what: &str) -> String {
+        format!("calisto aur: {what}")
+    }
+
+    pub fn gate_error(what: &str) -> String {
+        format!("calisto aur gate: {what}")
+    }
+
+    pub fn header(pkgbase: &str, version: &str) -> String {
+        format!("Calisto · revisión de {pkgbase} {version}")
+    }
+
+    pub const fn label(severity: Severity) -> &'static str {
+        match severity {
+            Severity::Serious => "GRAVE",
+            Severity::Mild => "leve",
+        }
+    }
+
+    pub const fn rule_title(rule: RuleId) -> &'static str {
+        match rule {
+            RuleId::MaintainerChanged => "mantenedor distinto",
+            RuleId::SourceHostNew => "servidor de descarga nuevo",
+            RuleId::InstallScriptChanged => "script de instalación cambiado",
+            RuleId::Obfuscation => "código ofuscado",
+            RuleId::NetworkAfterFetch => "usa la red al compilar",
+            RuleId::WritesOutside => "escribe fuera del paquete",
+            RuleId::SrcinfoMismatch => ".SRCINFO distinto del real",
+            RuleId::UnverifiedSource => "fuente sin verificar",
+            RuleId::Stale => "paquete abandonado o reciente",
+            RuleId::FirstReview => "primera revisión",
+        }
+    }
+
+    pub fn maintainer_change(old: Option<&str>, new: Option<&str>) -> String {
+        let name =
+            |m: Option<&str>| m.map_or_else(|| "sin mantenedor".to_owned(), |m| format!("«{m}»"));
+        format!("antes {}, ahora {}", name(old), name(new))
+    }
+
+    pub const NO_PREVIOUS_APPROVAL: &str = "sin aprobación previa";
+    pub const STALE_OUT_OF_DATE: &str = "marcado como desactualizado";
+    pub const STALE_ORPHAN: &str = "sin mantenedor";
+    pub const STALE_YOUNG: &str = "primera subida hace menos de 14 días";
+
+    pub fn mismatch(only_srcinfo: &str, only_sandbox: &str) -> String {
+        format!("solo en .SRCINFO: [{only_srcinfo}]; solo en el sandbox: [{only_sandbox}]")
+    }
+
+    pub fn previous_line(version: &str, date: &str) -> String {
+        format!("Aprobado antes: {version}, el {date}.")
+    }
+
+    pub fn changed_files(files: &[String]) -> String {
+        let list = files.join(", ");
+        if let [_] = files {
+            format!("Cambia 1 archivo: {list}")
+        } else {
+            format!("Cambian {} archivos: {list}", files.len())
+        }
+    }
+
+    pub fn first_review_prompt(pkgbase: &str, version: &str) -> String {
+        format!("Primera revisión de {pkgbase} {version}. Sin avisos. ¿Compilar? [s/N]: ")
+    }
+
+    pub fn serious_prompt(count: usize, pkgbase: &str) -> String {
+        let noun = if count == 1 {
+            "aviso grave"
+        } else {
+            "avisos graves"
+        };
+        format!("Hay {count} {noun}. Escribe «{pkgbase}» para compilar, o Enter para cancelar: ")
+    }
+
+    pub fn retype_prompt(pkgbase: &str) -> String {
+        format!("Escribe «{pkgbase}» para compilar, o Enter para cancelar: ")
+    }
+
+    pub fn mild_prompt(count: usize) -> String {
+        let noun = if count == 1 {
+            "aviso leve"
+        } else {
+            "avisos leves"
+        };
+        format!("Hay {count} {noun}. ¿Compilar? [s/N]: ")
+    }
+
+    pub const fn event(event: LogEvent) -> &'static str {
+        match event {
+            LogEvent::Approved => "aprobado",
+            LogEvent::Declined => "rechazado",
+            LogEvent::Built => "compilado",
+            LogEvent::Refused => "bloqueado",
+            LogEvent::PayloadAccepted => "privilegios aceptados",
+        }
+    }
+
+    // ---- setup ----
+
+    pub const SETUP_INTRO: &str = "Ajustes de paru para pasar por la revisión de Calisto:";
+    pub const SETUP_HINT: &str =
+        "Añádelos con «calisto aur setup --write» o a mano en ~/.config/paru/paru.conf.";
+    pub const SETUP_REMOVE_NOTE: &str =
+        "MinimumReleaseAge = 3d se queda; quítala a mano si no la quieres.";
+    pub const SETUP_NOTHING_TO_REMOVE: &str = "No hay ajustes de Calisto que quitar.";
+    pub const SETUP_NO_FILE: &str = "No hay paru.conf del usuario; nada que quitar.";
+    pub const SETUP_UNCHANGED: &str = "paru.conf ya tiene los ajustes de Calisto.";
+
+    pub fn setup_foreign(key: &str, value: &str) -> String {
+        format!("paru.conf ya define {key} = {value}, que no es de Calisto; no se toca")
+    }
+
+    pub fn setup_written(path: &str) -> String {
+        format!("Escrito {path}")
+    }
+
+    pub fn setup_backup(path: &str) -> String {
+        format!("Copia del original: {path}")
+    }
+
+    pub fn setup_too_big(path: &str) -> String {
+        format!("{path} es demasiado grande o no se puede leer")
+    }
+}

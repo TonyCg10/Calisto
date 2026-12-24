@@ -16,6 +16,8 @@ calisto-proto = { path = "../calisto-proto" }
 calisto-core = { path = "../calisto-core" }
 # The session library: the offline fallback (F1.9) runs its sources in-process.
 calisto-session = { path = "../calisto-session" }
+# The AUR gate (F2): the approval record, the content hash and the AUR lookup behind `calisto aur`.
+calisto-aur = { path = "../calisto-aur" }
 
 # serde and serde_json: the offline reader and the views decode the items of each area.
 serde.workspace = true

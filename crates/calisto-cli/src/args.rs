@@ -13,8 +13,26 @@ pub enum Command {
     Area(Area),
     Watch(Vec<Area>),
     CheckConfig,
+    Aur(AurCommand),
     Version,
     Help,
+}
+
+/// What `calisto aur` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AurCommand {
+    Gate,
+    Review(PathBuf),
+    Status,
+    Log(Option<String>),
+    Setup(SetupMode),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupMode {
+    Show,
+    Write,
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +80,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     let mut help = false;
     let mut version = false;
     let mut words: Vec<String> = Vec::new();
+    let mut setup_flags: Vec<String> = Vec::new();
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -69,6 +88,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "--all" => all = true,
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
+            "--write" | "--remove" => setup_flags.push(arg),
             "--config" => {
                 config = Some(PathBuf::from(
                     args.next().ok_or(ArgsError::MissingValue("--config"))?,
@@ -88,7 +108,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     } else if version {
         Command::Version
     } else {
-        command_of(&words)?
+        command_of(&words, &setup_flags)?
     };
     Ok(Args {
         command,
@@ -98,10 +118,67 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     })
 }
 
-fn command_of(words: &[String]) -> Result<Command, ArgsError> {
-    let Some((first, rest)) = words.split_first() else {
-        return Ok(Command::Status);
+fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError> {
+    let Some((sub, rest)) = rest.split_first() else {
+        return Err(ArgsError::MissingValue("aur"));
     };
+    let stray = |rest: &[String]| rest.first().cloned().map(ArgsError::UnexpectedArgument);
+    if sub != "setup" {
+        if let Some(flag) = setup_flags.first() {
+            return Err(ArgsError::UnexpectedArgument(flag.clone()));
+        }
+    }
+    let command = match sub.as_str() {
+        "gate" | "status" => {
+            if let Some(e) = stray(rest) {
+                return Err(e);
+            }
+            if sub == "gate" {
+                AurCommand::Gate
+            } else {
+                AurCommand::Status
+            }
+        }
+        "review" => match rest {
+            [dir] => AurCommand::Review(PathBuf::from(dir)),
+            [] => return Err(ArgsError::MissingValue("review")),
+            [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+        },
+        "log" => match rest {
+            [] => AurCommand::Log(None),
+            [pkgbase] => AurCommand::Log(Some(pkgbase.clone())),
+            [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+        },
+        "setup" => {
+            if let Some(e) = stray(rest) {
+                return Err(e);
+            }
+            match setup_flags {
+                [] => AurCommand::Setup(SetupMode::Show),
+                [flag] if flag == "--write" => AurCommand::Setup(SetupMode::Write),
+                [flag] if flag == "--remove" => AurCommand::Setup(SetupMode::Remove),
+                [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+                [other] => return Err(ArgsError::UnexpectedArgument(other.clone())),
+            }
+        }
+        other => return Err(ArgsError::UnknownCommand(format!("aur {other}"))),
+    };
+    Ok(Command::Aur(command))
+}
+
+fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsError> {
+    let Some((first, rest)) = words.split_first() else {
+        return match setup_flags.first() {
+            Some(flag) => Err(ArgsError::UnexpectedArgument(flag.clone())),
+            None => Ok(Command::Status),
+        };
+    };
+    if first == "aur" {
+        return aur_of(rest, setup_flags);
+    }
+    if let Some(flag) = setup_flags.first() {
+        return Err(ArgsError::UnexpectedArgument(flag.clone()));
+    }
     if first == "watch" {
         let mut areas = Vec::new();
         for word in rest {
@@ -213,6 +290,36 @@ mod tests {
         assert_eq!(parse("--version").unwrap().command, Command::Version);
         assert_eq!(parse("services --help").unwrap().command, Command::Help);
         assert_eq!(parse("help").unwrap().command, Command::Help);
+    }
+
+    #[test]
+    fn aur_commands_parse() {
+        let aur = |line: &str| parse(line).map(|a| a.command);
+        assert_eq!(aur("aur gate"), Ok(Command::Aur(AurCommand::Gate)));
+        assert_eq!(aur("aur status"), Ok(Command::Aur(AurCommand::Status)));
+        assert_eq!(
+            aur("aur review /tmp/x"),
+            Ok(Command::Aur(AurCommand::Review(PathBuf::from("/tmp/x"))))
+        );
+        assert_eq!(
+            aur("aur log foo"),
+            Ok(Command::Aur(AurCommand::Log(Some("foo".to_owned()))))
+        );
+        assert_eq!(aur("aur log"), Ok(Command::Aur(AurCommand::Log(None))));
+        assert_eq!(
+            aur("aur setup --write"),
+            Ok(Command::Aur(AurCommand::Setup(SetupMode::Write)))
+        );
+        assert_eq!(
+            aur("aur setup"),
+            Ok(Command::Aur(AurCommand::Setup(SetupMode::Show)))
+        );
+        assert!(parse("aur setup --write --remove").is_err());
+        assert!(parse("aur gate --write").is_err());
+        assert!(parse("--write").is_err());
+        assert!(parse("aur").is_err());
+        assert!(parse("aur review").is_err());
+        assert!(parse("aur gate extra").is_err());
     }
 
     #[test]
