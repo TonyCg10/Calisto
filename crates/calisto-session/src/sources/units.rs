@@ -108,10 +108,9 @@ fn listens(connection: &Connection, path: &str) -> Vec<String> {
 }
 
 /// Facts of one manager and its `Wants`/`Requires` map, for the closure from `default.target`.
-fn collect_scope(
-    connection: &Connection,
-    scope: Scope,
-) -> Result<(Vec<UnitFacts>, BTreeMap<String, Vec<String>>), SourceError> {
+type ScopeFacts = (Vec<UnitFacts>, BTreeMap<String, Vec<String>>);
+
+fn collect_scope(connection: &Connection, scope: Scope) -> Result<ScopeFacts, SourceError> {
     let started = Instant::now();
     let loaded = list_units(connection)?;
     let files = list_unit_files(connection)?;

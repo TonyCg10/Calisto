@@ -18,7 +18,7 @@ const MAX_APPS: usize = 256;
 
 fn list(connection: &Connection, table: &str) -> Result<Vec<String>, zbus::Error> {
     let reply = connection.call_method(Some(STORE), PATH, Some(STORE), "List", &(table,))?;
-    Ok(reply.body().deserialize::<Vec<String>>()?)
+    reply.body().deserialize::<Vec<String>>()
 }
 
 fn lookup(

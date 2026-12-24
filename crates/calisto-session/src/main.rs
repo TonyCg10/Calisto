@@ -64,7 +64,7 @@ fn main() -> ExitCode {
     }
     let sources = sources(&config);
     // SIGTERM's default action ends the process; the cgroup kill reaps any child.
-    let _service = match Service::start(&path, sources, config, state) {
+    let _service = match Service::start(&path, sources, &config, &state) {
         Ok(service) => service,
         Err(e) => {
             eprintln!("calisto-session: {e}");

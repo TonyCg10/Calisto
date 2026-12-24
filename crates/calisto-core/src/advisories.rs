@@ -124,9 +124,8 @@ pub fn findings(
             };
             let fixed = match &group.fixed {
                 None if vulnerable => None,
-                None => continue,
                 Some(fix) if vercmp(version, fix).is_lt() => Some(bound_text(fix)),
-                Some(_) => continue,
+                None | Some(_) => continue,
             };
             let (kinds, kinds_more) = bound_list(
                 Some(&group.kind)

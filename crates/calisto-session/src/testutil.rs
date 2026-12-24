@@ -41,8 +41,8 @@ pub(crate) fn start(sources: Vec<Box<dyn Source>>) -> (TempDir, Service) {
     let service = Service::start(
         &tmp.path().join("s.sock"),
         sources,
-        Config::default(),
-        tmp.path().join("state"),
+        &Config::default(),
+        &tmp.path().join("state"),
     )
     .expect("service starts");
     (tmp, service)

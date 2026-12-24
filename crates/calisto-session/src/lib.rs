@@ -95,8 +95,8 @@ impl Service {
     pub fn start(
         path: &Path,
         sources: Vec<Box<dyn Source>>,
-        config: Config,
-        state_dir: PathBuf,
+        config: &Config,
+        state_dir: &Path,
     ) -> Result<Service, SocketError> {
         let BoundSocket { listener, identity } = socket::bind(path)?;
         let (tx, rx) = mpsc::channel();
@@ -118,7 +118,7 @@ impl Service {
                 config: config.clone(),
                 publisher: publisher.clone(),
                 shutdown: Arc::clone(&shutdown),
-                state_dir: state_dir.clone(),
+                state_dir: state_dir.to_owned(),
             }));
         }
         for area in Area::ALL.into_iter().filter(|area| !covered.contains(area)) {

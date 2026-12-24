@@ -44,7 +44,7 @@ mod tests {
 
     fn unit(name: &str, scope: Scope, at_boot: bool, description: &str) -> ServiceItem {
         ServiceItem {
-            key: format!("{name}"),
+            key: name.to_string(),
             unit: name.to_owned(),
             scope,
             description: description.to_owned(),

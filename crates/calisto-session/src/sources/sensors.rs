@@ -1,4 +1,4 @@
-//! Area `sensors`: PipeWire streams reading a microphone, camera or screen, and v4l2 holders.
+//! Area `sensors`: `PipeWire` streams reading a microphone, camera or screen, and `v4l2` holders.
 
 use super::SourceError;
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ pub fn restart_delay(attempt: u32) -> Duration {
         .min(RESTART_LAST)
 }
 
-/// Own processes holding `/dev/video*` open, as `(pid, device)`, except PipeWire's own.
+/// Own processes holding `/dev/video*` open, as `(pid, device)`, except `PipeWire`'s own.
 #[must_use]
 pub fn video_holders(proc_root: &Path, uid: u32) -> Vec<(u32, String)> {
     let mut holders = Vec::new();
@@ -88,7 +88,7 @@ fn app_of_use(sensor: &SensorUse, proc_root: &Path) -> (AppRef, Option<u32>) {
     (app, sensor.pid)
 }
 
-/// Items for the PipeWire uses and the v4l2 holders; `since` is the first time a key was seen.
+/// Items for the `PipeWire` uses and the `v4l2` holders; `since` is the first time a key was seen.
 fn build_items(
     uses: &[SensorUse],
     holders: &[(u32, String)],

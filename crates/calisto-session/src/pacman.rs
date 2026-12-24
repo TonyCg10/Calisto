@@ -11,12 +11,12 @@ const OUTPUT_CAP: usize = 4 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 
 fn pacman(args: &[&str]) -> Result<Output, ChildError> {
-    let mut argv = vec!["pacman"];
-    argv.extend_from_slice(args);
+    let mut command = vec!["pacman"];
+    command.extend_from_slice(args);
     let never = AtomicBool::new(false);
     run_child_output(
         &ChildSpec {
-            argv: &argv,
+            argv: &command,
             stdout_cap: OUTPUT_CAP,
             deadline: DEADLINE,
         },

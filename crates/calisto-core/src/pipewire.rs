@@ -1,4 +1,4 @@
-//! PipeWire graph from `pw-dump` objects: which streams read a microphone, camera or screen.
+//! `PipeWire` graph from `pw-dump` objects: which streams read a microphone, camera or screen.
 
 use std::collections::HashMap;
 

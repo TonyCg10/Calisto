@@ -277,6 +277,7 @@ pub enum Stored<T> {
 }
 
 /// Reads a JSON state file (at most 4 MiB). A bad file is renamed to `<name>.broken`.
+#[must_use]
 pub fn read_state<T: DeserializeOwned>(path: &Path) -> Stored<T> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,

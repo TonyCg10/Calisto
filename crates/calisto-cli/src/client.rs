@@ -185,8 +185,13 @@ mod tests {
     fn hello_get_and_subscribe_against_a_live_service() {
         let tmp = Tmp::new("live");
         let socket = tmp.0.join("calisto.sock");
-        let service =
-            Service::start(&socket, Vec::new(), Config::default(), tmp.0.join("state")).unwrap();
+        let service = Service::start(
+            &socket,
+            Vec::new(),
+            &Config::default(),
+            &tmp.0.join("state"),
+        )
+        .unwrap();
         service.publisher().disabled(Area::Drift);
 
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {

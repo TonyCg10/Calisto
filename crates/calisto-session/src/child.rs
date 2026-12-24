@@ -61,14 +61,14 @@ pub struct Output {
 }
 
 fn spawn_child(argv: &[&str]) -> Result<(Child, Receiver<Vec<u8>>), ChildError> {
-    let Some((program, args)) = argv.split_first() else {
+    let Some((program, rest)) = argv.split_first() else {
         return Err(ChildError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
             "empty argv",
         )));
     };
     let mut child = Command::new(program)
-        .args(args)
+        .args(rest)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

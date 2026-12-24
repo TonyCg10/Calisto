@@ -298,10 +298,10 @@ fn run(
     while !shutdown.load(Ordering::Acquire) {
         let changed = follower.poll(POLL);
         let now = now_secs();
-        let mut notices = noticer.flush(now);
+        let mut outgoing = noticer.flush(now);
         for area in changed {
             if let Some((state, items)) = follower.states.get(&area) {
-                notices.extend(noticer.observe(area, *state, items, now));
+                outgoing.extend(noticer.observe(area, *state, items, now));
             }
         }
         if let Some(stored) = noticer.take_dirty() {
@@ -309,7 +309,7 @@ fn run(
                 warn(&format!("{} not written: {error}", path.display()));
             }
         }
-        for notice in &notices {
+        for notice in &outgoing {
             bus.send(notice);
         }
     }
@@ -320,6 +320,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[allow(clippy::needless_pass_by_value)] // call sites pass json! literals
     fn finding(key: &str, fixed: Value) -> Value {
         json!({"key": key, "package": "openssl", "installed": "3.0-1", "fixed": fixed,
                "severity": "high", "kinds": [], "advisories": [], "source": "arch_tracker",

@@ -276,8 +276,8 @@ mod tests {
         fs::create_dir_all(root.join("sub")).expect("dirs");
         let plain = root.join("plain");
         let suid = root.join("sub/su");
-        let sgid = root.join("sgid");
-        for (path, mode) in [(&plain, 0o755), (&suid, 0o4755), (&sgid, 0o2755)] {
+        let setgid = root.join("sgid");
+        for (path, mode) in [(&plain, 0o755), (&suid, 0o4755), (&setgid, 0o2755)] {
             fs::write(path, b"x").expect("file");
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
         }
@@ -288,8 +288,8 @@ mod tests {
         fs::set_permissions(outside.join("hidden"), fs::Permissions::from_mode(0o4755))
             .expect("mode");
         symlink(&outside, root.join("dirlink")).expect("dirlink");
-        let found = scan_setuid(&[root.clone()], 100);
-        let expected: BTreeSet<String> = [&suid, &sgid]
+        let found = scan_setuid(std::slice::from_ref(&root), 100);
+        let expected: BTreeSet<String> = [&suid, &setgid]
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();

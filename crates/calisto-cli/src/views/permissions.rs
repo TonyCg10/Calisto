@@ -6,11 +6,12 @@ use super::{Cell, RenderOptions, Style, app_name, table};
 use crate::copy;
 
 fn value(item: &PermissionItem) -> String {
-    let mut text = item.value.join(", ");
+    let text = item.value.join(", ");
     if item.value_more > 0 {
-        text.push_str(&format!(" +{}", item.value_more));
+        format!("{text} +{}", item.value_more)
+    } else {
+        text
     }
-    text
 }
 
 fn rows(items: &[&PermissionItem]) -> Vec<Vec<Cell>> {
