@@ -1,0 +1,6 @@
+[
+  {"id": 34, "type": "PipeWire:Interface:Client", "info": {"props": {"application.name": "Chat", "application.process.id": 209, "application.process.binary": "chat", "pipewire.access.portal.app_id": "com.example.Chat"}}},
+  {"id": 41, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Audio/Source", "node.name": "mic.example"}}},
+  {"id": 53, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Input/Audio", "client.id": 34, "node.name": "chat.input"}}},
+  {"id": 63, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 41, "input-node-id": 53, "state": "active"}}
+]

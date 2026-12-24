@@ -1,0 +1,6 @@
+[
+  {"id": 30, "type": "PipeWire:Interface:Client", "info": {"props": {"application.name": "Voice", "application.process.id": 4242, "application.process.binary": "voicechat"}}},
+  {"id": 40, "type": "PipeWire:Interface:Node", "info": {"state": "suspended", "props": {"media.class": "Video/Source", "node.name": "camera.example", "node.description": "Example camera"}}},
+  {"id": 41, "type": "PipeWire:Interface:Node", "info": {"state": "suspended", "props": {"media.class": "Audio/Source", "node.name": "mic.example", "node.description": "Example microphone"}}},
+  {"id": 42, "type": "PipeWire:Interface:Node", "info": {"state": "idle", "props": {"media.class": "Audio/Sink", "node.name": "speakers.example"}}}
+]

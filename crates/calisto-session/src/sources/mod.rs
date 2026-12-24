@@ -4,6 +4,8 @@ use calisto_core::Config;
 
 use crate::Source;
 
+pub mod sensors;
+
 /// Sources for this configuration. Each area chunk adds its line below; an area with no
 /// source is reported `unavailable` rather than left `starting`.
 #[must_use]
@@ -15,7 +17,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // vulnerabilities: advisories (security tracker, arch-audit-style matching)
     // drift:       baseline and setuid scan
     // overview:    folds the others; added last
-    Vec::new()
+    vec![Box::new(sensors::SensorsSource)]
 }
 
 #[cfg(test)]
