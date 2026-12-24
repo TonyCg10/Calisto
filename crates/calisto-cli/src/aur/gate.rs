@@ -184,6 +184,14 @@ fn ask(g: &Gathered, t: &mut Terminal) -> io::Result<bool> {
         if g.aur.is_none() {
             put(&mut t.output, &format!("{}\n", copy::aur::NOT_CHECKED))?;
         }
+        // No warning, but the first time is when to see where the package downloads from.
+        let hosts: Vec<String> = source_hosts(g).iter().map(|h| report::clean(h)).collect();
+        if !hosts.is_empty() {
+            put(
+                &mut t.output,
+                &format!("{}\n", copy::aur::downloads_from(&hosts)),
+            )?;
+        }
         put(
             &mut t.output,
             &copy::aur::first_review_prompt(&name, &version),
@@ -230,13 +238,16 @@ fn log_detail(g: &Gathered) -> String {
         .join(",")
 }
 
-fn approval_of(g: &Gathered, dir: &Path, env: &Env) -> Approval {
-    let hosts: BTreeSet<String> = g
-        .srcinfo
+fn source_hosts(g: &Gathered) -> BTreeSet<String> {
+    g.srcinfo
         .sources
         .iter()
         .filter_map(|s| s.host.clone())
-        .collect();
+        .collect()
+}
+
+fn approval_of(g: &Gathered, dir: &Path, env: &Env) -> Approval {
+    let hosts = source_hosts(g);
     let accepted: BTreeSet<RuleId> = g.warnings.iter().map(|w| w.rule).collect();
     Approval {
         pkgbase: g.pkgbase.clone(),
@@ -451,7 +462,8 @@ mod tests {
         assert_eq!(run_gate(&env(&f, &fetch, &stop), Some(t)), EXIT_APPROVED);
         assert_eq!(
             said(&sink),
-            "Primera revisión de example-bin 2.4.1-1. Sin avisos. ¿Compilar? [s/N]: "
+            "Descarga de: downloads.example.net\n\
+             Primera revisión de example-bin 2.4.1-1. Sin avisos. ¿Compilar? [s/N]: "
         );
         let record = load_record(&f.record);
         assert_eq!(

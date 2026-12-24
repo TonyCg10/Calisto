@@ -156,7 +156,10 @@ fn path_kind(path: &str) -> Option<PayloadKind> {
         "usr/share/dbus-1/system.d/",
     ]) {
         Some(PayloadKind::DbusSystemService)
-    } else if ends_with_any(path, &[".ko", ".ko.zst", ".ko.xz", ".ko.gz"]) {
+    } else if ends_with_any(path, &[".ko", ".ko.zst", ".ko.xz", ".ko.gz"])
+        // A depmod override decides which module the kernel loads in place of its own.
+        || path.starts_with("usr/lib/depmod.d/")
+    {
         Some(PayloadKind::KernelModule)
     } else if is_dkms_conf(path) {
         Some(PayloadKind::Dkms)
@@ -229,6 +232,11 @@ mod tests {
                 PayloadKind::KernelModule,
             ),
             ("-rw-r--r--", "usr/src/a-1.0/dkms.conf", PayloadKind::Dkms),
+            (
+                "-rw-r--r--",
+                "usr/lib/depmod.d/a.conf",
+                PayloadKind::KernelModule,
+            ),
             ("-rw-r--r--", "etc/a.conf", PayloadKind::EtcFile),
             ("-rw-r--r--", ".INSTALL", PayloadKind::InstallScriptlet),
         ];

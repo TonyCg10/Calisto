@@ -489,6 +489,10 @@ pub mod aur {
         }
     }
 
+    pub fn downloads_from(hosts: &[String]) -> String {
+        format!("Descarga de: {}", hosts.join(", "))
+    }
+
     pub fn first_review_prompt(pkgbase: &str, version: &str) -> String {
         format!("Primera revisión de {pkgbase} {version}. Sin avisos. ¿Compilar? [s/N]: ")
     }
