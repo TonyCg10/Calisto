@@ -293,7 +293,8 @@ speak its newest.
 | F2 | Area `reviews`, added to version 1 while it is a draft (section 7) |
 | F3 | Actions: `act` with `dry_run`, `undo`, area `journal`. First action kinds: edit and reset a Flatpak override, set or delete a portal permission, acknowledge a drift item |
 | F4 | Version 3 ([PROTOCOL-V3.md](PROTOCOL-V3.md)): areas `connections` and `destinations`, an `app` filter on `get` and `subscribe`, actions `connection_notify` and `destination_ack`, `listeners` with `full` attribution while `calistod` answers |
-| F5 | Areas `profiles` and `appimages`; actions to create and edit a profile and to install, update and roll back an AppImage |
+| F5-A | Version 4 for now ([PROTOCOL-V4.md](PROTOCOL-V4.md); the number is fixed when the phase merges, because F6 and F8 add versions first): areas `profiles` and `profile_candidates`; actions to create, edit and remove a profile and to set the panic flag |
+| F5-B | Area `appimages`; actions to install, update and roll back an AppImage; later |
 | F6 | Actions on units: disable, mask, stop, with the dependent units in the dry run |
 | F7 | Network rules on the system socket, with the confirmation window; mode `enforce` |
 | F8 | Areas `scans` and `quarantine`; actions to scan, quarantine and restore |

@@ -19,13 +19,14 @@ F0 Documents (done)
           -> F6 First actions                  0.6
       -> F4 calistod: see the network          0.4
           -> F7 Block the network              0.7
-      -> F5 Run isolated, AppImage             0.5
+      -> F5-A Run isolated                     0.5
+          -> F5-B AppImage, on top of A
           -> F9 Mark isolated windows (niri fork)
       -> F8 Antivirus                          0.8
   -> 1.0: every area delivered, protocol frozen, threat model reviewed
 ```
 
-The numbers give the intended order. F2, F4, F5 and F8 depend only on F1, so
+The numbers give the intended order. F2, F4, F5-A and F8 depend only on F1, so
 the author may reorder them.
 
 ## F0: Documents
@@ -188,38 +189,60 @@ attribution.
   the resolved name.
 - The security review of this phase runs three rounds.
 
-## F5: Run isolated, AppImage (0.5)
+## F5-A: Run isolated (0.5)
+
+**Status:** built on branch `f5-isolate`, not merged. Design, plan and evidence:
+`docs/superpowers/specs/2026-12-25-f5-isolate-design.md`, `docs/superpowers/plans/2026-12-25-f5a-calisto-0.5.md`,
+`docs/evidence/2026-12-f5a.md`. The profile editor in Barita is a delivery of the Celestina repository.
 
 ### Outcome
 
-An application from the AUR or an AppImage runs with a profile that names
-its network, files, devices and portals, and an AppImage installs, updates
-and rolls back without ever executing its own extractor.
+An application runs with a profile that names its network, files, devices and
+portals, and `calisto panic` starts every application unprofiled again.
 
 ### In
 
 - A spike first (D7): an identity the portals accept for a bubblewrap
-  sandbox, with the file chooser and the camera portal working. Its report
-  decides the launcher's shape.
+  sandbox. Done 2026-12-24: option B, a Flatpak-compatible identity.
 - `calisto-run`, the profile model, launcher entries, the security-context
-  connection.
-- The AppImage reader, signature check with a pinned key, integration,
-  update, rollback.
-- Areas `profiles` and `appimages` and their actions; the profile editor in
-  Barita, sharing the Flatpak screen's categories.
+  connection, file arguments through the document portal.
+- Areas `profiles` and `profile_candidates` and their actions, `calisto
+  perfil …`, `calisto panic`; protocol version 4 for now.
+- The profile editor in Barita, sharing the Flatpak screen's categories.
 
 ### Out
 
 - Profiles for the distribution's own packages by default. The person adds
   one per application.
-- AppImage payload formats other than squashfs, until one is needed.
+- Applications that need X11, and a seccomp filter.
+- AppImage (F5-B).
 
 ### Exit
 
 - A fixture application inside a profile cannot read a file outside its
-  paths, cannot connect when `network` is off, and cannot use a privileged
-  Wayland protocol.
+  paths, cannot connect when `network` is off, cannot create a user namespace
+  and cannot use a privileged Wayland protocol.
 - `calisto panic` makes every launcher start its application unprofiled.
+- The security review of this phase runs three rounds.
+
+## F5-B: AppImage
+
+**Status:** not designed. It is designed after F5-A, on top of it.
+
+### Outcome
+
+An AppImage installs, updates and rolls back without ever executing its own
+extractor, and runs in a profile.
+
+### In
+
+- The AppImage reader, signature check with a pinned key, integration,
+  update, rollback.
+- Area `appimages` and its actions.
+
+### Out
+
+- AppImage payload formats other than squashfs, until one is needed.
 
 ## F6: First actions on services and permissions (0.6)
 

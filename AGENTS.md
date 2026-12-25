@@ -51,8 +51,8 @@ Read when the trigger applies, before acting on that matter:
 
 ## Checks
 
-The workspace has six crates (`calisto-proto`, `calisto-core`, `calisto-session`, `calisto-cli`,
-`calisto-aur`, `calistod`); none needs clang or root to build or test. The kernel programs in `bpf/`
+The workspace has seven crates (`calisto-proto`, `calisto-core`, `calisto-session`, `calisto-cli`,
+`calisto-aur`, `calisto-run`, `calistod`); none needs clang or root to build or test. The kernel programs in `bpf/`
 build with `scripts/build-bpf.sh` (clang, `llvm-objdump`, `/usr/include/bpf`) and `calistod --features embed`
 needs that object (`scripts/install.sh` does both). Run:
 
@@ -61,6 +61,10 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+`cargo test` builds `crates/calisto-run/examples/calisto-probe.rs`, the fixture of the box exit tests. Those
+tests need `bwrap` with user namespaces and skip with a message without it. `CALISTO_WAYLAND_TEST=1` adds the
+Wayland exit test against the running compositor; it opens no window.
 
 While working on a chunk, run only `cargo check -p <crate>` and
 `cargo test -p <crate> <filter>`; the three commands above run once per

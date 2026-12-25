@@ -141,6 +141,14 @@ The design keeps those two apart.
 | Quarantine | A restore puts malware back; a move loses a file | Restore is an explicit action that names the detection; a move across filesystems verifies the copy before it removes the source |
 | Actions (F3) | A process with the user's uid drives `act` to widen an application's permissions | It could already write the override files and call the permission store; `act` adds no privilege. Inputs are bounded and validated, every path is built by Calisto, a symlink or a non-regular file is refused, and `[actions] enabled = false` or the kill switch turns it off |
 | Action journal | The journal holds past override contents | Mode 0600 in a 0700 directory, newest 256 records keep contents; the files hold only what the user's own override files held |
+| Isolated application (F5) identity | Unsandboxed code of the user forges `/.flatpak-info` or the portal grants of a profile's id | Accepted: it is the user's uid (section 5). Inside the box `--disable-userns` stops a nested namespace from forging one, and `--new-session` stops `TIOCSTI` |
+| Isolated application, X11 | An X11 client reads other windows | X11 is never offered; an application that needs it gets no profile and the verdict names the rule |
+| Isolated application, sound | A box with sound records the microphone | Granted on purpose: the `pulse` socket carries the microphone stream (measured in F5, a box with only that socket recorded the default source). The sound label says so; the PipeWire socket is never bound |
+| Isolated application, granted paths | A granted directory holds more than the person thought | The application owns what a granted path holds; the home, `~/.ssh`, `~/.gnupg`, the keyring and Calisto's directories cannot be granted, and a symlink is judged by its target |
+| Profile files | A hand edit or `calisto-run --sin-perfil` widens or removes a box | Allowed on purpose: a profile never stops its owner. The file is validated at each launch, a hand-edited file is marked, and a change never reaches a running instance |
+| Isolated application, system calls | No seccomp filter filters the box's calls | Not mitigated in F5 (needs a BPF builder dependency). Namespaces, `--disable-userns` and `--new-session` cover forged identities and `TIOCSTI`; the kernel attack surface stays that of any unprivileged process |
+| Forwarded files | A file passed as an argument stays reachable | It enters the document store for the profile's id, read-write, until the person removes it; the box sees that file only |
+| Launcher process | A `SIGKILL` of `calisto-run` leaves its runtime directory | The box dies with it (`--die-with-parent`); the directory holds sockets on tmpfs and goes at logout |
 | Journal and baselines | Tampering hides a change or forges an undo | Files of the user are only as strong as the uid (section 5); the system journal sits under root |
 
 ## 7. Invariants

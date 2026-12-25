@@ -3,7 +3,7 @@ set -eu
 
 # install.sh: build Calisto in release, install it, then drop the build tree.
 #
-# Installs calisto, calisto-session and calisto-makepkg into $CALISTO_PREFIX/bin (default
+# Installs calisto, calisto-session, calisto-makepkg and calisto-run into $CALISTO_PREFIX/bin (default
 # ~/.local) and the user unit into $XDG_CONFIG_HOME/systemd/user. Each binary
 # goes through a temporary file and a rename, so a running service keeps its
 # open binary until it restarts. This script never enables, starts or restarts
@@ -50,7 +50,7 @@ install_file() {
     echo ">> installed $3" >&2
 }
 
-for name in calisto calisto-session calisto-makepkg; do
+for name in calisto calisto-session calisto-makepkg calisto-run; do
     install_file 0755 "$repo_root/target/release/$name" "$prefix/bin/$name"
 done
 install_file 0644 "$repo_root/contrib/systemd/calisto-session.service" \

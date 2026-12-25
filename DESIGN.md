@@ -279,22 +279,66 @@ screen edits both kinds:
 | `portals` | Camera, microphone, screen cast, file chooser, notifications |
 | `bus` | Session bus names the application may talk to |
 
-`calisto-run` composes bubblewrap, xdg-dbus-proxy and the
-`wp-security-context-v1` Wayland protocol. niri then treats the client as
-restricted and denies it the privileged protocols (screen copy among them).
-Camera and microphone reach the application through the portals, never
-through a raw device or the PipeWire socket, unless the profile grants them.
+A profile file is `<name>.toml` with `[shared]`, `[sockets]`, `[devices]`,
+`[filesystems]`, `[appearance]`, `[portals]` and `[bus]`; the name matches
+`[a-z0-9][a-z0-9-]{0,62}` and the id is `org.calisto.run.<name>`, never a
+Flatpak id. The schema is strict: an unknown key, a wrong type or
+`wayland = false` refuses the profile. `exec` is an absolute path with its
+fixed arguments, taken from the entry's `Exec`; an entry whose `Exec` is a
+shell line gets no profile. Filesystem keys are `xdg-*` names, `~/…` or
+absolute paths, each `ro` or `rw`; the home, its ancestors, `/proc`, `/sys`,
+`/dev`, `/run`, `/etc`, the runtime directory, `~/.ssh`, `~/.gnupg`, the
+keyring, Calisto's own directories, the autostart, systemd and applications
+directories and the shell's rc files are refused, and a symlink is resolved
+once and judged by its target. A person may edit the file by hand; the session
+keeps the SHA-256 of what it wrote and calls any other file hand-edited. A
+change never reaches a running instance.
 
-The portals identify Flatpak applications. Giving a bubblewrap sandbox an
-identity they accept is the open risk of this area; F5 starts with a spike
-(D7).
+`calisto-run <name> -- <exec> [args]` builds the box:
 
-Calisto writes its launcher entries under
-`$XDG_DATA_HOME/applications/`, which shadow the system entries. Deleting an
-entry removes the isolation for that application.
+- **Shape.** bubblewrap with new user, pid, ipc, uts and cgroup namespaces,
+  a new network namespace unless `network` is on, `--disable-userns`,
+  `--die-with-parent`, `--new-session` and a cleared environment. No seccomp
+  filter (THREAT_MODEL.md 6). `/usr`, `/opt` and `/etc` are read-only; `/tmp`,
+  `/var/tmp` and `/run` are tmpfs. `$HOME` is the profile's own home
+  (`$XDG_DATA_HOME/calisto/homes/<id>/`), bound at the real path; granted paths
+  sit at their host paths on top of it. «Tu apariencia» adds fonts, icons,
+  cursor and GTK/Qt theme files read-only. The GPU is `/dev/dri/renderD*`,
+  never `card*`; sound is the `pulse` socket, never the PipeWire socket, and
+  it includes the microphone.
+- **Identity and bus.** A `/.flatpak-info` naming the profile's id and a
+  `bwrapinfo.json` under `$XDG_RUNTIME_DIR/.flatpak/<instance>/` make the
+  portals accept the box as an application (D7, option B). The box sees only
+  an xdg-dbus-proxy socket, which filters per portal interface; the profile's
+  `portals` list is what the proxy lets through.
+- **Portals offered:** file chooser, camera, screenshot, screen cast,
+  notifications, open URI. Background, location and the rest are shown grey
+  with the reason.
+- **Wayland.** `calisto-run` binds `wp_security_context_manager_v1` and
+  listens on its own socket, so niri marks the client restricted and withholds
+  the privileged protocols. The context lives until the box exits. A
+  compositor without the global refuses the launch.
+- **Files.** An argument that is an existing local file or a `file://` URI
+  goes into the document portal for the profile's id and is replaced by its
+  path under `$XDG_RUNTIME_DIR/doc/`. The box gets that file only.
+- **X11.** Not offered. An entry that forces X11 in `Exec`, or whose binary
+  links `libX11` and no Wayland or toolkit library, gets no profile; the
+  verdict names the rule.
+- **Refusal.** A launch that cannot start the box shows a notice with
+  «Abrir sin perfil esta vez» and «Ver en Barita» and starts nothing else.
+  `calisto-run --sin-perfil` starts the command unprofiled on purpose.
 
-Integrate bubblewrap, xdg-dbus-proxy and the portals. Write the launcher and
-the profile model. Bubblejail is the design reference, not a dependency.
+Calisto writes two launcher files per profile under
+`$XDG_DATA_HOME/applications/`: `org.calisto.run.<name>.desktop`, the menu
+entry whose `Exec` is `calisto-run`, and a hiding `<entry>.desktop` with
+`Hidden=true` that shadows the system entry. A person's own `<entry>.desktop`
+is copied to the state directory first and restored on undo. Calisto never
+writes `mimeapps.list`; the profile item shows the `xdg-mime default` line.
+Removing a profile keeps its home.
+
+Integrate bubblewrap, xdg-dbus-proxy, the document portal and the portals.
+Write the launcher and the profile model. Bubblejail is the design
+reference, not a dependency.
 
 ### 6.4 Permissions
 
@@ -419,8 +463,8 @@ Every area names applications the same way. Calisto resolves an identity in
 this order and reports which rule matched:
 
 1. Flatpak: the scope `app-flatpak-<id>-<n>.scope`.
-2. Calisto profile: the scope `app-calisto-<id>-<n>.scope` that `calisto-run`
-   creates.
+2. Calisto profile: the scope `app-calisto-<id>-<instance>.scope` that
+   `calisto-run` creates.
 3. Desktop application: the scope `app-<id>-<n>.scope`.
 4. Service: the system or user unit that owns the cgroup.
 5. Fallback: the executable path and the package that owns it.
@@ -430,6 +474,13 @@ Celestina's shell starts applications with `setsid` today, so they share the
 shell's cgroup and fall to rule 5. A small Celestina change (F3) fixes that;
 until then per-application network rules for unsandboxed applications are
 unreliable and the views say so.
+
+Celestina already starts every entry in `app-<id>-<n>.scope`, so a profiled
+launch begins in `app-org.calisto.run.<name>-<n>.scope`. `calisto-run` asks the
+user manager for a transient scope and moves itself, and with it the box, into
+`app-calisto-<id>-<instance>.scope`. If that call fails the launch goes on in
+the launcher's scope and the application is named by rule 3: a missing scope
+costs attribution, never the launch.
 
 `calistod` (F4) applies the same order to the cgroup path of each event and to
 the executable it resolves itself, but it cannot read desktop files of a home
@@ -460,28 +511,43 @@ example `app-niri-sh-<n>.scope`).
 
 **Undo.** Each service keeps an append-only journal: the action, its inverse
 and its state. `calisto undo <id>` and `calisto undo --all` replay inverses.
-`calisto panic` deletes the nftables table and sets a flag that makes
-`calisto-run` start applications without their profiles. Both commands work
-with the services stopped. The manual equivalents:
+`calisto panic` writes the flag `$XDG_STATE_HOME/calisto/panic`, which makes
+`calisto-run` start every application without its profile; `calisto panic
+--off` removes it. From F7 the same command also deletes the nftables table.
+`calisto-run` reads the flag and nothing else, so panic and undo work with
+the services stopped. The manual equivalents:
 
 ```sh
 sudo nft delete table inet calisto
 sudo systemctl disable --now calistod
 systemctl --user disable --now calisto-session
 systemctl unmask <unit>
-rm ~/.local/share/applications/calisto-*.desktop
+rm ~/.local/share/applications/org.calisto.run.*.desktop
+grep -l '^X-Calisto-Hides=' ~/.local/share/applications/*.desktop | xargs -r rm
+rm $XDG_STATE_HOME/calisto/panic   # lifts panic by hand
 ```
+
+The second `rm` line also drops an own entry Calisto replaced;
+`calisto undo --all` restores it.
 
 ## 9. Storage
 
 | Path | Content |
 |---|---|
 | `$XDG_CONFIG_HOME/calisto/config.toml` | The user's settings; never created by Calisto |
-| `$XDG_CONFIG_HOME/calisto/profiles/` | Application profiles |
+| `$XDG_CONFIG_HOME/calisto/profiles/<name>.toml` | Application profiles, mode 0600 |
 | `$XDG_STATE_HOME/calisto/` | Drift baselines, the AUR approval record (`aur/approvals.json`), acknowledged drift keys (`drift-acks.json`) |
 | `$XDG_STATE_HOME/calisto/journal/` | The action journal: one `j-NNNNNN.json` per change, mode 0600 in a 0700 directory, with the previous and written contents of what the change touched |
 | `$XDG_DATA_HOME/flatpak/overrides/` | Flatpak overrides: the only files outside Calisto's directories that F3 writes, one change at a time and only on request |
+| `$XDG_DATA_HOME/applications/org.calisto.run.<name>.desktop` and the hiding `<entry>.desktop` | The launcher files of a profile; the second shadows the system entry |
+| `$XDG_DATA_HOME/calisto/homes/<id>/` | A profile's own home, mode 0700; removing the profile keeps it |
 | `$XDG_DATA_HOME/calisto/` | AppImage versions, quarantine |
+| `$XDG_STATE_HOME/calisto/panic` | The panic flag |
+| `$XDG_STATE_HOME/calisto/profiles.json` | SHA-256 of each profile file the session last wrote |
+| `$XDG_STATE_HOME/calisto/run/<name>.json` | The last failed launch of a profile (`at`, `reason`) |
+| `$XDG_STATE_HOME/calisto/prior/<id>.desktop` | Copy of the person's own entry that a hiding file replaced, for undo |
+| `$XDG_RUNTIME_DIR/calisto/<instance>/` | A running box's sockets; removed on exit |
+| `$XDG_RUNTIME_DIR/.flatpak/<instance>/bwrapinfo.json` | The box's identity record; removed on exit |
 | `$XDG_CONFIG_HOME/paru/paru.conf` | Two `[bin]` keys and `MinimumReleaseAge`, only on `calisto aur setup --write`, with a `.calisto-backup` copy; paru keeps its own clones |
 | `$XDG_RUNTIME_DIR/calisto.sock` | Session socket |
 | `/etc/calisto/calistod.toml`, `/etc/calisto/disabled` | System settings, the kill switch |
@@ -537,3 +603,10 @@ Approved by the author on 2026-12-24.
 | D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
 | D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |
 | D15 | What the session relays | `listeners` unchanged except display names; `connections` and `destinations` are built in the session from `calistod`'s raw area | Naming applications in `calistod`: it would read desktop files of the home and run `pacman` |
+| D16 | Deliveries of F5 | Two: A runs isolated (0.5), B is AppImage on top of it | One: the AppImage half has no real file to try and doubles the review surface |
+| D17 | A new profile | Own empty home; no network, GPU, sound or devices; restricted Wayland; file chooser and notifications | Own home plus guessed folders ticked; templates per kind |
+| D18 | Launcher files | Menu entry `<id>.desktop` plus a hiding `<entry>.desktop`; the person's own entry is kept for undo | One same-name file: the portal's access dialog finds no `<id>.desktop` |
+| D19 | A box that cannot start | Refuse with a one-click «Abrir sin perfil esta vez»; `calisto panic` makes every launcher start unprofiled | Fall back unprofiled on its own; a partial profile |
+| D20 | GPU and sound | `renderD*` only; the `pulse` socket only, labelled as including the microphone | Whole `/dev/dri`; the native PipeWire socket |
+| D21 | X11 | Not offered: an app that needs it gets no profile | Offered as a broad grant |
+| D22 | Portals | Filtered per interface in xdg-dbus-proxy; the profile's list is enforced | The whole `org.freedesktop.portal.Desktop` name, as Flatpak |

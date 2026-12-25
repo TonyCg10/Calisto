@@ -21,8 +21,8 @@ the phases.
 
 ## Installing from the AUR through Calisto
 
-`scripts/install.sh` installs `calisto`, `calisto-session` and
-`calisto-makepkg` into `~/.local/bin`. It does not touch `paru.conf`.
+`scripts/install.sh` installs `calisto`, `calisto-session`,
+`calisto-makepkg` and `calisto-run` into `~/.local/bin`. It does not touch `paru.conf`.
 `calisto aur setup` prints the lines that route paru through Calisto, and
 `calisto aur setup --write` adds them to `~/.config/paru/paru.conf`:
 
@@ -40,6 +40,15 @@ without changing anything, `calisto aur status` lists your AUR packages and
 their approvals, `calisto aur allow-network <pkgbase>` lets one package's build
 use the network, and `calisto aur setup --remove` takes the two `[bin]` lines
 out again.
+
+## Running an application isolated
+
+`calisto perfil crear <name>` gives an application a profile: its own empty
+home, no network, no GPU, no sound, and only the portals you allow.
+`scripts/install.sh` installs `calisto-run`; the menu entry Calisto writes runs
+it. `calisto perfil` lists, shows, edits and removes profiles, and `calisto
+panic` makes every launcher start its application without a profile until
+`calisto panic --off`. Both work with the services stopped.
 
 ## What it covers
 
@@ -77,6 +86,7 @@ and what it writes.
 | Part | Runs as | Role |
 |---|---|---|
 | `calisto-session` | your user | Most areas: permissions, sensors, services, vulnerabilities, AUR approvals, AppImage, isolation, antivirus |
+| `calisto-run` | your user, the application inside bubblewrap | The launcher of a profile: box, filtered bus, restricted Wayland socket |
 | `calisto-makepkg` | your user, builds inside bubblewrap | paru's `makepkg`: checks the approval and runs each call in the build sandbox |
 | `calistod` | root, three capabilities | Socket and connection attribution for every process, network rules |
 | `calisto` | your user | The command line and the AUR gate; works without the suite |

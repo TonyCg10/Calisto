@@ -139,14 +139,16 @@ As D7 recommends: `.flatpak-info` (`[Application] name=<id>`, `[Instance] instan
 `$XDG_RUNTIME_DIR/.flatpak/<instance>/` from `--info-fd`, removed on exit. `xdg-dbus-proxy` runs in its own bwrap
 with the same `/.flatpak-info`, `--filter`, and:
 
-- always: `--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.Read*@/org/freedesktop/portal/desktop`,
+- always: `--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.*@/org/freedesktop/portal/desktop`
+  (the proxy takes a whole member or `<interface>.*`, no prefix; the interface has only `Read`, `ReadAll`, `ReadOne`),
   `…=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop`, `--broadcast` of `Settings.SettingChanged`
   and of `org.freedesktop.portal.Request.Response@/org/freedesktop/portal/desktop/request/*`;
 - per allowed portal: `--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.<Iface>.*@/org/freedesktop/portal/desktop`
-  plus the `Session.*` paths for screen cast; `file-chooser` adds `--talk=org.freedesktop.portal.Documents`;
+  plus the `Session.*` paths and a `--broadcast` of `Session.Closed@…/session/*` for screen cast, and a
+  `--broadcast` of `Notification.ActionInvoked@/org/freedesktop/portal/desktop` for notifications; `file-chooser` adds `--talk=org.freedesktop.portal.Documents`;
 - per `[bus]` name: `--own` or `--talk`.
 
-Chunk C0 confirms each rule against the real portals before C3 freezes them (D7 tested only `--talk`).
+Chunk C0 confirmed each rule against the real portals (`docs/evidence/2026-12-f5a.md`).
 
 ### 4.4 Portals offered in F5
 
@@ -156,8 +158,8 @@ Chunk C0 confirms each rule against the real portals before C3 freezes them (D7 
 | `camera` | Camera | tested in D7 |
 | `screenshot` | Screenshot | tested in D7 |
 | `screencast` | ScreenCast | tested in D7 |
-| `notifications` | Notification | offered if C0 passes |
-| `open-uri` | OpenURI | offered if C0 passes |
+| `notifications` | Notification | tested in C0 |
+| `open-uri` | OpenURI | tested in C0 |
 
 Not offered, shown grey with the reason: Background (writes `flatpak run <id>`), Location, every other interface.
 
