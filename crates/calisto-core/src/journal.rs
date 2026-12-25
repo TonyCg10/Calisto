@@ -192,7 +192,10 @@ fn summary(action: &Action) -> JournalSummary {
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
-        Action::DriftAck { .. } | Action::AurApprove { .. } | Action::AurReject { .. } => None,
+        Action::AurApprove { pkgbase, .. } | Action::AurReject { pkgbase, .. } => {
+            Some(pkgbase.clone())
+        }
+        Action::DriftAck { .. } => None,
     };
     JournalSummary {
         kind: action.kind(),
@@ -271,6 +274,14 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
             .effects
             .iter()
             .any(|e| matches!(e, JEffect::Known { .. }))
+    {
+        return fail(refused(Reason::InvalidTarget));
+    }
+    if portal.aur().is_none()
+        && original
+            .effects
+            .iter()
+            .any(|e| matches!(e, JEffect::AurApproval { .. } | JEffect::AurPending { .. }))
     {
         return fail(refused(Reason::InvalidTarget));
     }
