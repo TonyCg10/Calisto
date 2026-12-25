@@ -24,7 +24,7 @@ use crate::copy;
 pub use status::{StatusParts, render_status};
 
 pub use connections::{
-    Query as ConnectionsQuery, REASON_CALISTOD_DOWN, RunError, down_text, run_connections,
+    Query as ConnectionsQuery, REASON_SESSION_DOWN, RunError, down_text, run_connections,
 };
 pub use drift::render as render_drift;
 pub use flatpak::render as render_flatpak;

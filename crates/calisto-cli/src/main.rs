@@ -301,7 +301,7 @@ fn connections_command(
             println!(
                 "{}\n\n{}",
                 copy::SERVICE_STOPPED_NOTE,
-                views::down_text(views::REASON_CALISTOD_DOWN)
+                views::down_text(views::REASON_SESSION_DOWN)
             );
         }
         Err(views::RunError::Client(e)) if not_running(&e) => {

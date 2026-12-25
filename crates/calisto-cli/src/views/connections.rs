@@ -12,6 +12,8 @@ use crate::copy;
 
 /// The reason `calisto-session` gives while `calistod` is down.
 pub const REASON_CALISTOD_DOWN: &str = "calistod is not running";
+/// The reason the CLI gives itself when `calisto-session` is not running: it cannot know about `calistod`.
+pub const REASON_SESSION_DOWN: &str = "calisto-session is not running";
 /// The reason `calisto-session` gives before its first try to reach `calistod` has ended.
 const REASON_CONNECTING: &str = "connecting to calistod";
 const REASON_REFUSED: &str = "calistod refused this session";
@@ -26,6 +28,8 @@ pub enum Down {
     Disabled,
     Refused,
     Starting,
+    /// No `calisto-session` to ask; `calistod` may be fine.
+    NeedsSession,
     OldService,
     Failed(String),
 }
@@ -35,6 +39,7 @@ impl Down {
         match (state, reason) {
             (AreaState::Disabled, _) => Down::Disabled,
             (AreaState::Starting, _) | (_, Some(REASON_CONNECTING)) => Down::Starting,
+            (_, Some(REASON_SESSION_DOWN)) => Down::NeedsSession,
             (_, Some(REASON_CALISTOD_DOWN)) => Down::Absent,
             (_, Some(REASON_REFUSED)) => Down::Refused,
             (state, reason) => Down::Failed(copy::area_state_reason(state, reason)),
@@ -56,6 +61,11 @@ impl Down {
             ),
             Down::Refused => copy::CONNECTIONS_DOWN_REFUSED.to_owned(),
             Down::Starting => copy::EMPTY_CONNECTIONS.to_owned(),
+            Down::NeedsSession => format!(
+                "{}\n\n  {}",
+                copy::CONNECTIONS_NEED_SESSION,
+                copy::START_SESSION
+            ),
             Down::OldService => copy::CONNECTIONS_DOWN_OLD.to_owned(),
             Down::Failed(reason) => copy::connections_unreadable(reason),
         }
@@ -405,6 +415,7 @@ pub fn status_line(overview: &OverviewItem, hello: &Hello) -> String {
         Down::Disabled => copy::STATUS_CONNECTIONS_DISABLED.to_owned(),
         Down::Refused => copy::STATUS_CONNECTIONS_REFUSED.to_owned(),
         Down::Starting => copy::STATUS_CONNECTIONS_STARTING.to_owned(),
+        Down::NeedsSession => copy::STATUS_CONNECTIONS_NEED_SESSION.to_owned(),
         Down::OldService => copy::STATUS_CONNECTIONS_OLD.to_owned(),
         Down::Failed(reason) => copy::unavailable_status(&reason),
     }
@@ -616,6 +627,16 @@ Floorp  (flatpak)
         assert_eq!(
             resolve(&items, "floorp").unwrap_err(),
             "«floorp» coincide con varias aplicaciones; usa su clave: flatpak:one.ablaze.floorp, user:app-steam@1234.service"
+        );
+    }
+
+    #[test]
+    fn without_calisto_session_the_text_never_blames_calistod() {
+        let text = down_text(REASON_SESSION_DOWN);
+        assert!(text.contains("calisto-session"));
+        assert!(
+            !text.contains("calistod") && !text.contains("sudo"),
+            "{text}"
         );
     }
 

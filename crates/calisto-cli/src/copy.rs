@@ -178,6 +178,7 @@ pub fn status_reviews(never: u32, total: usize) -> String {
 
 pub const LABEL_CONNECTIONS: &str = "Conexiones";
 pub const START_CALISTOD: &str = "sudo systemctl enable --now calistod";
+pub const START_SESSION: &str = "systemctl --user start calisto-session";
 pub const DISABLED_FILE: &str = "/etc/calisto/disabled";
 pub const EMPTY_CONNECTIONS: &str = "\
 Todavía no hay conexiones.
@@ -186,6 +187,8 @@ pub const NO_NEW_DESTINATIONS: &str = "Ningún destino nuevo.";
 pub const CONNECTIONS_DOWN_ABSENT: &str = "\
 Falta el servicio de sistema de Calisto.
 Las conexiones las ve calistod, que corre aparte con permisos del sistema. Las demás áreas no lo necesitan. Para arrancarlo:";
+pub const CONNECTIONS_NEED_SESSION: &str = "\
+Las conexiones necesitan calisto-session en marcha.\nSin él no hay a quién preguntar. Para arrancarlo:";
 pub const CONNECTIONS_DOWN_DISABLED: &str = "\
 La vista de red está desactivada.
 El interruptor de emergencia está puesto: calistod no mira nada. Para volver a activarla, borra este archivo y reinicia el servicio:";
@@ -199,6 +202,8 @@ pub const CONNECTIONS_NO_KERNEL: &str =
     "La red funciona igual: Calisto solo mira. Las demás áreas siguen funcionando.";
 pub const STATUS_CONNECTIONS_ABSENT: &str =
     "calistod no está en marcha: sudo systemctl enable --now calistod";
+pub const STATUS_CONNECTIONS_NEED_SESSION: &str =
+    "necesitan calisto-session en marcha: systemctl --user start calisto-session";
 pub const STATUS_CONNECTIONS_DISABLED: &str = "desactivadas (interruptor de emergencia)";
 pub const STATUS_CONNECTIONS_REFUSED: &str = "calistod no deja ver las conexiones a esta sesión";
 pub const STATUS_CONNECTIONS_STARTING: &str = "calistod está arrancando";
