@@ -121,9 +121,10 @@ GET_DEST='{"version":3,"request":{"type":"get","area":"destinations"}}'
 
 # start_unit NAME SOCKET [extra systemd-run properties...]: the real unit's hardening as properties.
 start_unit() {
-    name=$1; socket_path=$2; shift 2
-    units="$units $name.service"
-    systemd-run --unit="$name" --collect --quiet \
+    # sh has no locals: a variable set here is global, so it must not reuse a name the steps use (name).
+    unit_name=$1; socket_path=$2; shift 2
+    units="$units $unit_name.service"
+    systemd-run --unit="$unit_name" --collect --quiet \
         -p RuntimeDirectory=calisto-test -p RuntimeDirectoryPreserve=yes \
         -p CapabilityBoundingSet="CAP_BPF CAP_PERFMON" -p AmbientCapabilities="CAP_BPF CAP_PERFMON" \
         -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
