@@ -13,6 +13,7 @@ mod pacman;
 mod proc;
 mod socket;
 pub mod sources;
+mod systemd;
 #[cfg(test)]
 mod testutil;
 
@@ -37,7 +38,9 @@ pub use pacman::{
 pub use proc::{app_of_pid, fd_links, own_pids};
 pub use socket::{SOCKET_ENV, SocketError, socket_path};
 pub use sources::sources;
+pub use systemd::DbusUnitManager;
 
+use actions::Lanes;
 use broker::Command;
 use socket::{BoundSocket, SocketIdentity};
 
@@ -129,8 +132,12 @@ impl Service {
                 source,
             })?;
         let publisher = Publisher::new(tx.clone());
-        let (jobs, job_rx) = mpsc::channel();
-        actions::spawn(job_rx, backend, publisher.clone());
+        let (apply, apply_rx) = mpsc::channel();
+        let (dry, dry_rx) = mpsc::channel();
+        let backend = backend.map(Arc::new);
+        actions::spawn(apply_rx, backend.clone(), publisher.clone());
+        actions::spawn_dry(dry_rx, backend);
+        let lanes = Lanes { apply, dry };
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut covered = Vec::new();
         for source in sources {
@@ -151,7 +158,7 @@ impl Service {
             .name("calisto-accept".to_owned())
             .spawn({
                 let (tx, running) = (tx.clone(), Arc::clone(&running));
-                move || socket::accept_loop(&listener, &tx, &jobs, &running)
+                move || socket::accept_loop(&listener, &tx, &lanes, &running)
             });
         Ok(Service {
             path: path.to_owned(),

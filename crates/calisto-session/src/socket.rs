@@ -19,7 +19,7 @@ use calisto_proto::{
     decode_request, encode_message,
 };
 
-use crate::actions::Job;
+use crate::actions::{Job, Lanes};
 use crate::broker::{Command, Line};
 use crate::log;
 
@@ -29,8 +29,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A reply from the broker takes at most the 2 s of a waiting `get`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Actions wait for the worker: at most 8 store calls of 5 s, and as many to roll back.
-const ACTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// Actions wait for the worker: a polkit prompt may take 300 s, and a stop waits 30 s for its job.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(420);
 const MAX_CONNECTIONS: usize = 64;
 const SUBSCRIBER_QUEUE: usize = 256;
 /// A subscriber may send nothing useful after its request; more than this ends it.
@@ -195,7 +195,7 @@ fn accept_error_is_fatal(error: &io::Error) -> bool {
 pub(crate) fn accept_loop(
     listener: &UnixListener,
     tx: &Sender<Command>,
-    jobs: &Sender<Job>,
+    lanes: &Lanes,
     running: &std::sync::atomic::AtomicBool,
 ) {
     let live = Arc::new(AtomicUsize::new(0));
@@ -208,10 +208,11 @@ pub(crate) fn accept_loop(
                 }
                 live.fetch_add(1, Ordering::AcqRel);
                 let guard = LiveGuard(Arc::clone(&live));
-                let (tx, jobs) = (tx.clone(), jobs.clone());
+                let (tx, lanes) = (tx.clone(), lanes.clone());
+                let peer = peer_pid(&stream);
                 let spawned = thread::Builder::new()
                     .name("calisto-conn".to_owned())
-                    .spawn(move || serve(&stream, &tx, &jobs, &guard));
+                    .spawn(move || serve(&stream, &tx, &lanes, peer, &guard));
                 if let Err(e) = spawned {
                     log::warn(&format!("cannot start a connection thread: {e}"));
                 }
@@ -288,7 +289,20 @@ fn ask<T>(tx: &Sender<Command>, command: impl FnOnce(Sender<T>) -> Command) -> O
     wait.recv_timeout(REPLY_TIMEOUT).ok()
 }
 
-fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: &LiveGuard) {
+/// The process on the other end, from `SO_PEERCRED`; `None` when the kernel does not say.
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+    let credentials = getsockopt(stream, PeerCredentials).ok()?;
+    u32::try_from(credentials.pid()).ok().filter(|pid| *pid > 0)
+}
+
+fn serve(
+    stream: &UnixStream,
+    tx: &Sender<Command>,
+    lanes: &Lanes,
+    peer: Option<u32>,
+    _guard: &LiveGuard,
+) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let request = read_request(stream).and_then(|line| decode_request(&line));
     let request = match request {
@@ -313,9 +327,18 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
         }
         request @ (Request::Act { .. } | Request::Undo { .. }) => {
             let (reply, wait) = mpsc::channel();
-            jobs.send(Job { request, reply })
-                .ok()
-                .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
+            // A dry run changes nothing and never queues behind an apply that waits on a prompt.
+            let lane = match request {
+                Request::Act { dry_run: true, .. } => &lanes.dry,
+                _ => &lanes.apply,
+            };
+            lane.send(Job {
+                request,
+                reply,
+                peer,
+            })
+            .ok()
+            .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
         }
     };
     let message = reply.unwrap_or_else(|| {
@@ -437,5 +460,44 @@ mod tests {
         let tmp = TempDir::new("sock");
         let path = tmp.path().join("no/such/calisto.sock");
         assert!(matches!(bind(&path), Err(SocketError::MissingParent(_))));
+    }
+
+    #[test]
+    fn socket_the_peer_pid_reaches_the_job_and_dry_runs_take_their_own_lane() {
+        use std::io::Write;
+
+        use calisto_proto::{Action, RequestEnvelope, Scope, encode_request};
+
+        let tmp = TempDir::new("sock-peer");
+        let path = tmp.path().join("calisto.sock");
+        let bound = bind(&path).unwrap();
+        let ((apply, apply_rx), (dry, dry_rx)) = (mpsc::channel(), mpsc::channel());
+        let (tx, _commands) = mpsc::channel();
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let accept = thread::spawn({
+            let (lanes, running) = (Lanes { apply, dry }, Arc::clone(&running));
+            move || accept_loop(&bound.listener, &tx, &lanes, &running)
+        });
+        for (dry_run, lane) in [(false, &apply_rx), (true, &dry_rx)] {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            let request = Request::Act {
+                dry_run,
+                actions: vec![Action::UnitStop {
+                    scope: Scope::User,
+                    unit: "a.service".to_owned(),
+                }],
+            };
+            stream
+                .write_all(&encode_request(&RequestEnvelope {
+                    version: 4,
+                    request,
+                }))
+                .unwrap();
+            let job = lane.recv_timeout(Duration::from_secs(5)).expect("a job");
+            assert_eq!(job.peer, Some(std::process::id()));
+        }
+        assert!(apply_rx.try_recv().is_err() && dry_rx.try_recv().is_err());
+        running.store(false, Ordering::Release);
+        accept.join().unwrap();
     }
 }

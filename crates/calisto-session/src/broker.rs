@@ -210,14 +210,28 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
     app.filter(|_| area == Area::Destinations)
 }
 
-/// Takes from a v3 message what a peer at `version` must not see: the overview's `connections`.
+/// Takes from an item what a peer at `version` must not see: the overview's `connections` below
+/// v3, and the protected rule's and trigger fields of a `services` item below v4.
 fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    if version >= 3 || area != Area::Overview {
-        return;
-    }
+    let fields: &[&str] = match area {
+        Area::Overview if version < 3 => &["connections"],
+        Area::Services if version < 4 => &[
+            "protected_by",
+            "protected_by_more",
+            "triggered_by",
+            "triggered_by_more",
+        ],
+        _ => return,
+    };
     for item in items {
-        if let Some(object) = item.as_object_mut() {
-            object.remove("connections");
+        remove_fields(item, fields);
+    }
+}
+
+fn remove_fields(item: &mut Value, fields: &[&str]) {
+    if let Some(object) = item.as_object_mut() {
+        for field in fields {
+            object.remove(*field);
         }
     }
 }
@@ -273,13 +287,9 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            if version < 3 && *area == Area::Overview {
-                for change in &mut changes {
-                    if let Change::Upsert { item, .. } = change
-                        && let Some(object) = item.as_object_mut()
-                    {
-                        object.remove("connections");
-                    }
+            for change in &mut changes {
+                if let Change::Upsert { item, .. } = change {
+                    strip_overview(version, *area, std::slice::from_mut(item));
                 }
             }
             Message::Changes {
@@ -1042,5 +1052,54 @@ mod tests {
             received += 1;
         }
         assert!(received <= super::TAP_QUEUE, "{received}");
+    }
+
+    #[test]
+    fn a_v3_peer_gets_no_v4_fields_in_units_items() {
+        let item = serde_json::json!({
+            "key": "system:dbus.socket", "unit": "dbus.socket", "protected": false,
+            "protected_by": ["dbus-broker.service"], "protected_by_more": 2,
+            "triggered_by": [], "triggered_by_more": 1,
+        });
+        let snapshot = Message::Snapshot {
+            area: Area::Services,
+            revision: 1,
+            truncated: false,
+            items: vec![item.clone()],
+        };
+        let change = Message::Changes {
+            area: Area::Services,
+            revision: 2,
+            changes: vec![Change::Upsert {
+                key: "system:dbus.socket".to_owned(),
+                item: item.clone(),
+            }],
+        };
+        for message in [&snapshot, &change] {
+            let seen = |version| {
+                let adapted = crate::broker::adapt_for_tests(message, version, None);
+                match adapted {
+                    Message::Snapshot { items, .. } => items,
+                    Message::Changes { changes, .. } => changes
+                        .into_iter()
+                        .filter_map(|c| match c {
+                            Change::Upsert { item, .. } => Some(item),
+                            Change::Remove { .. } => None,
+                        })
+                        .collect(),
+                    other => panic!("unexpected {other:?}"),
+                }
+            };
+            for field in [
+                "protected_by",
+                "protected_by_more",
+                "triggered_by",
+                "triggered_by_more",
+            ] {
+                assert!(seen(3)[0].get(field).is_none(), "{field} at v3");
+                assert!(seen(4)[0].get(field).is_some(), "{field} at v4");
+            }
+            assert_eq!(seen(3)[0]["unit"], "dbus.socket");
+        }
     }
 }

@@ -8,8 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
 use calisto_core::{
-    Config, IdState, KnownStore, PortalStore, Roots, Stored, read_state, rfc3339, run_actions,
-    undo_journal,
+    Config, IdState, KnownStore, PortalStore, Roots, Stored, UnitManager, read_state, rfc3339,
+    run_actions, undo_journal,
 };
 use calisto_proto::{ActionResult, DriftItem, Message, Reason, Request, ResultStatus};
 use zbus::blocking::Connection;
@@ -20,6 +20,7 @@ use crate::netstate::{self, NetState};
 use crate::sources::flatpak::Layout;
 use crate::sources::flatpak_apps::collect_flatpak_items;
 use crate::sources::portal;
+use crate::systemd::DbusUnitManager;
 
 /// The kill switch: its existence turns Calisto off.
 const KILL_SWITCH: &str = "/etc/calisto/disabled";
@@ -28,6 +29,15 @@ const KILL_SWITCH: &str = "/etc/calisto/disabled";
 pub(crate) struct Job {
     pub(crate) request: Request,
     pub(crate) reply: Sender<Message>,
+    /// The requester's process from `SO_PEERCRED`; its unit and its ancestors' are protected.
+    pub(crate) peer: Option<u32>,
+}
+
+/// Where the accept loop sends a job: the one worker that changes things, or the read-only path.
+#[derive(Clone)]
+pub(crate) struct Lanes {
+    pub(crate) apply: Sender<Job>,
+    pub(crate) dry: Sender<Job>,
 }
 
 /// The user's Flatpak directories and Calisto's state under `state_dir`. `None` without a data
@@ -52,6 +62,7 @@ pub struct ActionsBackend {
     roots: Roots,
     portal: Arc<dyn PortalStore + Send + Sync>,
     kill_switch: PathBuf,
+    units: Option<DbusUnitManager>,
 }
 
 impl ActionsBackend {
@@ -59,11 +70,14 @@ impl ActionsBackend {
     /// override path must never be built.
     #[must_use]
     pub fn discover(config: &Config, state_dir: &Path) -> Option<ActionsBackend> {
-        Some(ActionsBackend::new(
-            user_roots(state_dir, config.actions.enabled)?,
-            Arc::new(DbusPortalStore::default()),
-            PathBuf::from(KILL_SWITCH),
-        ))
+        Some(
+            ActionsBackend::new(
+                user_roots(state_dir, config.actions.enabled)?,
+                Arc::new(DbusPortalStore::default()),
+                PathBuf::from(KILL_SWITCH),
+            )
+            .with_units(DbusUnitManager::new(config.protected.units.clone())),
+        )
     }
 
     #[must_use]
@@ -76,7 +90,15 @@ impl ActionsBackend {
             roots,
             portal,
             kill_switch,
+            units: None,
         }
+    }
+
+    /// The systemd managers unit actions call. Without them the unit kinds are refused.
+    #[must_use]
+    pub fn with_units(mut self, units: DbusUnitManager) -> ActionsBackend {
+        self.units = Some(units);
+        self
     }
 
     /// The kill switch path when the configuration offers actions.
@@ -157,11 +179,48 @@ impl PortalStore for DbusPortalStore {
 struct WithKnown<'a> {
     portal: &'a dyn PortalStore,
     known: &'a NetState,
+    units: Option<&'a dyn UnitManager>,
 }
 
 impl PortalStore for WithKnown<'_> {
     fn known(&self) -> Option<&dyn KnownStore> {
         Some(self.known)
+    }
+
+    fn units(&self) -> Option<&dyn UnitManager> {
+        self.units
+    }
+
+    fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
+        self.portal.id_state(table, id)
+    }
+
+    fn put(&self, table: &str, id: &str, state: &IdState) -> Result<(), Reason> {
+        self.portal.put(table, id, state)
+    }
+
+    fn lookup(&self, table: &str, id: &str) -> Result<BTreeMap<String, Vec<String>>, Reason> {
+        self.portal.lookup(table, id)
+    }
+
+    fn set(&self, table: &str, id: &str, app: &str, value: &[String]) -> Result<(), Reason> {
+        self.portal.set(table, id, app, value)
+    }
+
+    fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), Reason> {
+        self.portal.delete(table, id, app)
+    }
+}
+
+/// The permission store and the managers, when there is no state directory for the known destinations.
+struct UnitsOnly<'a> {
+    portal: &'a dyn PortalStore,
+    units: Option<&'a dyn UnitManager>,
+}
+
+impl PortalStore for UnitsOnly<'_> {
+    fn units(&self) -> Option<&dyn UnitManager> {
+        self.units
     }
 
     fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
@@ -189,7 +248,7 @@ fn disabled() -> ActionResult {
     ActionResult::failure(ResultStatus::Refused, Reason::Disabled, false)
 }
 
-fn handle(backend: &ActionsBackend, request: &Request) -> ActionResult {
+fn handle(backend: &ActionsBackend, request: &Request, peer: Option<u32>) -> ActionResult {
     let mut roots = backend.roots.clone();
     roots.enabled &= std::fs::symlink_metadata(&backend.kill_switch).is_err();
     let now = rfc3339(SystemTime::now());
@@ -198,13 +257,17 @@ fn handle(backend: &ActionsBackend, request: &Request) -> ActionResult {
         .journal
         .parent()
         .map(|dir| netstate::shared(dir, Config::default().connections.learning_days));
+    let units = backend.units.as_ref().map(|units| units.with_peer(peer));
     let store = known.as_deref().map(|known| WithKnown {
         portal: backend.portal.as_ref(),
         known,
+        units: units.as_ref().map(|units| units as &dyn UnitManager),
     });
-    let portal: &dyn PortalStore = store
-        .as_ref()
-        .map_or(backend.portal.as_ref(), |store| store);
+    let own_units = UnitsOnly {
+        portal: backend.portal.as_ref(),
+        units: units.as_ref().map(|units| units as &dyn UnitManager),
+    };
+    let portal: &dyn PortalStore = store.as_ref().map_or(&own_units, |store| store);
     match request {
         Request::Act { dry_run, actions } => run_actions(actions, *dry_run, &roots, portal, &now),
         Request::Undo { id } => undo_journal(id, &roots, portal, &now),
@@ -229,7 +292,7 @@ fn run(rx: &Receiver<Job>, backend: Option<&ActionsBackend>, publisher: &Publish
     while let Ok(job) = rx.recv() {
         let result = match backend {
             Some(backend) => {
-                let result = handle(backend, &job.request);
+                let result = handle(backend, &job.request, job.peer);
                 if result.status == ResultStatus::Applied && !result.dry_run {
                     refresh(backend, publisher);
                 }
@@ -244,13 +307,33 @@ fn run(rx: &Receiver<Job>, backend: Option<&ActionsBackend>, publisher: &Publish
 /// One thread, one change at a time. It ends when every sender is gone.
 pub(crate) fn spawn(
     rx: Receiver<Job>,
-    backend: Option<ActionsBackend>,
+    backend: Option<Arc<ActionsBackend>>,
     publisher: Publisher,
 ) -> Option<JoinHandle<()>> {
     thread::Builder::new()
         .name("calisto-actions".to_owned())
-        .spawn(move || run(&rx, backend.as_ref(), &publisher))
+        .spawn(move || run(&rx, backend.as_deref(), &publisher))
         .map_err(|e| warn(&format!("cannot start the action worker: {e}")))
+        .ok()
+}
+
+/// The read-only path: dry runs, planned from the live state, never behind an apply that waits on
+/// a prompt. They take no journal lock and change nothing, so they need no order.
+pub(crate) fn spawn_dry(
+    rx: Receiver<Job>,
+    backend: Option<Arc<ActionsBackend>>,
+) -> Option<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("calisto-dry-runs".to_owned())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let result = backend
+                    .as_deref()
+                    .map_or_else(disabled, |backend| handle(backend, &job.request, job.peer));
+                let _ = job.reply.send(Message::Result(result));
+            }
+        })
+        .map_err(|e| warn(&format!("cannot start the dry-run worker: {e}")))
         .ok()
 }
 
@@ -644,5 +727,100 @@ mod tests {
         assert_eq!(result.status, ResultStatus::Refused);
         assert_eq!(result.reason, Some(Reason::Disabled));
         assert!(!tmp.path().join("overrides").exists());
+    }
+
+    fn unit_service(tmp: &TempDir, state: &Arc<crate::systemd::fake::State>) -> Service {
+        use crate::systemd::fake;
+        let units = DbusUnitManager::from_buses(fake::bus(state), fake::missing_bus(), Vec::new());
+        let dir = tmp.path().join("state");
+        let backend = ActionsBackend::new(
+            Roots {
+                overrides: tmp.path().join("overrides"),
+                installations: Vec::new(),
+                journal: dir.join("journal"),
+                drift_state: dir.join("drift.json"),
+                enabled: true,
+            },
+            Arc::new(MapPortal(StdMutex::new(Grants::new()))),
+            tmp.path().join("no-kill"),
+        )
+        .with_units(units);
+        Service::start_with(
+            &tmp.path().join("s.sock"),
+            Vec::new(),
+            &Config::default(),
+            &dir,
+            Some(backend),
+        )
+        .expect("service")
+    }
+
+    fn disable_avahi(dry_run: bool) -> Request {
+        Request::Act {
+            dry_run,
+            actions: vec![Action::UnitDisable {
+                scope: calisto_proto::Scope::System,
+                unit: "avahi-daemon.service".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn actions_v4_hello_offers_the_unit_kinds_and_v3_does_not() {
+        use calisto_proto::ActionKind;
+        let tmp = TempDir::new("v4-hello");
+        let service = service(&tmp, "no-kill");
+        let kinds = |version| match ask_at(&service, version, Request::Hello) {
+            Message::Hello(hello) => hello.actions,
+            other => panic!("hello {other:?}"),
+        };
+        for kind in [
+            ActionKind::UnitDisable,
+            ActionKind::UnitMask,
+            ActionKind::UnitStop,
+        ] {
+            assert!(kinds(4).contains(&kind));
+            assert!(!kinds(3).contains(&kind));
+        }
+    }
+
+    #[test]
+    fn actions_a_dry_run_is_answered_while_an_apply_waits_on_the_worker() {
+        let (tmp, state) = (TempDir::new("lanes"), crate::systemd::fake::State::new());
+        let service = unit_service(&tmp, &state);
+        state.hold(true);
+        let apply = {
+            let path = service.path().to_owned();
+            thread::spawn(move || {
+                let mut stream = UnixStream::connect(path).expect("connect");
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+                    .expect("timeout");
+                send_at(&mut stream, 4, disable_avahi(false));
+                read_message(&mut BufReader::new(stream))
+            })
+        };
+        let begun = std::time::Instant::now();
+        while !state.called("DisableUnitFilesWithFlags") {
+            assert!(
+                begun.elapsed().as_secs() < 10,
+                "the apply never reached systemd"
+            );
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let Message::Result(dry) = ask_at(&service, 4, disable_avahi(true)) else {
+            panic!("result")
+        };
+        assert!(
+            dry.dry_run && dry.status == ResultStatus::Applied,
+            "{dry:?}"
+        );
+        assert!(!apply.is_finished(), "the apply still waits");
+        state.hold(false);
+        let Some(Message::Result(applied)) = apply.join().expect("apply thread") else {
+            panic!("an apply result")
+        };
+        assert_eq!(applied.status, ResultStatus::Applied, "{applied:?}");
+        assert!(applied.undo_id.is_some());
     }
 }
