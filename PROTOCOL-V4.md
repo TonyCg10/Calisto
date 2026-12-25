@@ -145,7 +145,9 @@ New effects, with whole before and after values (`null` = absent):
 {"target":"panic","before":false,"after":true}
 ```
 
-`undo` refuses with `changed_since` when a file no longer holds what Calisto wrote.
+`undo` refuses with `changed_since` when a file no longer holds what Calisto wrote. So does `profile_remove` when a
+launcher file was edited by hand: its result's `effects` then name that file (`desktop_entry` with `before` = what is
+there now, `after` = what Calisto wrote), and nothing is touched.
 
 ## 6. Fixtures
 
