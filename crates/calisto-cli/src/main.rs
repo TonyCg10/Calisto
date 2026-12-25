@@ -117,6 +117,9 @@ fn undo_ids(
             ResultStatus::Already => lines.push(copy::already_undone(&id)),
             status => {
                 let mut message = copy::undo_failed(&id, status, result.reason);
+                if let Some(left) = result.undo_id.as_deref() {
+                    message = format!("{message}\n{}", copy::partly_done(left));
+                }
                 if status == ResultStatus::NoAgent {
                     let by_hand = calisto_core::undo_commands(&id, roots).unwrap_or_default();
                     if !by_hand.is_empty() {

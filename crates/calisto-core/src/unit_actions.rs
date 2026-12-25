@@ -1109,6 +1109,10 @@ fn links_differ(removed: &[LinkChange], made: &[LinkChange]) -> bool {
             .collect()
     };
     let (removed, made) = (by_path(removed, "unlink"), by_path(made, "symlink"));
+    // No recorded links (a disable claimed after a timeout): nothing to compare against.
+    if removed.is_empty() {
+        return false;
+    }
     removed.len() != made.len()
         || removed.iter().any(|(path, dest)| {
             made.get(path)
@@ -1360,13 +1364,31 @@ pub fn link_lines(record_id: &str, roots: &Roots) -> Result<Vec<String>, Reason>
 /// Is this record the undo of another, so that undoing it runs the original's calls again?
 #[must_use]
 pub fn is_redo(record_id: &str, roots: &Roots) -> bool {
-    journal::find(roots, record_id).is_some_and(|record| {
-        record.undo_of.is_some()
-            || record
-                .effects
-                .iter()
-                .any(|e| matches!(e, JEffect::Unit { reversed: true, .. }))
-    })
+    let Some(record) = journal::find(roots, record_id) else {
+        return false;
+    };
+    if record
+        .effects
+        .iter()
+        .any(|e| matches!(e, JEffect::Unit { .. }))
+    {
+        // Unit effects say it themselves: undoing a reversed effect runs the original calls.
+        return record
+            .effects
+            .iter()
+            .any(|e| matches!(e, JEffect::Unit { reversed: true, .. }));
+    }
+    // Other records: an odd number of undo steps back to the original (64 at most).
+    let mut steps = 0_u32;
+    let mut next = record.undo_of;
+    while let Some(id) = next {
+        steps += 1;
+        if steps > 64 {
+            break;
+        }
+        next = journal::find(roots, &id).and_then(|r| r.undo_of);
+    }
+    steps % 2 == 1
 }
 
 /// The commands that undo a record, in the order `calisto undo` makes the calls, for a person to
@@ -1946,7 +1968,10 @@ mod tests {
         w.mgr.set(SOCKET, Some("disabled"), None);
         w.mgr.fail_on.borrow_mut().clear();
         w.mgr.forget_calls();
-        applied(&w.undo(&id));
+        let undone = w.undo(&id);
+        // The claim holds no links, so the links enable makes are not a difference.
+        assert!(!undone.warnings.contains(&Warning::InstallDiffers));
+        applied(&undone);
         assert_eq!(
             w.mgr.calls(),
             lines(&["enable system avahi-daemon.socket", "reload system"])
@@ -2832,6 +2857,9 @@ mod tests {
         let undo = applied(&w.undo(&id));
         assert!(!is_redo(&id, &w.f.roots));
         assert!(is_redo(&undo, &w.f.roots));
+        // Undoing the undo again is a plain undo, not a redo.
+        let again = applied(&w.undo(&undo));
+        assert!(!is_redo(&again, &w.f.roots));
         assert!(!is_redo("j-000099", &w.f.roots));
         assert!(!is_redo("../x", &w.f.roots));
     }
