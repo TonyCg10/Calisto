@@ -1,7 +1,8 @@
 # Calisto design
 
 Date 2026-12-24. Status: approved by the author on 2026-12-24 with the
-recommended answer to D1–D11 (section 12). No code exists yet.
+recommended answer to D1–D11 (section 12). D12–D15 were added with F4 on
+2026-12-24 (section 12); F4 builds `calistod` as sections 4 to 6.6 and 7 now say.
 
 ## 1. Purpose
 
@@ -68,9 +69,9 @@ unprivileged user namespaces.
                                |  reads only
                  /run/calisto/calistod.sock                 protocol, polkit
                                |
-                 calistod               system service, three capabilities
-                 listeners of every process, connections (eBPF),
-                 network rules (nftables)
+                 calistod               system service, CAP_BPF + CAP_PERFMON (F4)
+                 listeners of every process, connections (eBPF);
+                 network rules (nftables) arrive with F7 and CAP_NET_ADMIN
 ```
 
 | Component | Runs as | Owns |
@@ -79,7 +80,7 @@ unprivileged user namespaces.
 | `calisto-core` | library | Pure domain: models, drift, review rules, the undo journal's rules, profile resolution. No IO beyond what tests can fake |
 | `calisto-session` | the user, `systemd --user` service | Every area that needs no privilege, and the relay of `calistod`'s read-only areas |
 | `calistod` | root with a bounded capability set, system service | Attribution of sockets and connections across users, the nftables table |
-| `calisto-ebpf` | kernel, loaded by `calistod` | Tracing programs; observation only until F7 |
+| `bpf/` (C sources) | kernel, loaded by `calistod` | Tracing programs and two iterators; observation only until F7 |
 | `calisto-run` | the user | The launcher that starts one application inside its profile |
 | `calisto` | the user | The command line. It links `calisto-core`, so `status`, `undo` and `panic` work with both services stopped |
 | Barita | the user, in Celestina | The window. It consumes the protocol through a client crate written in Celestina's repository, as `melibea-client` does for Melibea |
@@ -105,18 +106,20 @@ Without Calisto installed the session socket does not exist; Barita shows
 | AppImage reading, launcher | user | bubblewrap needs no privilege |
 | ClamAV scans, quarantine | user, scanner isolated | The scanner parses hostile files; it runs read-only with no network |
 | Socket and connection attribution for other users' processes | `calistod` | Needs kernel tracing |
-| Network rules | `calistod` | Needs `CAP_NET_ADMIN` |
+| Network rules (F7) | `calistod` | Needs `CAP_NET_ADMIN` |
 
-`calistod`'s unit grants `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` in both
-`CapabilityBoundingSet=` and `AmbientCapabilities=`, with `NoNewPrivileges=`,
+`calistod`'s unit grants `CAP_BPF` and `CAP_PERFMON` in both
+`CapabilityBoundingSet=` and `AmbientCapabilities=` (F4; `CAP_NET_ADMIN`
+arrives with F7, D13), with `NoNewPrivileges=`,
 `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=`, a system-call filter
-and write access to `/var/lib/calisto` and `/run/calisto` only. It opens no
-network socket, reads no file from a home directory and parses nothing an
+and write access to `/run/calisto` only (its `RuntimeDirectory=`). It opens no
+internet socket and starts no child process, reads no file from a home directory and parses nothing an
 application controls beyond kernel events and the bounded protocol line.
 
-Resolving another user's executable path needs either `CAP_SYS_PTRACE` or an
-eBPF task iterator. F4 starts with a spike that tries the iterator. A fourth
-capability is a decision for the author, not for a plan.
+Resolving another user's executable path needed either `CAP_SYS_PTRACE` or an
+eBPF task iterator. The F4 spike (2026-12-24, `spikes/calisto-f4/`) showed the
+iterator names every process's executable with `CAP_BPF` and `CAP_PERFMON`
+alone. A further capability is a decision for the author, not for a plan.
 
 **Authorisation.** `calistod` reads the peer's credentials and pidfd from the
 socket and asks polkit with a `unix-process` subject built from that pidfd.
@@ -339,12 +342,14 @@ links there.
 ### 6.6 Network
 
 **Seeing (F4).** eBPF tracing programs report each new TCP connection and
-each new UDP destination with the cgroup, pid and command. `calistod` maps
+each new UDP destination with the cgroup, the pid and the executable's
+dentries; no command name travels. `calistod` maps
 the cgroup to an application identity (section 7) and the address to the name
 systemd-resolved last returned for it, through resolved's monitor interface.
-It keeps a bounded recent history in memory and persists, per application,
-the set of destinations seen, so a new one raises a notice. It stores no
-payload.
+`calistod` keeps a bounded recent history in memory and writes nothing to
+disk (D14). `calisto-session` keeps, per application, the set of destinations
+seen, the learning period and the notices, so a new destination raises one
+notice. Nothing stores a payload. The loopback is counted, not listed.
 
 "What for" is a best effort: the name, the port's registered service, the
 unit's description and the owning package. Calisto shows a destination; it
@@ -362,8 +367,8 @@ until a person answers. It is the feature most able to break the network, so
 it waits until blocking has seen daily use. The project then compares an
 in-kernel cgroup hook with embedding `opensnitchd`.
 
-Write the tracing and the attribution with aya. Reuse nftables and
-systemd-resolved.
+Load the tracing and the attribution with aya, from kernel programs written in
+C with CO-RE (D12). Reuse nftables and systemd-resolved.
 
 ### 6.7 Vulnerabilities
 
@@ -425,6 +430,12 @@ Celestina's shell starts applications with `setsid` today, so they share the
 shell's cgroup and fall to rule 5. A small Celestina change (F3) fixes that;
 until then per-application network rules for unsandboxed applications are
 unreliable and the views say so.
+
+`calistod` (F4) applies the same order to the cgroup path of each event and to
+the executable it resolves itself, but it cannot read desktop files of a home
+directory. It reports the scope's id as a `desktop` identity and
+`calisto-session` demotes it to `exe` when no desktop file carries that id (for
+example `app-niri-sh-<n>.scope`).
 
 ## 8. Fail-safe rules
 
@@ -522,3 +533,7 @@ Approved by the author on 2026-12-24.
 | D9 | ufw | Stays for inbound; Calisto shows its state | Replacing it |
 | D10 | Language of the command line | Spanish for people, English for `--json`, the protocol and diagnostics | English throughout |
 | D11 | Outbound requests | The four of section 10, each switchable | None proposed |
+| D12 | Language of the kernel programs | C with CO-RE (`clang -target bpf`, a minimal `vmlinux_min.h`), loaded by aya from Rust | Rust eBPF: it cannot emit field relocations (the language side is a pre-RFC), so bindings fit one kernel and this machine's changes weekly. Checked 2026-12-24 |
+| D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
+| D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |
+| D15 | What the session relays | `listeners` unchanged except display names; `connections` and `destinations` are built in the session from `calistod`'s raw area | Naming applications in `calistod`: it would read desktop files of the home and run `pacman` |

@@ -292,7 +292,7 @@ speak its newest.
 |---|---|
 | F2 | Area `reviews`, added to version 1 while it is a draft (section 7) |
 | F3 | Actions: `act` with `dry_run`, `undo`, area `journal`. First action kinds: edit and reset a Flatpak override, set or delete a portal permission, acknowledge a drift item |
-| F4 | Area `connections` with a destination filter on `subscribe`; `listeners` gains `full` attribution through the relay |
+| F4 | Version 3 ([PROTOCOL-V3.md](PROTOCOL-V3.md)): areas `connections` and `destinations`, an `app` filter on `get` and `subscribe`, actions `connection_notify` and `destination_ack`, `listeners` with `full` attribution while `calistod` answers |
 | F5 | Areas `profiles` and `appimages`; actions to create and edit a profile and to install, update and roll back an AppImage |
 | F6 | Actions on units: disable, mask, stop, with the dependent units in the dry run |
 | F7 | Network rules on the system socket, with the confirmation window; mode `enforce` |

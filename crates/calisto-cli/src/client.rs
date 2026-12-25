@@ -46,8 +46,8 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
 fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
         Request::Hello => return LATEST_VERSION,
-        Request::Get { area } => std::slice::from_ref(area),
-        Request::Subscribe { areas } => areas,
+        Request::Get { area, .. } => std::slice::from_ref(area),
+        Request::Subscribe { areas, .. } => areas,
         _ => &[],
     };
     areas
@@ -122,6 +122,19 @@ pub fn request_line(socket: &Path, request: &Request) -> Result<Vec<u8>, ClientE
     }
 }
 
+/// `request` at an explicit protocol version, for a service known to speak it.
+///
+/// # Errors
+/// As [`request`].
+pub fn request_at(socket: &Path, request: &Request, version: u32) -> Result<Message, ClientError> {
+    let mut stream = connect(socket)?;
+    stream
+        .set_read_timeout(Some(REPLY_TIMEOUT))
+        .map_err(ClientError::Io)?;
+    send_at(&mut stream, request, version)?;
+    decode(&read_line(&mut BufReader::new(stream))?)
+}
+
 /// One request and its decoded reply. An `error` message is returned, not raised.
 ///
 /// # Errors
@@ -144,6 +157,7 @@ pub fn subscribe_lines(
         &mut stream,
         &Request::Subscribe {
             areas: areas.to_vec(),
+            app: None,
         },
     )?;
     let mut reader = BufReader::new(stream);
@@ -240,7 +254,7 @@ mod tests {
             panic!("not a hello")
         };
         assert_eq!(hello.calisto_version, "0.2.0");
-        assert_eq!(old_service.join().unwrap(), [2, 1]);
+        assert_eq!(old_service.join().unwrap(), [3, 1]);
     }
 
     #[test]
@@ -259,10 +273,16 @@ mod tests {
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
             panic!("not a hello")
         };
-        assert_eq!(hello.areas.len(), 10);
+        assert_eq!(hello.areas.len(), 12);
         assert_eq!(hello.mode, calisto_proto::Mode::Observe);
-        let Message::Error(error) = request(&socket, &Request::Get { area: Area::Drift }).unwrap()
-        else {
+        let Message::Error(error) = request(
+            &socket,
+            &Request::Get {
+                area: Area::Drift,
+                app: None,
+            },
+        )
+        .unwrap() else {
             panic!("not an error")
         };
         assert_eq!(error.code, ErrorCode::Unavailable);

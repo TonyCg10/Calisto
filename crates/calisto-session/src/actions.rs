@@ -8,13 +8,15 @@ use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
 use calisto_core::{
-    Config, IdState, PortalStore, Roots, Stored, read_state, rfc3339, run_actions, undo_journal,
+    Config, IdState, KnownStore, PortalStore, Roots, Stored, read_state, rfc3339, run_actions,
+    undo_journal,
 };
 use calisto_proto::{ActionResult, DriftItem, Message, Reason, Request, ResultStatus};
 use zbus::blocking::Connection;
 
 use crate::broker::Publisher;
 use crate::log::warn;
+use crate::netstate::{self, NetState};
 use crate::sources::flatpak::Layout;
 use crate::sources::flatpak_apps::collect_flatpak_items;
 use crate::sources::portal;
@@ -151,6 +153,38 @@ impl PortalStore for DbusPortalStore {
     }
 }
 
+/// The permission store plus the known destinations of this service's state directory.
+struct WithKnown<'a> {
+    portal: &'a dyn PortalStore,
+    known: &'a NetState,
+}
+
+impl PortalStore for WithKnown<'_> {
+    fn known(&self) -> Option<&dyn KnownStore> {
+        Some(self.known)
+    }
+
+    fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
+        self.portal.id_state(table, id)
+    }
+
+    fn put(&self, table: &str, id: &str, state: &IdState) -> Result<(), Reason> {
+        self.portal.put(table, id, state)
+    }
+
+    fn lookup(&self, table: &str, id: &str) -> Result<BTreeMap<String, Vec<String>>, Reason> {
+        self.portal.lookup(table, id)
+    }
+
+    fn set(&self, table: &str, id: &str, app: &str, value: &[String]) -> Result<(), Reason> {
+        self.portal.set(table, id, app, value)
+    }
+
+    fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), Reason> {
+        self.portal.delete(table, id, app)
+    }
+}
+
 fn disabled() -> ActionResult {
     ActionResult::failure(ResultStatus::Refused, Reason::Disabled, false)
 }
@@ -159,11 +193,21 @@ fn handle(backend: &ActionsBackend, request: &Request) -> ActionResult {
     let mut roots = backend.roots.clone();
     roots.enabled &= std::fs::symlink_metadata(&backend.kill_switch).is_err();
     let now = rfc3339(SystemTime::now());
+    // The known destinations live beside the journal, in the state directory.
+    let known = roots
+        .journal
+        .parent()
+        .map(|dir| netstate::shared(dir, Config::default().connections.learning_days));
+    let store = known.as_deref().map(|known| WithKnown {
+        portal: backend.portal.as_ref(),
+        known,
+    });
+    let portal: &dyn PortalStore = store
+        .as_ref()
+        .map_or(backend.portal.as_ref(), |store| store);
     match request {
-        Request::Act { dry_run, actions } => {
-            run_actions(actions, *dry_run, &roots, backend.portal.as_ref(), &now)
-        }
-        Request::Undo { id } => undo_journal(id, &roots, backend.portal.as_ref(), &now),
+        Request::Act { dry_run, actions } => run_actions(actions, *dry_run, &roots, portal, &now),
+        Request::Undo { id } => undo_journal(id, &roots, portal, &now),
         _ => disabled(),
     }
 }
@@ -554,6 +598,7 @@ mod tests {
             2,
             Request::Subscribe {
                 areas: vec![Area::Flatpak, Area::Journal],
+                app: None,
             },
         );
         let mut reader = BufReader::new(watcher);

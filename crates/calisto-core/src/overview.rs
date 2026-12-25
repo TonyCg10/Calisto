@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use calisto_proto::{
-    Area, AreaState, DriftItem, Exposure, ListenerItem, OverviewDrift, OverviewItem,
-    OverviewListeners, OverviewPermissions, OverviewReviews, OverviewSensors, OverviewServices,
-    OverviewVulnerabilities, PermSource, PermissionItem, ReviewItem, ReviewState, Scope,
-    SensorItem, SensorKind, ServiceItem, VulnerabilityItem,
+    Area, AreaState, ConnectionItem, DriftItem, Exposure, ListenerItem, OverviewConnections,
+    OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions, OverviewReviews,
+    OverviewSensors, OverviewServices, OverviewVulnerabilities, PermSource, PermissionItem,
+    ReviewItem, ReviewState, Scope, SensorItem, SensorKind, ServiceItem, VulnerabilityItem,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -38,6 +38,7 @@ fn count<T>(items: &[T], keep: impl Fn(&T) -> bool) -> u32 {
 /// fetched: the date shown when there are no findings. A count is `None` when its area is not
 /// ready.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one block per area, kept in the order of the item
 pub fn overview(
     states: &BTreeMap<Area, (AreaState, Vec<Value>)>,
     now: SystemTime,
@@ -50,6 +51,17 @@ pub fn overview(
     let drift = ready::<DriftItem>(states, Area::Drift);
     let services = ready::<ServiceItem>(states, Area::Services);
     let reviews = ready::<ReviewItem>(states, Area::Reviews);
+    let connections = ready::<ConnectionItem>(states, Area::Connections).map(|items| {
+        let total = |field: fn(&ConnectionItem) -> u32| {
+            items.iter().map(field).fold(0u32, u32::saturating_add)
+        };
+        OverviewConnections {
+            apps: u32::try_from(items.len()).unwrap_or(u32::MAX),
+            destinations: total(|item| item.destinations),
+            new: total(|item| item.new),
+            learning: items.iter().any(|item| item.learning_until.is_some()),
+        }
+    });
 
     let sensor_count = |kind: SensorKind| {
         sensors
@@ -81,6 +93,7 @@ pub fn overview(
             .or_else(|| cache_as_of.map(str::to_owned))
     });
     OverviewItem {
+        connections: Some(connections),
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: vulnerabilities
@@ -169,6 +182,38 @@ mod tests {
         json!({"key": key, "pkgbase": key, "installed": "1-1", "approved": null,
                "approved_at": null, "state": state, "accepted": [], "network_in_build": false,
                "payload": []})
+    }
+
+    #[test]
+    fn connections_fold_counts_and_stay_null_until_ready() {
+        let none = overview(&states(vec![]), SystemTime::UNIX_EPOCH, None);
+        assert_eq!(none.connections, Some(None));
+        let item = |key: &str, destinations: u32, new: u32, learning: Option<&str>| {
+            json!({"key": key, "app": app(key), "destinations": destinations, "new": new,
+                   "loopback": 0, "last_seen": "2026-12-24T10:00:00Z", "notify": true,
+                   "notify_default": true, "learning_until": learning, "programs": []})
+        };
+        let ready = overview(
+            &states(vec![(
+                Area::Connections,
+                AreaState::Ready,
+                vec![
+                    item("a", 5, 1, None),
+                    item("b", 3, 2, Some("2026-12-31T00:00:00Z")),
+                ],
+            )]),
+            SystemTime::UNIX_EPOCH,
+            None,
+        );
+        assert_eq!(
+            ready.connections,
+            Some(Some(OverviewConnections {
+                apps: 2,
+                destinations: 8,
+                new: 3,
+                learning: true
+            }))
+        );
     }
 
     #[test]

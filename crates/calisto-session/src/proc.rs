@@ -79,7 +79,7 @@ type OwnerCache = HashMap<String, (Option<SystemTime>, Option<String>)>;
 static OWNERS: Mutex<Option<OwnerCache>> = Mutex::new(None);
 
 /// Owning package of an executable, cached by path and modification time.
-fn cached_owner(path: &str) -> Option<String> {
+pub(crate) fn cached_owner(path: &str) -> Option<String> {
     let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
     {
         let guard = OWNERS.lock().unwrap_or_else(PoisonError::into_inner);

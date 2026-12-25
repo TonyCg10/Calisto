@@ -38,6 +38,14 @@ words!(VulnSource {
 });
 words!(Scope { System, User });
 words!(Proto { Tcp, Udp });
+words!(
+    /// Where a destination lies (protocol v3).
+    Reach {
+        Internet,
+        Lan,
+        Multicast
+    }
+);
 words!(Exposure { Loopback, Lan, Any });
 words!(Attribution { Full, OwnOnly });
 words!(SensorKind {
@@ -124,6 +132,31 @@ pub struct OverviewItem {
     /// Added while version 1 is a draft; a service from before it sends none (`never: null`).
     #[serde(default)]
     pub reviews: OverviewReviews,
+    /// Protocol v3 only: absent below it, `Some(None)` (`null`) while not ready.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_or_null"
+    )]
+    #[allow(clippy::option_option)] // absent, null and present are three wire states
+    pub connections: Option<Option<OverviewConnections>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewConnections {
+    pub apps: u32,
+    pub destinations: u32,
+    pub new: u32,
+    pub learning: bool,
+}
+
+#[allow(clippy::option_option)] // absent, null and present are three wire states
+fn present_or_null<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 impl OverviewItem {

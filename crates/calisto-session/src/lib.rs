@@ -7,6 +7,7 @@ mod copy;
 mod desktop;
 mod follow;
 mod log;
+mod netstate;
 mod notify;
 mod pacman;
 mod proc;
@@ -28,7 +29,7 @@ use calisto_proto::Area;
 pub use actions::{ActionsBackend, DbusPortalStore, user_roots};
 pub use broker::{Publisher, TapMessage};
 pub use child::{ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output};
-pub use desktop::{default_data_dirs, display_name};
+pub use desktop::{DesktopEntry, default_data_dirs, desktop_entry, display_name};
 pub use pacman::{
     foreign_packages, foreign_versions, installed_packages, package_owners, parse_owner_lines,
     parse_package_list,

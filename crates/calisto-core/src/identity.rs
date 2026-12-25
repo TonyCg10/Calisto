@@ -38,6 +38,45 @@ fn id_before_digits(stem: &str) -> Option<&str> {
         .then_some(id)
 }
 
+/// Which manager owns a unit's cgroup: `"user"` when the path has a `/user@` manager or runs under
+/// `user.slice`, `"system"` otherwise. A system unit never sits under `user.slice`, so the path decides.
+#[must_use]
+pub fn unit_scope(cgroup: &str) -> &'static str {
+    if cgroup.contains("/user@") || cgroup.split('/').any(|c| c == "user.slice") {
+        "user"
+    } else {
+        "system"
+    }
+}
+
+/// The last component of a cgroup path as systemd wrote it (still escaped), e.g. the scope name;
+/// `None` for the root or an empty path.
+#[must_use]
+pub fn scope_id(cgroup: &str) -> Option<&str> {
+    cgroup
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|c| !c.is_empty())
+}
+
+impl Identity {
+    /// `<kind>:<id>`, with `user:` or `system:` before the id of a unit (`unit:user:foo.service`).
+    /// `cgroup` is the path the identity came from and decides the scope.
+    #[must_use]
+    pub fn key(&self, cgroup: &str) -> String {
+        let kind = match self.kind {
+            AppKind::Flatpak => "flatpak",
+            AppKind::Profile => "profile",
+            AppKind::Desktop => "desktop",
+            AppKind::Unit => return format!("unit:{}:{}", unit_scope(cgroup), self.id),
+            AppKind::Exe => "exe",
+            AppKind::Unknown => "unknown",
+        };
+        format!("{kind}:{}", self.id)
+    }
+}
+
 #[must_use]
 pub fn identify(cgroup: &str, exe: Option<&str>) -> Identity {
     let component = unescape(
@@ -155,5 +194,84 @@ mod tests {
     #[test]
     fn a_scope_without_digits_is_not_an_application() {
         assert_eq!(id("/x/app-foo.scope", None).0, AppKind::Unknown);
+    }
+
+    /// cgroup, executable, key, unit-or-scope and the second expectation of each case.
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+    );
+    const SEVEN: [Case; 7] = [
+        (
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-one.ablaze.floorp-4074508135.scope",
+            None,
+            "flatpak:one.ablaze.floorp",
+            "app-flatpak-one.ablaze.floorp-4074508135.scope",
+            None,
+        ),
+        (
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-2201.scope",
+            None,
+            "desktop:org.kde.kate",
+            "app-org.kde.kate-2201.scope",
+            None,
+        ),
+        (
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-niri@42.service",
+            None,
+            "desktop:niri",
+            "app-niri@42.service",
+            None,
+        ),
+        (
+            "/user.slice/user-1000.slice/session-2.scope",
+            Some("/usr/bin/adb"),
+            "exe:/usr/bin/adb",
+            "session-2.scope",
+            None,
+        ),
+        (
+            "/system.slice/sshd.service",
+            None,
+            "unit:system:sshd.service",
+            "sshd.service",
+            None,
+        ),
+        (
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/syncthing.service",
+            None,
+            "unit:user:syncthing.service",
+            "syncthing.service",
+            None,
+        ),
+        ("/", None, "unknown:", "", None),
+    ];
+
+    #[test]
+    fn seven_real_cgroup_paths() {
+        for (cgroup, exe, key, scope, _) in SEVEN {
+            let i = identify(cgroup, exe);
+            assert_eq!(i.key(cgroup), key, "{cgroup}");
+            assert_eq!(scope_id(cgroup).unwrap_or(""), scope, "{cgroup}");
+        }
+    }
+
+    #[test]
+    fn unit_scope_and_scope_id_edges() {
+        assert_eq!(unit_scope("/system.slice/x.service"), "system");
+        assert_eq!(
+            unit_scope("/user.slice/user-1.slice/user@1.service/a.service"),
+            "user"
+        );
+        assert_eq!(
+            unit_scope("/system.slice/notuser.slice/x.service"),
+            "system"
+        );
+        assert_eq!(scope_id(""), None);
+        assert_eq!(scope_id("/"), None);
+        assert_eq!(scope_id("/a/b/"), Some("b"));
     }
 }

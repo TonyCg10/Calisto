@@ -12,7 +12,7 @@ that shows Calisto's state in a window, and of
 [Melibea](https://github.com/TonyCg10/Melibea), a niri controller. Calisto
 works without either.
 
-**Status: 0.3.** F1 (read-only areas, `calisto` and `calisto-session`), F2
+**Status: 0.4.** F4 adds `calistod`, a small root service that watches which application connects where (eBPF, never blocking), protocol v3 ([PROTOCOL-V3.md](PROTOCOL-V3.md)) and `calisto connections`; it is installed by `sudo scripts/install-system.sh` and never starts on its own. Before it, 0.3: F1 (read-only areas, `calisto` and `calisto-session`), F2
 (the AUR gate and the build sandbox) and the first actions are built: Flatpak
 overrides and portal grants can be changed over protocol v2
 ([PROTOCOL-V2.md](PROTOCOL-V2.md)), every change goes into a journal, and

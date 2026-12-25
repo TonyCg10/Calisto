@@ -1,0 +1,26 @@
+[package]
+name = "calistod"
+description = "Calisto root service: observes which application connects where with eBPF, never blocks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# embed: include the compiled kernel programs (CALISTO_BPF_OBJECT) in the binary; scripts/install.sh sets it.
+embed = []
+
+[dependencies]
+calisto-proto = { path = "../calisto-proto" }
+calisto-core = { path = "../calisto-core" }
+serde.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+aya.workspace = true
+nix.workspace = true
+# zbus: blocking system-bus call to polkit's CheckAuthorization.
+zbus.workspace = true
+
+[lints]
+workspace = true

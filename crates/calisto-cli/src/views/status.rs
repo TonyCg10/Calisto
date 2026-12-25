@@ -155,6 +155,11 @@ pub fn render_status(
             listeners(overview, parts),
         ),
         (
+            copy::LABEL_CONNECTIONS,
+            Area::Connections,
+            Some(super::connections::status_line(overview, hello)),
+        ),
+        (
             copy::LABEL_SERVICES,
             Area::Services,
             overview
@@ -209,6 +214,7 @@ mod tests {
 
     fn overview() -> OverviewItem {
         OverviewItem {
+            connections: None,
             key: "overview".to_owned(),
             vulnerabilities: OverviewVulnerabilities {
                 total: Some(22),
@@ -321,10 +327,11 @@ Cámara y micro     Micrófono: Floorp, desde hace 12 min
 Permisos Flatpak   12 apps con permisos amplios · 7 ajustes huérfanos
 AUR                2 de 5 paquetes sin revisar
 Puertos            2 abiertos a la red (Steam 27036, magnetitad 1760) · 14 locales
+Conexiones         este calisto-session no las conoce; actualízalo
 Inicio             12 unidades de sistema · 4 de usuario
 Cambios (24 h)     1 nuevo: «example.service» arranca al inicio
 
-Detalle: calisto vulns | sensors | permissions | reviews | listeners | services | drift";
+Detalle: calisto vulns | sensors | permissions | reviews | listeners | connections | services | drift";
         assert_eq!(
             render_status(&overview(), &hello(BTreeMap::new()), &parts(), &options(80)),
             expected

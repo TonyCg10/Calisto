@@ -1,0 +1,6 @@
+{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"connection_notify","app":"flatpak:one.ablaze.floorp","on":true}]}}
+{"version":3,"request":{"type":"act","dry_run":true,"actions":[{"kind":"connection_notify","app":"user:app-steam@1234.service","on":null}]}}
+{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"destination_ack","app":"flatpak:one.ablaze.floorp","keys":["flatpak:one.ablaze.floorp|192.168.1.20:631/tcp"]}]}}
+{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"destination_ack","app":"user:app-steam@1234.service","keys":null}]}}
+{"version":3,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000050","warnings":[],"effects":[]}}
+{"version":3,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"invalid_target","warnings":[],"effects":[]}}

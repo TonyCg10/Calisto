@@ -80,6 +80,9 @@ failed, so every design choice prefers an open failure to a closed one.
   breaking it.
 - An application that resolves names itself (DNS over HTTPS inside a browser)
   shows an address without a name.
+- A name is the newest question that resolved to that address on this machine,
+  whoever asked. Of everything Calisto shows, it is the weakest claim: another
+  application can have asked for the same address under another name.
 - A block on one application does not stop it from asking an allowed one: a
   script can call `curl`, a page can make the browser fetch.
 - Exfiltration to a destination the application legitimately uses looks like
@@ -122,8 +125,9 @@ The design keeps those two apart.
 
 | Surface | Risk | Mitigation |
 |---|---|---|
-| `calistod` | A flaw there is a flaw with root's capabilities | Three capabilities, `NoNewPrivileges`, a read-only system, no home access, a system-call filter, no network socket, no parsing of application-controlled files |
-| System socket | A local process sends malformed or oversized requests | One line per connection, 64 KiB bound, strict schema with unknown fields refused, a connection limit per uid, every request authorised |
+| `calistod` | A flaw there is a flaw with root's capabilities | Two capabilities (`CAP_BPF`, `CAP_PERFMON`), `NoNewPrivileges`, a read-only system, no home access, a system-call filter, no internet socket, no child process, no file written; it parses kernel records and resolved's messages, both bounded |
+| System socket | A local process sends malformed or oversized requests | One line per connection, 64 KiB bound, a 10 s read deadline, strict schema with unknown fields refused, at most 8 connections per uid and 32 in all, every request authorised |
+| systemd-resolved's monitor | Root reads a stream another service writes; a hostile answer names a host | Messages over 64 KiB are skipped; a name is kept only if it is a hostname (253 bytes, letters, digits, `_` and `-`); the stream is data for display and decides nothing |
 | polkit subject | A racing process borrows another's identity | The subject comes from the socket's pidfd, never from a bare pid |
 | eBPF programs | A flaw affects the kernel | The verifier bounds them; they only observe until F7; their links die with the process |
 | Process names in events | A process names itself to mislead | Identity comes from the cgroup and the executable, never from the command name alone; the views label which rule matched |
@@ -146,8 +150,9 @@ A change that breaks one of these is a defect, whatever its purpose.
 1. Nothing in the boot or login path depends on a Calisto unit.
 2. With both services stopped or removed, the network, the login and every
    application work.
-3. `calistod` holds `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` and no other
-   capability.
+3. `calistod` holds no capability beyond the three of DESIGN.md, and none
+   before the phase that uses it: F4 holds `CAP_BPF` and `CAP_PERFMON`;
+   `CAP_NET_ADMIN` arrives with F7.
 4. Root parses no file that an application, a package or a download controls.
 5. No PKGBUILD is sourced or run outside the build sandbox.
 6. The nftables table `inet calisto` is the only place Calisto writes network

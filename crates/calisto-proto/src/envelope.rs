@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Action, Area, ErrorCode, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS, ProtocolError,
-    SUPPORTED_VERSIONS,
+    Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS,
+    ProtocolError, SUPPORTED_VERSIONS,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -14,9 +14,15 @@ pub enum Request {
     Hello,
     Get {
         area: Area,
+        /// Protocol v3: only with the area `destinations`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
     },
     Subscribe {
         areas: Vec<Area>,
+        /// Protocol v3: only with the single area `destinations`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
     },
     /// Protocol v2: 1 to 64 actions applied as one change.
     Act {
@@ -49,10 +55,21 @@ struct RawEnvelope {
 enum RawRequest {
     // A struct variant: serde ignores deny_unknown_fields on unit variants.
     Hello {},
-    Get { area: String },
-    Subscribe { areas: Vec<String> },
-    Act { dry_run: bool, actions: Vec<Action> },
-    Undo { id: String },
+    Get {
+        area: String,
+        app: Option<String>,
+    },
+    Subscribe {
+        areas: Vec<String>,
+        app: Option<String>,
+    },
+    Act {
+        dry_run: bool,
+        actions: Vec<Action>,
+    },
+    Undo {
+        id: String,
+    },
 }
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
@@ -73,6 +90,41 @@ fn area_of(name: &str, version: u32) -> Result<Area, ProtocolError> {
         )));
     }
     Ok(area)
+}
+
+/// `app` is a v3 filter and means something only for the single area `destinations`.
+fn check_app(app: Option<&str>, areas: &[Area], version: u32) -> Result<(), ProtocolError> {
+    if app.is_none() {
+        return Ok(());
+    }
+    if version < 3 {
+        return Err(invalid("app needs protocol version 3"));
+    }
+    if areas != [Area::Destinations] {
+        return Err(invalid(
+            "app is valid only with the single area destinations",
+        ));
+    }
+    Ok(())
+}
+
+fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> {
+    for action in actions {
+        if action.kind().min_version() > version {
+            return Err(invalid(format!(
+                "action needs protocol version {}",
+                action.kind().min_version()
+            )));
+        }
+        if let Action::DestinationAck {
+            keys: Some(keys), ..
+        } = action
+            && (keys.is_empty() || keys.len() > MAX_ACK_KEYS)
+        {
+            return Err(invalid("destination_ack takes one to 64 keys"));
+        }
+    }
+    Ok(())
 }
 
 /// Decodes one request line.
@@ -100,10 +152,12 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
         serde_json::from_slice(line).map_err(|e| invalid(format!("bad request: {e}")))?;
     let request = match raw.request {
         RawRequest::Hello {} => Request::Hello,
-        RawRequest::Get { area } => Request::Get {
-            area: area_of(&area, version)?,
-        },
-        RawRequest::Subscribe { areas } => {
+        RawRequest::Get { area, app } => {
+            let area = area_of(&area, version)?;
+            check_app(app.as_deref(), &[area], version)?;
+            Request::Get { area, app }
+        }
+        RawRequest::Subscribe { areas, app } => {
             if areas.is_empty() || areas.len() > MAX_SUBSCRIBE_AREAS {
                 return Err(invalid("subscribe takes one to eight areas"));
             }
@@ -115,7 +169,8 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
                 }
                 parsed.push(area);
             }
-            Request::Subscribe { areas: parsed }
+            check_app(app.as_deref(), &parsed, version)?;
+            Request::Subscribe { areas: parsed, app }
         }
         RawRequest::Act { dry_run, actions } => {
             if version < 2 {
@@ -124,6 +179,7 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             if actions.is_empty() || actions.len() > MAX_ACTIONS {
                 return Err(invalid("act takes one to 64 actions"));
             }
+            check_actions(&actions, version)?;
             Request::Act { dry_run, actions }
         }
         RawRequest::Undo { id } => {
@@ -156,7 +212,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3]);
     }
 
     #[test]
@@ -166,7 +222,8 @@ mod tests {
         assert_eq!(
             r.request,
             Request::Get {
-                area: Area::Sensors
+                area: Area::Sensors,
+                app: None
             }
         );
         let r = decode_request(br#"{"version":1,"request":{"type":"hello"}}"#).unwrap();
@@ -221,7 +278,8 @@ mod tests {
         assert_eq!(
             ok.request,
             Request::Subscribe {
-                areas: vec![Area::Sensors, Area::Drift]
+                areas: vec![Area::Sensors, Area::Drift],
+                app: None
             }
         );
     }

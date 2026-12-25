@@ -153,6 +153,10 @@ machine: the round trip with Flatseal.
 
 ## F4: calistod: see the network (0.4)
 
+**Status:** built on the branch `f4-calistod`, not merged. Design, plan and evidence:
+`docs/superpowers/specs/2026-12-24-f4-calistod-design.md`, `docs/superpowers/plans/2026-12-24-f4-calisto-0.4.md`,
+`docs/evidence/2026-12-f4.md`. The Conexiones page of Barita is a delivery of the Celestina repository.
+
 ### Outcome
 
 The author sees which application connects where, by name, and gets a notice
@@ -162,10 +166,10 @@ attribution.
 ### In
 
 - A spike first: resolving another user's executable through an eBPF
-  iterator, to keep the capability set at three.
+  iterator. Done 2026-12-24: `CAP_BPF` and `CAP_PERFMON` are enough.
 - `calistod`, its unit with the hardening of DESIGN.md section 5, the polkit
   policy with `org.calisto.read`, the kill switch.
-- `calisto-ebpf`: tracing of new TCP connections and UDP destinations.
+- `bpf/`: C kernel programs tracing new TCP connections and UDP destinations (D12).
 - Names through systemd-resolved's monitor; the per-application set of known
   destinations.
 - Area `connections`, the relay in `calisto-session`, the learning period

@@ -30,6 +30,8 @@ impl Default for VulnConfig {
 pub struct NoticeConfig {
     pub advisories: bool,
     pub drift: bool,
+    /// A notice when an application reaches new destinations.
+    pub destinations: bool,
 }
 
 impl Default for NoticeConfig {
@@ -37,6 +39,7 @@ impl Default for NoticeConfig {
         NoticeConfig {
             advisories: true,
             drift: true,
+            destinations: true,
         }
     }
 }
@@ -91,6 +94,19 @@ impl Default for ActionsConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectionsConfig {
+    /// Days from an application's first destination during which every destination joins its known set.
+    pub learning_days: u32,
+}
+
+impl Default for ConnectionsConfig {
+    fn default() -> Self {
+        ConnectionsConfig { learning_days: 7 }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -100,6 +116,7 @@ pub struct Config {
     pub notifications: NoticeConfig,
     pub drift: DriftConfig,
     pub sensors: SensorConfig,
+    pub connections: ConnectionsConfig,
 }
 
 #[derive(Debug)]
@@ -120,6 +137,11 @@ pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
     if !(1..=168).contains(&config.vulnerabilities.interval_hours) {
         return Err(ConfigError(
             "vulnerabilities.interval_hours must be between 1 and 168".to_owned(),
+        ));
+    }
+    if config.connections.learning_days > 30 {
+        return Err(ConfigError(
+            "connections.learning_days must be between 0 and 30".to_owned(),
         ));
     }
     Ok(config)
@@ -196,5 +218,33 @@ mod tests {
         let c = parse_config("[notifications]\ndrift = false\n[vulnerabilities]\nfetch = false\n")
             .unwrap();
         assert!(!c.notifications.drift && c.notifications.advisories && !c.vulnerabilities.fetch);
+    }
+
+    #[test]
+    fn connections_learning_days() {
+        assert_eq!(parse_config("").unwrap().connections.learning_days, 7);
+        assert_eq!(
+            parse_config("[connections]\nlearning_days = 0\n")
+                .unwrap()
+                .connections
+                .learning_days,
+            0
+        );
+        assert!(parse_config("[connections]\nlearning_days = 30\n").is_ok());
+        let e = parse_config("[connections]\nlearning_days = 31\n").unwrap_err();
+        assert!(e.to_string().contains("learning_days"));
+        assert!(parse_config("[connections]\nlearning_days = -1\n").is_err());
+        assert!(parse_config("[connections]\nlearning = 3\n").is_err());
+    }
+
+    #[test]
+    fn destination_notices_are_on_unless_turned_off() {
+        assert!(parse_config("").unwrap().notifications.destinations);
+        assert!(
+            !parse_config("[notifications]\ndestinations = false\n")
+                .unwrap()
+                .notifications
+                .destinations
+        );
     }
 }

@@ -25,3 +25,25 @@ pub(crate) fn drift_body(kind: DriftKind, subject: &str) -> String {
 pub(crate) fn collapsed_body(more: u32) -> String {
     format!("{more} cambios más")
 }
+
+/// The label of the notice's action: it opens Barita on the application.
+pub(crate) const VIEW_ACTION: &str = "Ver";
+
+pub(crate) fn destinations_title(app: &str, sites: usize) -> String {
+    if sites == 1 {
+        format!("{app} habló con un sitio nuevo")
+    } else {
+        format!("{app} habló con {sites} sitios nuevos")
+    }
+}
+
+/// The first two names, then how many more. `names` holds at most the first two of `sites`.
+pub(crate) fn destinations_body(names: &[String], sites: usize) -> String {
+    match names {
+        [] => String::new(),
+        [only] if sites <= 1 => only.clone(),
+        [a, b] if sites == 2 => format!("{a} y {b}"),
+        [a] => format!("{a} y {} más", sites.saturating_sub(1)),
+        [a, b, ..] => format!("{a}, {b} y {} más", sites.saturating_sub(2)),
+    }
+}

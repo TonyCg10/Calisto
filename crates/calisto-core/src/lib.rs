@@ -12,6 +12,7 @@ pub mod flatpak_view;
 pub mod fsutil;
 pub mod identity;
 pub mod journal;
+pub mod net;
 pub mod overview;
 pub mod pipewire;
 pub mod portal;
@@ -22,14 +23,14 @@ pub mod time;
 pub mod units;
 pub mod vercmp;
 
-pub use actions::{IdState, PortalStore, Roots, run as run_actions};
+pub use actions::{IdState, KnownStore, PortalStore, Roots, run as run_actions};
 pub use advisories::{AdvisoryError, Group, MAX_GROUPS, findings, parse_tracker};
 pub use child::{
     ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output, run_child_with_input,
 };
 pub use config::{
-    ActionsConfig, Config, ConfigError, DriftConfig, NoticeConfig, SensorConfig, VulnConfig,
-    load_config, parse_config,
+    ActionsConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig, SensorConfig,
+    VulnConfig, load_config, parse_config,
 };
 pub use drift::{
     Baseline, Observed, Stored, acks_path, advance, diff, expire, listener_key, merge, merge_acked,
@@ -42,7 +43,7 @@ pub use flatpak::{
 pub use flatpak_edit::{OverrideDoc, validate_field};
 pub use flatpak_view::flatpak_item;
 pub use fsutil::{create_dir_mode, open_regular, read_capped, write_atomic, write_atomic_mode};
-pub use identity::{Identity, identify};
+pub use identity::{Identity, identify, scope_id, unit_scope};
 pub use journal::{list as list_journal, undo as undo_journal, undoable_originals};
 pub use overview::overview;
 pub use pipewire::{Graph, SensorUse, parse_stream};

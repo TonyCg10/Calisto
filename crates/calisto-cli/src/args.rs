@@ -12,6 +12,11 @@ pub enum Command {
     Status,
     Area(Area),
     Watch(Vec<Area>),
+    /// `calisto connections [--app KEY|NAME] [--new]`.
+    Connections {
+        app: Option<String>,
+        new_only: bool,
+    },
     CheckConfig,
     /// `calisto undo ID`; `None` is `undo --all`.
     Undo(Option<String>),
@@ -88,6 +93,8 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     let mut version = false;
     let mut words: Vec<String> = Vec::new();
     let mut setup_flags: Vec<String> = Vec::new();
+    let mut app: Option<String> = None;
+    let mut new_only = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -95,6 +102,9 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "--all" => all = true,
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
+            "--new" => new_only = true,
+            "--app" => app = Some(args.next().ok_or(ArgsError::MissingValue("--app"))?),
+            flag if flag.starts_with("--app=") => app = Some(flag["--app=".len()..].to_owned()),
             "--write" | "--remove" | "--revoke" => setup_flags.push(arg),
             "--config" => {
                 config = Some(PathBuf::from(
@@ -118,6 +128,9 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
         command_of(&words, &setup_flags)?
     };
     let command = match command {
+        Command::Connections { .. } => Command::Connections { app, new_only },
+        _ if app.is_some() => return Err(ArgsError::UnexpectedArgument("--app".to_owned())),
+        _ if new_only => return Err(ArgsError::UnexpectedArgument("--new".to_owned())),
         Command::Undo(Some(_)) if all => {
             return Err(ArgsError::UnexpectedArgument("--all".to_owned()));
         }
@@ -225,6 +238,10 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
         return Ok(Command::Watch(areas));
     }
     let command = match first.as_str() {
+        "connections" => Command::Connections {
+            app: None,
+            new_only: false,
+        },
         "status" | "overview" => Command::Status,
         "check-config" => Command::CheckConfig,
         "version" => Command::Version,
@@ -393,6 +410,45 @@ mod tests {
         assert!(parse("aur").is_err());
         assert!(parse("aur review").is_err());
         assert!(parse("aur gate extra").is_err());
+    }
+
+    #[test]
+    fn connections_takes_app_and_new() {
+        assert_eq!(
+            parse("connections").unwrap().command,
+            Command::Connections {
+                app: None,
+                new_only: false
+            }
+        );
+        assert_eq!(
+            parse("connections --new --app Floorp --json")
+                .unwrap()
+                .command,
+            Command::Connections {
+                app: Some("Floorp".to_owned()),
+                new_only: true
+            }
+        );
+        assert_eq!(
+            parse("connections --app=flatpak:x.y").unwrap().command,
+            Command::Connections {
+                app: Some("flatpak:x.y".to_owned()),
+                new_only: false
+            }
+        );
+        assert_eq!(
+            parse("connections --app"),
+            Err(ArgsError::MissingValue("--app"))
+        );
+        assert_eq!(
+            parse("listeners --new"),
+            Err(ArgsError::UnexpectedArgument("--new".to_owned()))
+        );
+        assert_eq!(
+            parse("--app x"),
+            Err(ArgsError::UnexpectedArgument("--app".to_owned()))
+        );
     }
 
     #[test]

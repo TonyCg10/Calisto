@@ -186,7 +186,9 @@ fn summary(action: &Action) -> JournalSummary {
         Action::FlatpakEntry { app, .. }
         | Action::FlatpakBus { app, .. }
         | Action::FlatpakEnv { app, .. }
-        | Action::FlatpakReset { app } => Some(app.clone()),
+        | Action::FlatpakReset { app }
+        | Action::ConnectionNotify { app, .. }
+        | Action::DestinationAck { app, .. } => Some(app.clone()),
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
@@ -260,6 +262,15 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     if original.state != JournalState::Applied
         || !original.retained
         || !original.effects.iter().all(JEffect::is_sane)
+    {
+        return fail(refused(Reason::InvalidTarget));
+    }
+    // Known-set changes need the session's store: without it nothing is written, not even a record.
+    if portal.known().is_none()
+        && original
+            .effects
+            .iter()
+            .any(|e| matches!(e, JEffect::Known { .. }))
     {
         return fail(refused(Reason::InvalidTarget));
     }

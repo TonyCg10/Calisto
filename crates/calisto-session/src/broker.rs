@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use calisto_core::{AreaStore, Replaced, to_entries};
 use calisto_proto::{
-    ActionKind, Area, AreaState, Hello, Item, MAX_MESSAGE_BYTES, Message, Mode, PROTOCOL_VERSION,
-    SUPPORTED_VERSIONS, encode_message,
+    ActionKind, Area, AreaState, Change, Hello, Item, MAX_MESSAGE_BYTES, Message, Mode,
+    PROTOCOL_VERSION, SUPPORTED_VERSIONS, encode_message,
 };
 use serde_json::Value;
 
@@ -47,12 +47,15 @@ pub(crate) enum Command {
     },
     Get {
         area: Area,
+        version: u32,
+        app: Option<String>,
         reply: Sender<Message>,
     },
     Subscribe {
         id: u64,
         version: u32,
         areas: Vec<Area>,
+        app: Option<String>,
         queue: SyncSender<Line>,
     },
     Drop(u64),
@@ -129,11 +132,15 @@ struct Subscriber {
     id: u64,
     version: u32,
     areas: Vec<Area>,
+    /// Protocol v3: only the items of this application, in `destinations`.
+    app: Option<String>,
     queue: SyncSender<Line>,
 }
 
 struct PendingGet {
     area: Area,
+    version: u32,
+    app: Option<String>,
     deadline: Instant,
     reply: Sender<Message>,
 }
@@ -177,15 +184,141 @@ pub(crate) fn run(rx: &Receiver<Command>, manage: Option<PathBuf>) {
     }
 }
 
-fn status_message(store: &AreaStore, area: Area) -> Message {
-    match store.snapshot() {
+/// The answer to `get`: the snapshot, or the error that says why there is none.
+fn get_message(store: &AreaStore, area: Area, version: u32, app: Option<&str>) -> Message {
+    match store.snapshot_for(filter_for(area, app)) {
+        Message::Snapshot {
+            area,
+            revision,
+            truncated,
+            mut items,
+        } => {
+            strip_overview(version, area, &mut items);
+            Message::Snapshot {
+                area,
+                revision,
+                truncated,
+                items,
+            }
+        }
+        other => other,
+    }
+}
+
+/// The `app` filter means something in `destinations` only.
+fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
+    app.filter(|_| area == Area::Destinations)
+}
+
+/// Takes from a v3 message what a peer at `version` must not see: the overview's `connections`.
+fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
+    if version >= 3 || area != Area::Overview {
+        return;
+    }
+    for item in items {
+        if let Some(object) = item.as_object_mut() {
+            object.remove("connections");
+        }
+    }
+}
+
+/// For tests of other modules: `adapt` without a store.
+#[cfg(test)]
+pub(crate) fn adapt_for_tests(message: &Message, version: u32, app: Option<&str>) -> Message {
+    adapt(message, version, app, None)
+}
+
+/// `message` of `area` as a peer at `version` asking for `app` may see it.
+fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&AreaStore>) -> Message {
+    match message {
+        Message::Snapshot { area, .. } if app.is_some() => {
+            // The filter is applied before the cut a long list needs, so it comes from the store.
+            store.map_or_else(
+                || message.clone(),
+                |store| store_snapshot(store, *area, version, app),
+            )
+        }
+        Message::Snapshot {
+            area,
+            revision,
+            truncated,
+            items,
+        } => {
+            let mut items = items.clone();
+            strip_overview(version, *area, &mut items);
+            Message::Snapshot {
+                area: *area,
+                revision: *revision,
+                truncated: *truncated,
+                items,
+            }
+        }
+        Message::Changes {
+            area,
+            revision,
+            changes,
+        } => {
+            let mut changes: Vec<Change> = match app {
+                Some(app) => changes
+                    .iter()
+                    .filter(|change| match change {
+                        Change::Upsert { item, .. } => {
+                            item.get("app").and_then(Value::as_str) == Some(app)
+                        }
+                        Change::Remove { key } => key
+                            .strip_prefix(app)
+                            .is_some_and(|rest| rest.starts_with('|')),
+                    })
+                    .cloned()
+                    .collect(),
+                None => changes.clone(),
+            };
+            if version < 3 && *area == Area::Overview {
+                for change in &mut changes {
+                    if let Change::Upsert { item, .. } = change
+                        && let Some(object) = item.as_object_mut()
+                    {
+                        object.remove("connections");
+                    }
+                }
+            }
+            Message::Changes {
+                area: *area,
+                revision: *revision,
+                changes,
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn store_snapshot(store: &AreaStore, area: Area, version: u32, app: Option<&str>) -> Message {
+    match store.snapshot_for(filter_for(area, app)) {
+        Message::Snapshot {
+            area,
+            revision,
+            truncated,
+            mut items,
+        } => {
+            strip_overview(version, area, &mut items);
+            Message::Snapshot {
+                area,
+                revision,
+                truncated,
+                items,
+            }
+        }
         Message::Error(error) => Message::Unavailable {
             area,
             revision: store.revision(),
             reason: error.message,
         },
-        snapshot => snapshot,
+        other => other,
     }
+}
+
+fn status_message(store: &AreaStore, area: Area, version: u32, app: Option<&str>) -> Message {
+    store_snapshot(store, area, version, app)
 }
 
 impl Broker {
@@ -211,13 +344,19 @@ impl Broker {
             Command::Hello { version, reply } => {
                 let _ = reply.send(Message::Hello(self.hello(version)));
             }
-            Command::Get { area, reply } => self.get(area, reply),
+            Command::Get {
+                area,
+                version,
+                app,
+                reply,
+            } => self.get(area, version, app, reply),
             Command::Subscribe {
                 id,
                 version,
                 areas,
+                app,
                 queue,
-            } => self.subscribe(id, version, areas, queue),
+            } => self.subscribe(id, version, areas, app, queue),
             Command::Tap { queue } => self.tap(queue),
             Command::Drop(id) => self.subscribers.retain(|s| s.id != id),
             Command::Count { reply } => {
@@ -257,7 +396,10 @@ impl Broker {
                 .map(|(area, store)| (*area, store.status()))
                 .collect(),
             actions: if manage {
-                ActionKind::ALL.to_vec()
+                ActionKind::ALL
+                    .into_iter()
+                    .filter(|kind| kind.min_version() <= version)
+                    .collect()
             } else {
                 Vec::new()
             },
@@ -293,7 +435,7 @@ impl Broker {
     /// A state change that is not a publish: subscribers hear `unavailable`, waiters get an answer.
     fn announce(&mut self, area: Area) {
         if let Some(store) = self.stores.get(&area) {
-            let message = status_message(store, area);
+            let message = status_message(store, area, PROTOCOL_VERSION, None);
             self.broadcast(area, &message);
         }
         self.feed_taps(area);
@@ -327,44 +469,70 @@ impl Broker {
     }
 
     fn broadcast(&mut self, area: Area, message: &Message) {
-        // One encoding per protocol version that has a listener.
-        let mut lines: [Option<Line>; 2] = [None, None];
+        let stores = &self.stores;
+        // One encoding per protocol version and filter that has a listener.
+        let mut lines: Vec<(u32, Option<String>, Line)> = Vec::new();
         // A full queue or a closed one drops the subscriber: it reconnects and resynchronises.
         self.subscribers.retain(|subscriber| {
-            !subscriber.areas.contains(&area)
-                || match subscriber.queue.try_send(Arc::clone(
-                    lines[usize::from(subscriber.version >= 2)].get_or_insert_with(|| {
-                        Arc::new(encode_message(subscriber.version.min(2), message))
-                    }),
-                )) {
-                    Ok(()) => true,
-                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
-                }
+            if !subscriber.areas.contains(&area) {
+                return true;
+            }
+            let app = filter_for(area, subscriber.app.as_deref());
+            let cached = lines
+                .iter()
+                .find(|(version, filter, _)| {
+                    *version == subscriber.version && filter.as_deref() == app
+                })
+                .map(|(_, _, line)| Arc::clone(line));
+            let line = cached.unwrap_or_else(|| {
+                let adapted = adapt(message, subscriber.version, app, stores.get(&area));
+                let line = Arc::new(encode_message(subscriber.version, &adapted));
+                lines.push((
+                    subscriber.version,
+                    app.map(str::to_owned),
+                    Arc::clone(&line),
+                ));
+                line
+            });
+            match subscriber.queue.try_send(line) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            }
         });
     }
 
-    fn get(&mut self, area: Area, reply: Sender<Message>) {
+    fn get(&mut self, area: Area, version: u32, app: Option<String>, reply: Sender<Message>) {
         let Some(store) = self.stores.get(&area) else {
             return;
         };
         if store.state() == calisto_proto::AreaState::Starting {
             self.pending.push(PendingGet {
                 area,
+                version,
+                app,
                 deadline: Instant::now() + GET_WAIT,
                 reply,
             });
         } else {
-            let _ = reply.send(store.snapshot());
+            let _ = reply.send(get_message(store, area, version, app.as_deref()));
         }
     }
 
-    fn subscribe(&mut self, id: u64, version: u32, areas: Vec<Area>, queue: SyncSender<Line>) {
+    fn subscribe(
+        &mut self,
+        id: u64,
+        version: u32,
+        areas: Vec<Area>,
+        app: Option<String>,
+        queue: SyncSender<Line>,
+    ) {
         // Same thread as every publish: the snapshot is the state just before any later change.
         for area in &areas {
             let Some(store) = self.stores.get(area) else {
                 continue;
             };
-            let line: Line = Arc::new(encode_message(version, &status_message(store, *area)));
+            let message = status_message(store, *area, version, app.as_deref());
+            let line: Line = Arc::new(encode_message(version, &message));
             if queue.try_send(line).is_err() {
                 return;
             }
@@ -373,6 +541,7 @@ impl Broker {
             id,
             version,
             areas,
+            app,
             queue,
         });
     }
@@ -385,7 +554,9 @@ impl Broker {
             if wait.area != area {
                 return true;
             }
-            let _ = wait.reply.send(store.snapshot());
+            let _ = wait
+                .reply
+                .send(get_message(store, area, wait.version, wait.app.as_deref()));
             false
         });
     }
@@ -397,7 +568,12 @@ impl Broker {
                 return true;
             }
             if let Some(store) = stores.get(&wait.area) {
-                let _ = wait.reply.send(store.snapshot());
+                let _ = wait.reply.send(get_message(
+                    store,
+                    wait.area,
+                    wait.version,
+                    wait.app.as_deref(),
+                ));
             }
             false
         });
@@ -495,6 +671,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         ) else {
             panic!("not a snapshot")
@@ -513,6 +690,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         );
         assert!(started.elapsed() >= Duration::from_millis(250));
@@ -536,6 +714,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         ) else {
             panic!("not an error")
@@ -559,6 +738,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         ) else {
             panic!("not an error")
@@ -647,6 +827,7 @@ mod tests {
                         &mut stream,
                         Request::Subscribe {
                             areas: vec![Area::Sensors],
+                            app: None,
                         },
                     );
                     let mut reader = BufReader::new(stream);
@@ -690,6 +871,7 @@ mod tests {
             &mut stuck,
             Request::Subscribe {
                 areas: vec![Area::Sensors],
+                app: None,
             },
         );
         let mut healthy = connect(&service);
@@ -697,6 +879,7 @@ mod tests {
             &mut healthy,
             Request::Subscribe {
                 areas: vec![Area::Sensors],
+                app: None,
             },
         );
         let received = Arc::new(Mutex::new(0u64));
@@ -777,6 +960,7 @@ mod tests {
             &mut stream,
             Request::Subscribe {
                 areas: vec![Area::Sensors],
+                app: None,
             },
         );
         let mut reader = BufReader::new(stream);
@@ -802,6 +986,7 @@ mod tests {
             &mut stream,
             Request::Subscribe {
                 areas: vec![Area::Sensors, Area::Drift],
+                app: None,
             },
         );
         let mut reader = BufReader::new(stream);

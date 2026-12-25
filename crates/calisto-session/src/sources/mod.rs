@@ -3,10 +3,13 @@
 use calisto_core::Config;
 
 use std::fmt;
+use std::sync::Arc;
 
 use crate::Source;
 
 pub mod advisories;
+pub mod calistod;
+pub mod connections;
 pub mod drift;
 pub mod flatpak;
 pub mod flatpak_apps;
@@ -34,6 +37,7 @@ impl std::error::Error for SourceError {}
 /// source is reported `unavailable` rather than left `starting`.
 #[must_use]
 pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
+    let link = calistod::Link::new(calistod::socket_path(), calistod::Backoff::default());
     // permissions: flatpak (installed apps, overrides) and portal (permission store)
     // sensors:     PipeWire clients, v4l2 devices
     // services:    systemd units over D-Bus
@@ -41,6 +45,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // vulnerabilities: advisories (security tracker, arch-audit-style matching)
     // drift:       baseline and setuid scan
     // reviews:     foreign packages against the AUR approval record
+    // connections, destinations: calistod's raw destinations, named and marked
     // overview:    folds the others; added last
     vec![
         Box::new(flatpak::PermissionsSource),
@@ -49,7 +54,12 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(sensors::SensorsSource),
         Box::new(advisories::AdvisoriesSource),
         Box::new(units::ServicesSource),
-        Box::new(listeners::ListenersSource),
+        Box::new(listeners::ListenersSource::with_link(Arc::clone(&link))),
+        Box::new(connections::ConnectionsSource::new(
+            link,
+            connections::Env::system(),
+        )),
+        Box::new(connections::DestinationsSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
         Box::new(overview::OverviewSource),

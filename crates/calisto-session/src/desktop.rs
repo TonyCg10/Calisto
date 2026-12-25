@@ -34,7 +34,15 @@ pub fn default_data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn name_key(path: &Path) -> Option<String> {
+/// What the connections area reads from a desktop entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopEntry {
+    pub name: String,
+    /// `Categories=` lists `WebBrowser`.
+    pub web_browser: bool,
+}
+
+fn read_entry(path: &Path) -> Option<DesktopEntry> {
     let mut bytes = Vec::new();
     calisto_core::open_regular(path)
         .ok()?
@@ -43,21 +51,31 @@ fn name_key(path: &Path) -> Option<String> {
         .ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let mut in_entry = false;
+    let mut name = None;
+    let mut web_browser = false;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
-        } else if in_entry && let Some(value) = line.strip_prefix("Name=") {
+        } else if in_entry
+            && name.is_none()
+            && let Some(value) = line.strip_prefix("Name=")
+        {
             let value = value.trim();
-            return (!value.is_empty()).then(|| calisto_proto::bound_text(value));
+            name = (!value.is_empty()).then(|| calisto_proto::bound_text(value));
+        } else if in_entry && let Some(value) = line.strip_prefix("Categories=") {
+            web_browser |= value.split(';').any(|c| c.trim() == "WebBrowser");
         }
     }
-    None
+    Some(DesktopEntry {
+        name: name?,
+        web_browser,
+    })
 }
 
-/// `Name=` of `<desktop_id>.desktop` under `<dir>/applications` for the first `dir` that has it.
+/// The entry `<desktop_id>.desktop` under `<dir>/applications` for the first `dir` that has it.
 #[must_use]
-pub fn display_name(data_dirs: &[PathBuf], desktop_id: &str) -> Option<String> {
+pub fn desktop_entry(data_dirs: &[PathBuf], desktop_id: &str) -> Option<DesktopEntry> {
     let id = desktop_id.strip_suffix(".desktop").unwrap_or(desktop_id);
     // The id comes from a cgroup name: keep it one path component.
     if id.is_empty() || id.starts_with('.') || id.contains(['/', '\0']) {
@@ -66,7 +84,13 @@ pub fn display_name(data_dirs: &[PathBuf], desktop_id: &str) -> Option<String> {
     let file = format!("{id}.desktop");
     data_dirs
         .iter()
-        .find_map(|dir| name_key(&dir.join("applications").join(&file)))
+        .find_map(|dir| read_entry(&dir.join("applications").join(&file)))
+}
+
+/// `Name=` of `<desktop_id>.desktop` under `<dir>/applications` for the first `dir` that has it.
+#[must_use]
+pub fn display_name(data_dirs: &[PathBuf], desktop_id: &str) -> Option<String> {
+    desktop_entry(data_dirs, desktop_id).map(|entry| entry.name)
 }
 
 #[cfg(test)]
@@ -95,5 +119,26 @@ mod tests {
         );
         assert_eq!(display_name(&dirs, "com.example.Nope"), None);
         assert_eq!(display_name(&dirs, "../share/applications/x"), None);
+    }
+
+    #[test]
+    fn a_web_browser_category_is_read() {
+        let tmp = TempDir::new("desktop");
+        let apps = tmp.path().join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(
+            apps.join("b.desktop"),
+            "[Desktop Entry]\nName=B\nCategories=Network;WebBrowser;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            apps.join("c.desktop"),
+            "[Desktop Entry]\nName=C\nCategories=Network;Chat;\n",
+        )
+        .unwrap();
+        let dirs = vec![tmp.path().to_owned()];
+        assert!(desktop_entry(&dirs, "b").unwrap().web_browser);
+        assert!(!desktop_entry(&dirs, "c").unwrap().web_browser);
+        assert!(desktop_entry(&dirs, "d").is_none());
     }
 }
