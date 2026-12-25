@@ -21,7 +21,9 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   drift                  cambios respecto a la línea base
   flatpak                permisos de Flatpak por aplicación, con tus cambios
   journal                cambios hechos por Calisto, para deshacerlos
-  undo ID | undo --all   deshace un cambio del diario, o todos
+  undo ID | undo --all   deshace un cambio del diario, o todos; undo ID --print da las órdenes a mano
+  services disable|mask|stop UNIDAD
+                         desactiva, enmascara o para una unidad de systemd
   watch [ÁREA…]          sigue los cambios de una o varias áreas
   check-config           comprueba el archivo de configuración
   aur gate               revisa el paquete AUR del directorio actual (lo llama paru)
@@ -38,7 +40,12 @@ Opciones:
   --app CLAVE|NOMBRE     todos los destinos de una aplicación (solo connections)
   --new                  solo los destinos nuevos (solo connections)
   --json                 imprime cada mensaje del servicio tal como llegó
-  --config RUTA          archivo de configuración (solo check-config)";
+  --config RUTA          archivo de configuración (solo check-config)
+  --user                 la unidad es de usuario, no del sistema (services)
+  --now                  desactivar o enmascarar también la para ahora (services)
+  --only                 no incluye lo que la vuelve a arrancar (services)
+  --dry-run              enseña el plan y no cambia nada (services)
+  --yes                  no pregunta antes de aplicar (services)";
 
 pub const VERSION_LINE: &str = concat!("calisto ", env!("CARGO_PKG_VERSION"));
 
@@ -49,6 +56,13 @@ pub fn args_error(error: &ArgsError) -> String {
         ArgsError::UnknownFlag(flag) => format!("opción desconocida: {flag}"),
         ArgsError::MissingValue(flag) => format!("a {flag} le falta su valor"),
         ArgsError::UnexpectedArgument(word) => format!("argumento inesperado: {word}"),
+        ArgsError::InvalidUnit(unit) => format!(
+            "«{unit}» no es una unidad que Calisto pueda tocar: su nombre acaba en .service, .socket o .timer"
+        ),
+        ArgsError::JsonNeedsYes => {
+            "--json no pregunta nada: añade --yes para aplicar o --dry-run para probar".to_owned()
+        }
+        ArgsError::NowOnStop => "stop ya la para: no admite --now".to_owned(),
     }
 }
 
@@ -131,8 +145,7 @@ pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
         Some(Reason::TooLarge) => "el archivo es demasiado grande",
         Some(Reason::Disabled) => "las acciones están desactivadas",
         Some(Reason::Bus) => NO_SESSION_BUS,
-        // F6 C5
-        Some(Reason::Protected) => "la regla de protección lo impide",
+        Some(Reason::Protected) => "es una unidad protegida o la necesita una protegida",
         Some(Reason::Io) | None => "error de lectura o escritura",
     };
     format!("No se pudo deshacer {id}: {why}.")
@@ -797,10 +810,9 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::DriftAck => "Cambio visto",
         ActionKind::ConnectionNotify => "Aviso de conexiones",
         ActionKind::DestinationAck => "Destinos vistos",
-        // F6 C5
-        ActionKind::UnitDisable => "Desactivar unidad",
-        ActionKind::UnitMask => "Enmascarar unidad",
-        ActionKind::UnitStop => "Parar unidad",
+        ActionKind::UnitDisable => "Desactivar",
+        ActionKind::UnitMask => "Enmascarar",
+        ActionKind::UnitStop => "Parar",
     }
 }
 
@@ -811,5 +823,211 @@ pub fn flatpak_state(item: &calisto_proto::FlatpakItem) -> &'static str {
         "instalada"
     } else {
         "sobrante"
+    }
+}
+
+// ---------------------------------------------------------------- unit actions (F6)
+
+pub const CONFIRM_PROMPT: &str = "¿Seguir? Escribe «s» para confirmar: ";
+pub const NOT_CONFIRMED: &str = "No se ha cambiado nada.";
+pub const DRY_RUN_NOTE: &str = "(Prueba: no se ha cambiado nada.)";
+pub const ALREADY_SO: &str = "Ya estaba así: no hay nada que cambiar.";
+pub const NOTHING_DEPENDS: &str = "Nada más depende de ella.";
+pub const DENIED: &str = "No autorizado: polkit no dejó hacer el cambio. Nada ha cambiado.";
+pub const NO_AGENT: &str = "Nadie pidió la contraseña: no hay ningún programa que pida contraseñas ahora mismo, así que systemd no pudo preguntarte. Nada ha cambiado.";
+pub const BY_HAND: &str = "Lo mismo a mano:";
+pub const STOPPING: &str =
+    "Aviso: la parada sigue en curso; Calisto anotó cómo volver a arrancarla.";
+pub const INSTALL_DIFFERS: &str =
+    "Aviso: systemd volvió a crear enlaces distintos de los que había; revisa con systemctl.";
+pub const NO_CONFIG: &str = "no se encuentra el archivo de configuración ni su directorio";
+
+pub fn unit_header(unit: &str, description: &str, scope: calisto_proto::Scope) -> String {
+    let place = match scope {
+        calisto_proto::Scope::System => "del sistema",
+        calisto_proto::Scope::User => "de usuario",
+    };
+    if description.is_empty() {
+        format!("{unit} · {place}")
+    } else {
+        format!("{unit} · {description} · {place}")
+    }
+}
+
+/// The words of `systemctl is-enabled`, as the person reads them.
+pub fn enabled_es(word: &str) -> &str {
+    match word {
+        "enabled" => "activada",
+        "enabled-runtime" => "activada hasta reiniciar",
+        "disabled" => "desactivada",
+        "static" => "estática",
+        "indirect" => "indirecta",
+        "masked" => "enmascarada",
+        "masked-runtime" => "enmascarada hasta reiniciar",
+        "generated" => "generada",
+        "alias" => "alias",
+        "linked" => "enlazada",
+        other => other,
+    }
+}
+
+pub fn plan_heading(op: calisto_proto::UnitOp) -> &'static str {
+    use calisto_proto::UnitOp;
+    match op {
+        UnitOp::Disable => "Se desactiva:",
+        UnitOp::Mask => "Se enmascara:",
+        UnitOp::Stop => "Se para ahora:",
+    }
+}
+
+pub const TRIGGER_NOTE: &str = "la vuelve a arrancar cuando alguien la usa";
+
+/// `a, b y 3 más`.
+pub fn unit_list(names: &[String], more: u32) -> String {
+    let mut text = names.join(", ");
+    if more > 0 {
+        text.push_str(&format!(" y {more} más"));
+    }
+    text
+}
+
+pub fn also_stops(list: &str) -> String {
+    format!("Se paran con ella: {list}.")
+}
+
+pub fn cannot_start(list: &str) -> String {
+    format!("No podrán arrancar: {list}.")
+}
+
+pub fn wanted_by(list: &str) -> String {
+    format!("La pedían al arrancar, y ya no la tendrán: {list}.")
+}
+
+pub fn comes_back(list: &str) -> String {
+    format!("Ojo: {list} la volverá a arrancar si alguien la usa (no entra en este cambio).")
+}
+
+pub fn left_out(unit: &str, by: &[String]) -> String {
+    if by.is_empty() {
+        format!("No se toca {unit}: no se pudo comprobar qué la necesita.")
+    } else {
+        format!(
+            "No se toca {unit}: está protegida (la necesitan {}).",
+            by.join(", ")
+        )
+    }
+}
+
+/// `a, b y c`, for a sentence.
+fn spoken(list: &[String]) -> String {
+    match list.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} y {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+pub fn protected_refusal(unit: &str, by: &[String]) -> String {
+    let others: Vec<String> = by.iter().filter(|name| *name != unit).cloned().collect();
+    if others.is_empty() {
+        format!("No: {unit} está protegida.\nCalisto nunca actúa sobre ella.")
+    } else {
+        format!(
+            "No: {unit} está protegida.\nLa necesitan {}; tocarla las dejaría sin lo que usan. Calisto no la toca.",
+            spoken(&others)
+        )
+    }
+}
+
+pub fn refusal(reason: Option<calisto_proto::Reason>, unit: &str, by: &[String]) -> String {
+    use calisto_proto::Reason;
+    match reason {
+        Some(Reason::Protected) => protected_refusal(unit, by),
+        Some(Reason::InvalidTarget) => format!(
+            "No: {unit} no admite esa acción tal como está ahora (por ejemplo, una unidad estática no se desactiva)."
+        ),
+        Some(Reason::Disabled) => {
+            "No: las acciones están desactivadas en la configuración de Calisto.".to_owned()
+        }
+        Some(Reason::TooLarge) => {
+            format!(
+                "No: {unit} tiene tantas dependientes que no se pudo comprobar la regla de protección."
+            )
+        }
+        Some(Reason::ChangedSince) => {
+            format!("No: {unit} cambió mientras se preparaba. Vuelve a intentarlo.")
+        }
+        Some(Reason::Bus) => "No: no se pudo hablar con systemd.".to_owned(),
+        Some(Reason::Io) | None => "No: error de lectura o escritura en el diario.".to_owned(),
+    }
+}
+
+pub fn failed(reason: Option<calisto_proto::Reason>) -> String {
+    let word = match reason {
+        Some(calisto_proto::Reason::Bus) => "bus",
+        Some(calisto_proto::Reason::Io) => "io",
+        Some(_) | None => "otro",
+    };
+    format!(
+        "No se pudo ({word}): systemd rechazó el cambio. Calisto deshizo lo que alcanzó a hacer."
+    )
+}
+
+pub fn done_undo(id: &str) -> String {
+    format!("Hecho. Para deshacerlo: calisto undo {id}")
+}
+
+pub fn undo_failed(
+    id: &str,
+    status: calisto_proto::ResultStatus,
+    reason: Option<calisto_proto::Reason>,
+) -> String {
+    use calisto_proto::ResultStatus;
+    match status {
+        ResultStatus::Denied => format!("No se pudo deshacer {id}: {DENIED}"),
+        ResultStatus::NoAgent => format!("No se pudo deshacer {id}: {NO_AGENT}"),
+        ResultStatus::Failed if reason == Some(calisto_proto::Reason::Bus) => {
+            format!("No se pudo deshacer {id}: systemd rechazó el cambio.")
+        }
+        _ => undo_refused(id, reason),
+    }
+}
+
+pub fn already_undone(id: &str) -> String {
+    format!("{id} ya estaba como antes: no hay nada que deshacer.")
+}
+
+pub fn print_head(id: &str, what: &str) -> String {
+    format!("# {id} · {what}\n# Lo mismo a mano, sin Calisto:")
+}
+
+pub fn print_refused(id: &str) -> String {
+    format!("{id} no es un cambio de unidades aplicado y que se pueda deshacer")
+}
+
+/// The second line under a unit changed with Calisto.
+pub fn changed_mark(kind: calisto_proto::ActionKind) -> &'static str {
+    use calisto_proto::ActionKind;
+    match kind {
+        ActionKind::UnitMask => "enmascarada con Calisto",
+        ActionKind::UnitStop => "parada con Calisto",
+        _ => "desactivada con Calisto",
+    }
+}
+
+pub fn protected_mark(named: bool, by: &[String], more: u32) -> String {
+    if named {
+        "protegida: Calisto nunca actuará sobre ella".to_owned()
+    } else {
+        format!("protegida: la necesitan {}", unit_list(by, more))
+    }
+}
+
+/// A journal entry's unit as the person reads it: no scope word for the system.
+pub fn journal_unit(key: &str) -> String {
+    match key.split_once(':') {
+        Some(("system", unit)) => unit.to_owned(),
+        Some(("user", unit)) => format!("{unit} (usuario)"),
+        _ => key.to_owned(),
     }
 }

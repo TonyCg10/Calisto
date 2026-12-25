@@ -5,6 +5,8 @@ mod aur;
 mod client;
 mod copy;
 mod offline;
+mod services_act;
+mod ttyagent;
 mod views;
 
 use std::collections::BTreeMap;
@@ -62,32 +64,106 @@ fn undo_ids(
     target: Option<&str>,
     now: &str,
 ) -> Result<Vec<String>, (Vec<String>, String)> {
-    let ids = match target {
-        Some(id) => vec![id.to_owned()],
-        None => calisto_core::undoable_originals(roots),
-    };
+    let ids = ids_to_undo(roots, target);
     if ids.is_empty() {
         return Ok(vec![copy::NOTHING_TO_UNDO.to_owned()]);
     }
     let mut lines = Vec::new();
     for id in ids {
         let result = calisto_core::undo_journal(&id, roots, portal, now);
-        if result.status != ResultStatus::Applied {
-            return Err((lines, copy::undo_refused(&id, result.reason)));
+        match result.status {
+            ResultStatus::Applied => {
+                lines.push(copy::undone(&id, result.undo_id.as_deref().unwrap_or("-")));
+                if result
+                    .warnings
+                    .contains(&calisto_proto::Warning::InstallDiffers)
+                {
+                    lines.push(copy::INSTALL_DIFFERS.to_owned());
+                }
+            }
+            ResultStatus::Already => lines.push(copy::already_undone(&id)),
+            status => {
+                let mut message = copy::undo_failed(&id, status, result.reason);
+                if status == ResultStatus::NoAgent {
+                    let by_hand = calisto_core::undo_commands(&id, roots).unwrap_or_default();
+                    if !by_hand.is_empty() {
+                        message = format!("{message}\n{}\n{}", copy::BY_HAND, by_hand.join("\n"));
+                    }
+                }
+                return Err((lines, message));
+            }
         }
-        lines.push(copy::undone(&id, result.undo_id.as_deref().unwrap_or("-")));
     }
     Ok(lines)
 }
 
+fn ids_to_undo(roots: &calisto_core::Roots, target: Option<&str>) -> Vec<String> {
+    match target {
+        Some(id) => vec![id.to_owned()],
+        None => calisto_core::undoable_originals(roots),
+    }
+}
+
+/// `calisto undo ID --print`: the commands that undo a record, from the journal alone.
+fn print_undo(roots: &calisto_core::Roots, id: &str) -> ExitCode {
+    let Ok(commands) = calisto_core::undo_commands(id, roots) else {
+        return fail(&copy::print_refused(id));
+    };
+    let what = calisto_core::list_journal(roots)
+        .into_iter()
+        .find(|item| item.key == id)
+        .map(|item| views::summary_text(&item.summary))
+        .unwrap_or_default();
+    println!("{}", copy::print_head(id, &what));
+    for line in commands {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
+}
+
 /// `calisto undo ID` and `undo --all`: the journal and the files are read here, so the service may be stopped.
-fn undo_command(target: Option<&str>) -> ExitCode {
+fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
     let Some(roots) = offline::journal_roots() else {
         return fail(copy::NO_JOURNAL_DIR);
     };
+    if print {
+        return match target {
+            Some(id) => print_undo(&roots, id),
+            None => fail(copy::NOTHING_TO_UNDO),
+        };
+    }
+    let config = match calisto_core::load_config(
+        args.config
+            .clone()
+            .or_else(calisto_session::config_path)
+            .as_deref(),
+    ) {
+        Ok(config) => config,
+        Err(e) => return fail(&copy::config_invalid(&e)),
+    };
+    let manager =
+        calisto_session::DbusUnitManager::for_peer(std::process::id(), config.protected.units);
     let portal = calisto_session::DbusPortalStore::default();
+    let store = services_act::Store {
+        units: &manager,
+        portal: Some(&portal),
+    };
     let now = calisto_core::rfc3339(SystemTime::now());
-    match undo_ids(&roots, &portal, target, &now) {
+    let wants_agent = ttyagent::wanted(
+        services_act::touches_system(
+            &calisto_core::list_journal(&roots),
+            &ids_to_undo(&roots, target),
+        ),
+        ttyagent::stdin_is_terminal(),
+    );
+    let agent = wants_agent
+        .then(|| ttyagent::TtyAgent::start(std::process::id()))
+        .flatten();
+    let outcome = undo_ids(&roots, &store, target, &now);
+    if let Some(agent) = agent {
+        agent.stop();
+    }
+    match outcome {
         Ok(lines) => {
             for line in &lines {
                 println!("{line}");
@@ -101,6 +177,64 @@ fn undo_command(target: Option<&str>) -> ExitCode {
             fail(&message)
         }
     }
+}
+
+/// The units a still-undoable record changed, newest record first; a record that both masks (or
+/// disables) and stops a unit counts as the file change. Undo records are left out: they carry
+/// their original's actions.
+fn marks_of(items: &[calisto_proto::JournalItem], originals: &[String]) -> views::Marks {
+    use calisto_proto::ActionKind;
+    let rank = |kind: ActionKind| match kind {
+        ActionKind::UnitMask => 3,
+        ActionKind::UnitDisable => 2,
+        _ => 1,
+    };
+    let mut marks = views::Marks::new();
+    for id in originals {
+        let Some(item) = items.iter().find(|item| &item.key == id) else {
+            continue;
+        };
+        let mut record = views::Marks::new();
+        for summary in &item.summary {
+            let (Some(unit), true) = (
+                &summary.unit,
+                matches!(
+                    summary.kind,
+                    ActionKind::UnitDisable | ActionKind::UnitMask | ActionKind::UnitStop
+                ),
+            ) else {
+                continue;
+            };
+            let slot = record.entry(unit.clone()).or_insert(summary.kind);
+            if rank(summary.kind) > rank(*slot) {
+                *slot = summary.kind;
+            }
+        }
+        for (unit, kind) in record {
+            marks.entry(unit).or_insert(kind);
+        }
+    }
+    marks
+}
+
+fn unit_marks() -> views::Marks {
+    let Some(roots) = offline::journal_roots() else {
+        return views::Marks::new();
+    };
+    marks_of(
+        &calisto_core::list_journal(&roots),
+        &calisto_core::undoable_originals(&roots),
+    )
+}
+
+/// One area's text; the services table also shows what Calisto changed.
+fn area_text(area: Area, items: &[Value], options: &RenderOptions) -> String {
+    let marks = if area == Area::Services {
+        unit_marks()
+    } else {
+        views::Marks::new()
+    };
+    views::render_area_marked(area, items, options, &marks).unwrap_or_default()
 }
 
 fn terminal_width() -> usize {
@@ -198,9 +332,7 @@ fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientE
 
 fn area_live(socket: &Path, area: Area, options: &RenderOptions) -> Result<String, ClientError> {
     match request(socket, &Request::Get { area, app: None })? {
-        Message::Snapshot { items, .. } => {
-            Ok(views::render_area(area, &items, options).unwrap_or_default())
-        }
+        Message::Snapshot { items, .. } => Ok(area_text(area, &items, options)),
         Message::Unavailable { reason, .. } => Ok(copy::unavailable_area(&reason)),
         Message::Error(e) if e.code == ErrorCode::Unavailable => {
             Ok(copy::unavailable_area(&e.message))
@@ -212,7 +344,7 @@ fn area_live(socket: &Path, area: Area, options: &RenderOptions) -> Result<Strin
 
 fn area_offline(area: Area, options: &RenderOptions) -> String {
     let body = match offline::read_area(area) {
-        Ok(items) => views::render_area(area, &items, options).unwrap_or_default(),
+        Ok(items) => area_text(area, &items, options),
         Err(reason) => copy::unavailable_area(&reason),
     };
     format!("{}\n\n{body}", copy::SERVICE_STOPPED_NOTE)
@@ -390,7 +522,8 @@ fn talk(args: &Args) -> Result<(), Failure> {
             | Command::Version
             | Command::Help
             | Command::Aur(_)
-            | Command::Undo(_),
+            | Command::Services(_)
+            | Command::Undo { .. },
             _,
         ) => Ok(()),
     }
@@ -419,7 +552,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::CheckConfig => check_config(args.config.as_deref()),
-        Command::Undo(ref target) => undo_command(target.as_deref()),
+        Command::Undo { ref target, print } => undo_command(target.as_deref(), print, &args),
+        Command::Services(ref act) => services_act::run(act, &args),
         Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -475,6 +609,53 @@ mod tests {
             mode: None,
             state: EntryState::Grant,
         }
+    }
+
+    fn unit_item(
+        key: &str,
+        kinds: &[(calisto_proto::ActionKind, &str)],
+    ) -> calisto_proto::JournalItem {
+        calisto_proto::JournalItem {
+            key: key.to_owned(),
+            at: "2026-12-25T10:00:00Z".to_owned(),
+            summary: kinds
+                .iter()
+                .map(|(kind, unit)| calisto_proto::JournalSummary {
+                    kind: *kind,
+                    app: None,
+                    unit: Some((*unit).to_owned()),
+                })
+                .collect(),
+            state: calisto_proto::JournalState::Applied,
+            undoable: true,
+        }
+    }
+
+    #[test]
+    fn marks_come_from_undoable_originals_newest_first() {
+        use calisto_proto::ActionKind::{UnitDisable, UnitMask, UnitStop};
+        let items = [
+            unit_item(
+                "j-000001",
+                &[
+                    (UnitDisable, "system:a.service"),
+                    (UnitStop, "system:a.service"),
+                ],
+            ),
+            unit_item(
+                "j-000002",
+                &[(UnitStop, "system:a.service"), (UnitMask, "user:b.service")],
+            ),
+            // An undo record carries its original's actions but is not an original.
+            unit_item("j-000003", &[(UnitMask, "system:c.service")]),
+        ];
+        let originals = ["j-000002".to_owned(), "j-000001".to_owned()];
+        let marks = marks_of(&items, &originals);
+        assert_eq!(marks.get("system:a.service"), Some(&UnitStop));
+        assert_eq!(marks.get("user:b.service"), Some(&UnitMask));
+        assert!(!marks.contains_key("system:c.service"));
+        let older = marks_of(&items, &originals[1..]);
+        assert_eq!(older.get("system:a.service"), Some(&UnitDisable));
     }
 
     #[test]

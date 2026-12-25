@@ -1,11 +1,21 @@
 //! `calisto services`: units that start at boot, or all of them with `--all`.
 
-use calisto_proto::{Scope, ServiceItem};
+use std::collections::BTreeMap;
+
+use calisto_proto::{ActionKind, Scope, ServiceItem};
 
 use super::{Cell, RenderOptions, table};
 use crate::copy;
 
+/// Units changed by an applied record that can still be undone, as `<scope>:<unit>`.
+pub type Marks = BTreeMap<String, ActionKind>;
+
 pub fn render(items: &[ServiceItem], options: &RenderOptions) -> String {
+    render_marked(items, options, &Marks::new())
+}
+
+/// The table, with a second line under a unit Calisto changed or one the rule protects.
+pub fn render_marked(items: &[ServiceItem], options: &RenderOptions, marks: &Marks) -> String {
     let mut shown: Vec<&ServiceItem> = items
         .iter()
         .filter(|item| options.all || item.at_boot)
@@ -34,7 +44,27 @@ pub fn render(items: &[ServiceItem], options: &RenderOptions) -> String {
             ]
         })
         .collect();
-    table(&copy::HEAD_SERVICES, &rows, options)
+    let text = table(&copy::HEAD_SERVICES, &rows, options);
+    let mut lines = text.lines();
+    let mut out: Vec<String> = lines.next().map(str::to_owned).into_iter().collect();
+    for (item, line) in shown.iter().zip(lines) {
+        out.push(line.to_owned());
+        let key = format!("{}:{}", calisto_core::scope_word(item.scope), item.unit);
+        let mut notes = Vec::new();
+        if let Some(kind) = marks.get(&key) {
+            notes.push(copy::changed_mark(*kind).to_owned());
+        }
+        if item.protected || !item.protected_by.as_deref().unwrap_or(&[]).is_empty() {
+            let by = item.protected_by.as_deref().unwrap_or(&[]);
+            notes.push(copy::protected_mark(
+                item.protected,
+                by,
+                item.protected_by_more,
+            ));
+        }
+        out.extend(notes.into_iter().map(|note| format!("  {note}")));
+    }
+    out.join("\n")
 }
 
 #[cfg(test)]
@@ -105,6 +135,22 @@ pipew…  usuario  al ini…  activo  systemd  PipeWi…"
         all.all = true;
         assert_eq!(render(&items(), &all).lines().count(), 4);
         assert_eq!(render(&items(), &options(80)).lines().count(), 3);
+    }
+
+    #[test]
+    fn a_changed_unit_gets_a_second_line() {
+        let mut list = items();
+        list[0].protected_by = Some(vec!["dbus.socket".to_owned()]);
+        let marks = Marks::from([("system:sshd.service".to_owned(), ActionKind::UnitDisable)]);
+        let text = render_marked(&list, &options(80), &marks);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("sshd.service"), "{text}");
+        assert_eq!(lines[2], "  desactivada con Calisto");
+        assert!(lines[3].starts_with("pipewire.service"), "{text}");
+        assert_eq!(lines.len(), 5, "{text}");
+        assert_eq!(lines[4], "  protegida: la necesitan dbus.socket");
+        let plain = render(&items(), &options(80));
+        assert_eq!(plain.lines().count(), 3);
     }
 
     #[test]

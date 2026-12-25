@@ -254,7 +254,10 @@ mod tests {
             panic!("not a hello")
         };
         assert_eq!(hello.calisto_version, "0.2.0");
-        assert_eq!(old_service.join().unwrap(), [3, 1]);
+        assert_eq!(
+            old_service.join().unwrap(),
+            [u64::from(calisto_proto::LATEST_VERSION), 1]
+        );
     }
 
     #[test]
