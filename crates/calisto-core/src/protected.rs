@@ -20,6 +20,22 @@ pub fn is_protected(unit: &str) -> bool {
     PROTECTED.contains(&unit) || (unit.starts_with("user@") && unit.ends_with(".service"))
 }
 
+const NETWORK_EXTRA: &[&str] = &[
+    "wpa_supplicant.service",
+    "iwd.service",
+    "systemd-networkd.service",
+    "systemd-timesyncd.service",
+    "chronyd.service",
+    "dhcpcd.service",
+    "ModemManager.service",
+];
+
+/// Units no network rule may target: the protected list plus link and clock daemons (F7 B4).
+#[must_use]
+pub fn is_network_protected(unit: &str) -> bool {
+    is_protected(unit) || NETWORK_EXTRA.contains(&unit)
+}
+
 #[cfg(test)]
 mod protected_tests {
     use super::*;
