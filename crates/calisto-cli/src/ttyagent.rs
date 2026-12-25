@@ -13,8 +13,9 @@ const PROGRAM: &str = "pkttyagent";
 const NOTIFY_FD: u32 = 2;
 /// How long to wait for the agent to register before the first call.
 const READY_WAIT: Duration = Duration::from_secs(10);
-/// The agent never outlives this, whatever the calls do (a prompt call lasts at most 300 s).
-const DEADLINE: Duration = Duration::from_secs(300);
+/// The agent never outlives this, whatever the calls do (polkit asks once per action id: up to three prompts of 300 s,
+/// and the service allows 960 s for them).
+const DEADLINE: Duration = Duration::from_secs(960);
 
 /// The fixed argv: the agent answers for this process, and a graphical agent keeps the lead.
 pub fn argv(own_pid: u32) -> Vec<String> {

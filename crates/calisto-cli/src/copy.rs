@@ -974,6 +974,19 @@ pub fn failed(reason: Option<calisto_proto::Reason>) -> String {
     )
 }
 
+pub fn partly_done(id: &str) -> String {
+    format!("Quedó hecha una parte del cambio. Para deshacerla: calisto undo {id}")
+}
+
+pub fn failed_partly(reason: Option<calisto_proto::Reason>) -> String {
+    let word = match reason {
+        Some(calisto_proto::Reason::Bus) => "bus",
+        Some(calisto_proto::Reason::Io) => "io",
+        Some(_) | None => "otro",
+    };
+    format!("No se pudo del todo ({word}): systemd rechazó una parte del cambio.")
+}
+
 pub fn done_undo(id: &str) -> String {
     format!("Hecho. Para deshacerlo: calisto undo {id}")
 }

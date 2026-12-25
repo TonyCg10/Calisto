@@ -41,11 +41,16 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
     })
 }
 
-/// Version 1 unless an area needs version 2. `hello` asks at the newest version: a version-1
+/// Version 1 unless an area needs more. `hello` asks at the newest version: a version-1
 /// answer always says `observe`, whatever the service does.
 fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
-        Request::Hello => return LATEST_VERSION,
+        // The unit fields of the services table are version 4: older versions strip them.
+        Request::Hello
+        | Request::Get {
+            area: Area::Services,
+            ..
+        } => return LATEST_VERSION,
         Request::Get { area, .. } => std::slice::from_ref(area),
         Request::Subscribe { areas, .. } => areas,
         _ => &[],
@@ -113,7 +118,14 @@ pub fn request_line(socket: &Path, request: &Request) -> Result<Vec<u8>, ClientE
     let line = ask(version)?;
     // A service older than this command line knows only version 1: ask again as it expects.
     let too_new = version > PROTOCOL_VERSION
-        && matches!(request, Request::Hello)
+        && matches!(
+            request,
+            Request::Hello
+                | Request::Get {
+                    area: Area::Services,
+                    ..
+                }
+        )
         && matches!(decode(&line), Ok(Message::Error(e)) if e.code == ErrorCode::IncompatibleVersion);
     if too_new {
         ask(PROTOCOL_VERSION)
@@ -321,5 +333,12 @@ mod tests {
         assert!(
             matches!(&seen[2], Message::Unavailable { area: Area::Sensors, reason, .. } if reason == "later")
         );
+    }
+
+    #[test]
+    fn services_are_asked_at_the_latest_version() {
+        let get = |area| Request::Get { area, app: None };
+        assert_eq!(version_of(&get(Area::Services)), LATEST_VERSION);
+        assert_eq!(version_of(&get(Area::Sensors)), PROTOCOL_VERSION);
     }
 }

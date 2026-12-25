@@ -250,13 +250,24 @@ pub fn result_text(act: &ServiceAct, batch: &Batch, result: &ActionResult) -> St
         }
         ResultStatus::Already => copy::ALREADY_SO.to_owned(),
         ResultStatus::Refused => copy::refusal(result.reason, &act.unit, &result.protected_by),
-        ResultStatus::Denied => copy::DENIED.to_owned(),
+        ResultStatus::Denied => with_leftover(copy::DENIED.to_owned(), result),
         ResultStatus::NoAgent => {
             let mut lines = vec![copy::NO_AGENT.to_owned(), copy::BY_HAND.to_owned()];
             lines.extend(commands(batch));
-            lines.join("\n")
+            with_leftover(lines.join("\n"), result)
         }
-        ResultStatus::Failed => copy::failed(result.reason),
+        ResultStatus::Failed => match &result.undo_id {
+            Some(_) => with_leftover(copy::failed_partly(result.reason), result),
+            None => copy::failed(result.reason),
+        },
+    }
+}
+
+/// A change that stopped half way left a record: say what stays and how to take it back.
+fn with_leftover(text: String, result: &ActionResult) -> String {
+    match &result.undo_id {
+        Some(id) => format!("{text}\n{}", copy::partly_done(id)),
+        None => text,
     }
 }
 
@@ -454,6 +465,15 @@ pub fn execute(
     exit_of(result.status)
 }
 
+/// The kill switch the service honours too: while it exists, no action runs.
+pub const KILL_SWITCH: &str = "/etc/calisto/disabled";
+
+/// `roots` with actions off when the kill switch file exists.
+pub fn gated(mut roots: Roots, kill_switch: &std::path::Path) -> Roots {
+    roots.enabled &= std::fs::symlink_metadata(kill_switch).is_err();
+    roots
+}
+
 fn fail(message: &str) -> ExitCode {
     eprintln!("calisto: {message}");
     ExitCode::from(EXIT_ERROR)
@@ -473,6 +493,7 @@ pub fn run(act: &ServiceAct, args: &Args) -> ExitCode {
     else {
         return fail(copy::NO_JOURNAL_DIR);
     };
+    let roots = gated(roots, std::path::Path::new(KILL_SWITCH));
     let manager = DbusUnitManager::for_peer(std::process::id(), config.protected.units);
     let store = Store {
         units: &manager,
@@ -877,5 +898,49 @@ sudo systemctl stop avahi-daemon.service"
         assert!(!touches_system(&items, &["j-000001".to_owned()]));
         assert!(touches_system(&items, &["j-000002".to_owned()]));
         assert!(!touches_system(&items, &[]));
+    }
+
+    #[test]
+    fn the_kill_switch_refuses_without_a_single_call() {
+        let dir = std::env::temp_dir().join(format!("calisto-cli-kill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let switch = dir.join("disabled");
+        std::fs::write(&switch, "").expect("switch");
+        let roots = gated(roots("kill"), &switch);
+        assert!(!roots.enabled);
+        let manager = FakeManager::new();
+        let store = Store {
+            units: &manager,
+            portal: None,
+        };
+        let mut term = TestTerm::new(true);
+        let mut ask = act(UnitOp::Disable, "avahi-daemon.service", Scope::System);
+        ask.yes = true;
+        let code = execute(&ask, false, &roots, &store, NOW, &mut term);
+        assert_eq!(code, EXIT_ERROR);
+        assert!(manager.calls().is_empty());
+        assert_eq!(term.applied, 0);
+        assert!(gated(self::roots("kill-off"), &dir.join("absent")).enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_partial_failure_says_what_stays_and_how_to_undo() {
+        let ask = act(UnitOp::Disable, "avahi-daemon.service", Scope::System);
+        let (batch, _) = batch_and_plan(&ask, "partial");
+        for status in [
+            ResultStatus::Failed,
+            ResultStatus::Denied,
+            ResultStatus::NoAgent,
+        ] {
+            let mut result = ActionResult::failure(status, Reason::Bus, false);
+            result.undo_id = Some("j-000007".to_owned());
+            let text = result_text(&ask, &batch, &result);
+            assert!(text.contains("calisto undo j-000007"), "{status:?}: {text}");
+            assert!(text.contains("parte del cambio"));
+            result.undo_id = None;
+            assert!(!result_text(&ask, &batch, &result).contains("calisto undo"));
+        }
     }
 }

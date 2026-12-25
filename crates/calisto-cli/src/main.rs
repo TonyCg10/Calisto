@@ -97,6 +97,12 @@ fn undo_ids(
     Ok(lines)
 }
 
+/// The extra protected units for an undo: an undo must still run when the configuration is
+/// broken, so a configuration that does not load adds none.
+fn undo_extra(path: Option<&std::path::Path>) -> Vec<String> {
+    calisto_core::load_config(path).map_or_else(|_| Vec::new(), |config| config.protected.units)
+}
+
 fn ids_to_undo(roots: &calisto_core::Roots, target: Option<&str>) -> Vec<String> {
     match target {
         Some(id) => vec![id.to_owned()],
@@ -132,17 +138,14 @@ fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
             None => fail(copy::NOTHING_TO_UNDO),
         };
     }
-    let config = match calisto_core::load_config(
+    let roots = services_act::gated(roots, std::path::Path::new(services_act::KILL_SWITCH));
+    let extra = undo_extra(
         args.config
             .clone()
             .or_else(calisto_session::config_path)
             .as_deref(),
-    ) {
-        Ok(config) => config,
-        Err(e) => return fail(&copy::config_invalid(&e)),
-    };
-    let manager =
-        calisto_session::DbusUnitManager::for_peer(std::process::id(), config.protected.units);
+    );
+    let manager = calisto_session::DbusUnitManager::for_peer(std::process::id(), extra);
     let portal = calisto_session::DbusPortalStore::default();
     let store = services_act::Store {
         units: &manager,
@@ -706,5 +709,19 @@ mod tests {
         assert!(refused.1.contains("j-999999"));
         assert!(copy::undo_refused("j-000001", Some(Reason::Bus)).contains("bus de sesión"));
         let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
+    }
+
+    #[test]
+    fn undo_runs_with_a_broken_configuration() {
+        let dir = std::env::temp_dir().join(format!("calisto-cli-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let bad = dir.join("config.toml");
+        std::fs::write(&bad, "this is = = not toml [").expect("config");
+        assert!(undo_extra(Some(&bad)).is_empty());
+        let good = dir.join("good.toml");
+        std::fs::write(&good, "[protected]\nunits = [\"sshd.service\"]\n").expect("config");
+        assert_eq!(undo_extra(Some(&good)), ["sshd.service"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
