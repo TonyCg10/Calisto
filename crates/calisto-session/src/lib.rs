@@ -27,7 +27,7 @@ use std::time::Duration;
 use calisto_core::Config;
 use calisto_proto::Area;
 
-pub use actions::{ActionsBackend, DbusPortalStore, user_roots};
+pub use actions::{ActionsBackend, DbusPortalStore, kill_switch_present, user_roots};
 pub use broker::{Publisher, TapMessage};
 pub use child::{ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output};
 pub use desktop::{DesktopEntry, default_data_dirs, desktop_entry, display_name};

@@ -422,7 +422,7 @@ impl Broker {
         let switched_off = self
             .manage
             .as_ref()
-            .is_some_and(|path| std::fs::symlink_metadata(path).is_ok());
+            .is_some_and(|path| crate::actions::kill_switch_present(path));
         let manage = self.manage.is_some() && version >= 2 && !switched_off;
         Hello {
             service: "calisto-session".to_owned(),

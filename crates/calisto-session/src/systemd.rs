@@ -23,8 +23,10 @@ const MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const UNIT: &str = "org.freedesktop.systemd1.Unit";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
-/// Every read, and every call on the user manager (it asks nobody).
+/// Every read of either manager.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// A write on the user manager: it asks nobody, but a reload or a job start can take seconds.
+const USER_CALL_WAIT: Duration = Duration::from_secs(30);
 /// Calls that can prompt: the person may take a while to answer polkit.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a stop waits for its job before it reports `StillStopping`.
@@ -211,7 +213,10 @@ pub(crate) fn read_units(
         let (name, description, _, active, _, _, path, ..) = unit;
         let mut map = match properties_checked(conn, dest, path.as_str(), UNIT) {
             Ok(map) => map,
-            Err(error) if strict => return Err(ReadFail::call("GetAll", error)),
+            // A unit that went away since ListUnits (a transient scope) has no edges to judge.
+            Err(error) if strict && !vanished(&error) => {
+                return Err(ReadFail::call("GetAll", error));
+            }
             Err(_) => continue,
         };
         let mut wants = names(&mut map, "Wants");
@@ -237,6 +242,14 @@ pub(crate) fn read_units(
     }
     read.files = files.into_iter().take(MAX_FILES).collect();
     Ok(read)
+}
+
+/// Did the manager answer that the unit is gone, as opposed to a call that broke?
+fn vanished(error: &zbus::Error) -> bool {
+    matches!(
+        error_name(error).as_deref(),
+        Some("org.freedesktop.DBus.Error.UnknownObject" | "org.freedesktop.systemd1.NoSuchUnit")
+    )
 }
 
 fn file_name(path: &str) -> Option<String> {
@@ -461,9 +474,15 @@ impl Bus {
 
     /// A broken transport is dropped so the next call connects again; an answer is not a break.
     fn forget(&self, prompt: bool, error: &zbus::Error) {
-        if error_name(error).is_none()
-            && let Ok(mut guard) = self.slot(prompt).lock()
-        {
+        if error_name(error).is_none() {
+            self.drop_connection(prompt);
+        }
+    }
+
+    /// A call nobody answered may still hold the connection (a prompt left open): the next call
+    /// connects again.
+    fn drop_connection(&self, prompt: bool) {
+        if let Ok(mut guard) = self.slot(prompt).lock() {
             *guard = None;
         }
     }
@@ -552,7 +571,11 @@ impl DbusUnitManager {
                 };
                 builder.ok()?.method_timeout(timeout).build().ok()
             });
-            let prompt = if system { PROMPT_TIMEOUT } else { READ_TIMEOUT };
+            let prompt = if system {
+                PROMPT_TIMEOUT
+            } else {
+                USER_CALL_WAIT
+            };
             Bus::new(connect, SYSTEMD, prompt)
         };
         DbusUnitManager::from_buses(bus(true), bus(false), extra)
@@ -571,7 +594,7 @@ impl DbusUnitManager {
             extra,
             stop_wait: STOP_WAIT,
             system_wait: PROMPT_TIMEOUT,
-            user_wait: READ_TIMEOUT,
+            user_wait: USER_CALL_WAIT,
         }
     }
 
@@ -646,6 +669,7 @@ impl DbusUnitManager {
             })
             .map_err(|_| (ResultStatus::Failed, Reason::Bus))?;
         let Ok(outcome) = rx.recv_timeout(wait) else {
+            bus.drop_connection(true);
             return Err((ResultStatus::Failed, Reason::Bus));
         };
         outcome.map_err(|error| {
@@ -777,18 +801,32 @@ impl UnitManager for DbusUnitManager {
     }
 
     fn disable(&self, scope: Scope, unit: &str) -> Result<Vec<LinkChange>, Fail> {
-        // systemd leaves `dest` empty on an unlink; the unit file is where the links pointed.
-        let fragment = self.fragment_of(scope, unit);
+        // systemd leaves `dest` empty on an unlink; the unit file is where the links pointed. Read
+        // before the call: a unit nobody holds may unload once it is disabled.
+        let own = self.fragment_of(scope, unit);
         let mut changes = self.file_call(
             scope,
             "DisableUnitFilesWithFlags",
             (vec![unit.to_owned()], 0u64),
         )?;
-        if let Some(fragment) = fragment {
-            for change in &mut changes {
-                if change.kind == "unlink" && change.dest.is_empty() {
-                    change.dest.clone_from(&fragment);
+        // Each link points at the file of the unit it belongs to: `Also=` brings other units' links.
+        let mut found: HashMap<String, Option<String>> = HashMap::new();
+        for change in &mut changes {
+            if change.kind != "unlink" || !change.dest.is_empty() {
+                continue;
+            }
+            let Some(name) = file_name(&change.path) else {
+                continue;
+            };
+            let fragment = found.entry(name.clone()).or_insert_with(|| {
+                if name == unit {
+                    own.clone()
+                } else {
+                    self.fragment_of(scope, &name)
                 }
+            });
+            if let Some(fragment) = fragment {
+                change.dest.clone_from(fragment);
             }
         }
         Ok(changes)
@@ -853,7 +891,10 @@ impl UnitManager for DbusUnitManager {
             Some("done") => Ok(()),
             Some(_) => Err((ResultStatus::Failed, Reason::Bus)),
             None => {
-                let up = self.state(scope, unit).is_ok_and(|s| s.active == "active");
+                // A start without a signal that is still coming up has not failed.
+                let up = self.state(scope, unit).is_ok_and(|s| {
+                    matches!(s.active.as_str(), "active" | "reloading" | "activating")
+                });
                 if up {
                     Ok(())
                 } else {
@@ -965,6 +1006,8 @@ pub(crate) mod fake {
         pub job_down: AtomicBool,
         /// Units listed but with no object behind them: `GetAll` on them fails.
         pub unserved: Mutex<Vec<String>>,
+        /// Other units whose links a disable reports too, as `Also=` does.
+        pub also_unlinked: Mutex<Vec<String>>,
         /// What `JobRemoved` says for a start, and whether the unit is up after the call.
         pub start_result: Mutex<String>,
         pub start_up: AtomicBool,
@@ -1015,6 +1058,7 @@ pub(crate) mod fake {
                 job_signal: AtomicBool::new(true),
                 job_down: AtomicBool::new(false),
                 unserved: Mutex::new(Vec::new()),
+                also_unlinked: Mutex::new(Vec::new()),
                 start_result: Mutex::new("done".to_owned()),
                 start_up: AtomicBool::new(true),
                 servers: Mutex::new(Vec::new()),
@@ -1186,8 +1230,15 @@ pub(crate) mod fake {
         ) -> Result<Vec<FileChange>, zbus::fdo::Error> {
             self.enter("DisableUnitFilesWithFlags", &header)?;
             self.set_enabled(&files, "disabled");
+            let also = self
+                .state
+                .also_unlinked
+                .lock()
+                .map(|a| a.clone())
+                .unwrap_or_default();
             Ok(files
                 .into_iter()
+                .chain(also)
                 .map(|f| {
                     (
                         "unlink".to_owned(),
@@ -1688,6 +1739,41 @@ mod tests {
     }
 
     #[test]
+    fn systemd_a_start_without_a_signal_that_is_still_coming_up_is_not_a_failure() {
+        use std::sync::atomic::Ordering::Release;
+        let state = State::new();
+        state.job_signal.store(false, Release);
+        state.start_up.store(false, Release);
+        let m = manager(&state).with_stop_wait(Duration::from_millis(200));
+        let set = |word: &str| {
+            if let Some(unit) = state
+                .units
+                .lock()
+                .expect("lock")
+                .get_mut("avahi-daemon.service")
+            {
+                word.clone_into(&mut unit.active);
+            }
+        };
+        for up in ["activating", "reloading", "active"] {
+            set(up);
+            assert_eq!(
+                m.start(Scope::System, "avahi-daemon.service"),
+                Ok(()),
+                "{up}"
+            );
+        }
+        for down in ["inactive", "failed"] {
+            set(down);
+            assert_eq!(
+                m.start(Scope::System, "avahi-daemon.service"),
+                Err((ResultStatus::Failed, Reason::Bus)),
+                "{down}"
+            );
+        }
+    }
+
+    #[test]
     fn systemd_a_disable_fills_the_empty_dest_of_an_unlink_with_the_fragment() {
         let state = State::new();
         let m = manager(&state);
@@ -1717,7 +1803,50 @@ mod tests {
     }
 
     #[test]
-    fn systemd_an_action_graph_fails_closed_on_one_unit_it_cannot_read() {
+    fn systemd_a_disable_fills_each_link_from_its_own_unit_file() {
+        let state = State::new();
+        state
+            .also_unlinked
+            .lock()
+            .expect("lock")
+            .extend(["avahi-daemon.socket".to_owned(), "gone.service".to_owned()]);
+        state
+            .units
+            .lock()
+            .expect("lock")
+            .get_mut("avahi-daemon.socket")
+            .expect("socket")
+            .fragment = "/usr/lib/systemd/system/avahi-daemon.socket".to_owned();
+        let changes = m_disable(&state);
+        let dest = |name: &str| {
+            changes
+                .iter()
+                .find(|c| c.path.ends_with(&format!("/{name}")))
+                .map(|c| c.dest.clone())
+        };
+        assert_eq!(
+            dest("avahi-daemon.service").as_deref(),
+            Some("/usr/lib/systemd/system/avahi-daemon.service")
+        );
+        assert_eq!(
+            dest("avahi-daemon.socket").as_deref(),
+            Some("/usr/lib/systemd/system/avahi-daemon.socket")
+        );
+        assert_eq!(
+            dest("gone.service").as_deref(),
+            Some(""),
+            "unresolved stays empty"
+        );
+    }
+
+    fn m_disable(state: &Arc<State>) -> Vec<LinkChange> {
+        manager(state)
+            .disable(Scope::System, "avahi-daemon.service")
+            .expect("disable")
+    }
+
+    #[test]
+    fn systemd_a_unit_that_vanished_from_the_graph_is_skipped_and_other_errors_fail() {
         let state = State::new();
         state.units.lock().expect("lock").insert(
             "ghost.service".to_owned(),
@@ -1731,8 +1860,54 @@ mod tests {
             .lock()
             .expect("lock")
             .push("ghost.service".to_owned());
-        let m = manager(&state);
-        assert_eq!(m.graph(Scope::System).err(), Some(Reason::Bus));
+        let graph = manager(&state).graph(Scope::System).expect("graph");
+        assert!(graph.get("avahi-daemon.service").is_some());
+        let unknown = zbus::Error::FDO(Box::new(zbus::fdo::Error::UnknownObject("x".into())));
+        let denied = zbus::Error::FDO(Box::new(zbus::fdo::Error::AccessDenied("x".into())));
+        let broken = zbus::Error::InvalidReply;
+        assert!(vanished(&unknown));
+        assert!(!vanished(&denied));
+        assert!(!vanished(&broken));
+    }
+
+    #[test]
+    fn systemd_user_writes_wait_30_seconds_and_reads_stay_at_5() {
+        let m = DbusUnitManager::new(Vec::new());
+        assert_eq!(m.user_wait, USER_CALL_WAIT);
+        assert_eq!(m.buses.user.prompt_timeout, USER_CALL_WAIT);
+        assert!(READ_TIMEOUT < USER_CALL_WAIT);
+        assert!(m.system_wait > m.user_wait);
+    }
+
+    #[test]
+    fn systemd_a_call_that_timed_out_drops_its_prompt_connection() {
+        let state = State::new();
+        let m = manager(&state).with_call_wait(Duration::from_millis(300));
+        state.hold(true);
+        assert!(m.disable(Scope::System, "avahi-daemon.service").is_err());
+        let slot = m.buses.system.prompt.lock().expect("slot");
+        assert!(slot.is_none(), "the next call connects again");
+        drop(slot);
+        state.hold(false);
+        assert!(m.reload(Scope::System).is_ok());
+        assert!(m.buses.system.prompt.lock().expect("slot").is_some());
+    }
+
+    #[test]
+    fn systemd_a_lenient_read_skips_a_unit_it_cannot_read() {
+        let state = State::new();
+        state.units.lock().expect("lock").insert(
+            "ghost.service".to_owned(),
+            fake::FakeUnit {
+                active: "active".to_owned(),
+                ..fake::FakeUnit::default()
+            },
+        );
+        state
+            .unserved
+            .lock()
+            .expect("lock")
+            .push("ghost.service".to_owned());
         let bus = fake::bus(&state);
         let conn = bus.connection(false).expect("connection");
         let lenient = read_scope(&conn, SYSTEMD, READ_DEADLINE).expect("services read");

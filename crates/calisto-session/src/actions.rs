@@ -221,13 +221,23 @@ impl PortalStore for WithKnown<'_> {
     }
 }
 
+/// Is the kill switch there? Only a missing file means it is not: a path that cannot be read
+/// (a permission, a file where a directory should be) keeps Calisto off.
+#[must_use]
+pub fn kill_switch_present(path: &std::path::Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 fn disabled() -> ActionResult {
     ActionResult::failure(ResultStatus::Refused, Reason::Disabled, false)
 }
 
 fn handle(backend: &ActionsBackend, request: &Request, peer: Option<u32>) -> ActionResult {
     let mut roots = backend.roots.clone();
-    roots.enabled &= std::fs::symlink_metadata(&backend.kill_switch).is_err();
+    roots.enabled &= !kill_switch_present(&backend.kill_switch);
     let now = rfc3339(SystemTime::now());
     // The known destinations and the AUR record live beside the journal, in the state directory.
     let state = roots.journal.parent();
@@ -737,6 +747,17 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("overrides/com.example.Chat")).expect("file"),
             "[Context]\nfilesystems=home;\n"
         );
+    }
+
+    #[test]
+    fn only_a_missing_path_means_no_kill_switch() {
+        let tmp = TempDir::new("kill-present");
+        let file = tmp.path().join("switch");
+        assert!(!kill_switch_present(&file));
+        std::fs::write(&file, b"").expect("file");
+        assert!(kill_switch_present(&file));
+        // A path that cannot be read as missing keeps Calisto off.
+        assert!(kill_switch_present(&file.join("below")));
     }
 
     #[test]
