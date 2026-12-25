@@ -616,6 +616,12 @@ pub mod aur {
         format!("calisto aur: {what}")
     }
 
+    pub fn pending_saved(pkgbase: &str) -> String {
+        format!(
+            "Calisto: no hay terminal; la revisión de «{pkgbase}» queda pendiente. Apruébala en Barita o con `calisto aur approve {pkgbase}` y vuelve a lanzar la instalación."
+        )
+    }
+
     pub fn gate_error(what: &str) -> String {
         format!("calisto aur gate: {what}")
     }

@@ -35,9 +35,7 @@ pub use items::{
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
 pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
 pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
-pub use pending_item::{
-    PendingHost, PendingKind, PendingReview, PendingSeverity, PendingWarning,
-};
+pub use pending_item::{PendingHost, PendingKind, PendingReview, PendingSeverity, PendingWarning};
 pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;

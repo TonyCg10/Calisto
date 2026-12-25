@@ -11,6 +11,7 @@ pub const KILL_SWITCH: &str =
     "calisto-makepkg: Calisto está desactivado; makepkg corre sin aislar.";
 pub const NO_TERMINAL: &str =
     "calisto-makepkg: no hay terminal para confirmar la carga privilegiada; no se instala.";
+pub const PAYLOAD_PENDING: &str = "calisto-makepkg: la revisión de la carga queda pendiente; apruébala en Barita o con `calisto aur approve` y vuelve a lanzar la instalación.";
 pub const PAYLOAD_DECLINED: &str =
     "calisto-makepkg: carga privilegiada no aceptada; no se instala.";
 
