@@ -22,6 +22,13 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   flatpak                permisos de Flatpak por aplicación, con tus cambios
   journal                cambios hechos por Calisto, para deshacerlos
   undo ID | undo --all   deshace un cambio del diario, o todos
+  scan                   antivirus: estado, carpetas vigiladas y firmas
+  scan quick             examen rápido de lo que podría volver a arrancar
+  scan RUTA | scan stop  analiza un archivo o carpeta; para el análisis en marcha
+  scan watch RUTA        vigila una carpeta; --remove la deja de vigilar
+  scan allow --revoke ID quita una excepción (el id sale de quarantine)
+  quarantine             archivos en cuarentena y excepciones
+  quarantine restore ID  devuelve un archivo; --no-allow no deja excepción
   watch [ÁREA…]          sigue los cambios de una o varias áreas
   check-config           comprueba el archivo de configuración
   aur gate               revisa el paquete AUR del directorio actual (lo llama paru)
@@ -130,6 +137,7 @@ pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
         Some(Reason::InvalidTarget) => "no existe, ya está deshecho o su contenido ya no se guarda",
         Some(Reason::TooLarge) => "el archivo es demasiado grande",
         Some(Reason::Disabled) => "las acciones están desactivadas",
+        Some(Reason::Busy) => "hay un análisis en marcha",
         Some(Reason::Bus) => NO_SESSION_BUS,
         Some(Reason::Io) | None => "error de lectura o escritura",
     };
@@ -795,6 +803,11 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::DriftAck => "Cambio visto",
         ActionKind::ConnectionNotify => "Aviso de conexiones",
         ActionKind::DestinationAck => "Destinos vistos",
+        ActionKind::QuarantineRestore => "Devolver de cuarentena",
+        ActionKind::QuarantineMove => "Mover a cuarentena",
+        ActionKind::ScanAllowRevoke => "Quitar excepción",
+        ActionKind::ScanPathAdd => "Vigilar carpeta",
+        ActionKind::ScanPathRemove => "Dejar de vigilar",
     }
 }
 
@@ -806,4 +819,321 @@ pub fn flatpak_state(item: &calisto_proto::FlatpakItem) -> &'static str {
     } else {
         "sobrante"
     }
+}
+
+pub mod av {
+    //! The antivirus: `calisto scan` and `calisto quarantine`. Lines of the preview's section 8 and of
+    //! the Barita pages (sections 5 and 6) are word for word; the rest is marked `new`.
+
+    use calisto_proto::{Reason, ScanKind};
+
+    pub const LABEL: &str = "Antivirus";
+    /// new: the engine lives in the session, so the stopped-service reading has nothing to show.
+    pub const SCANS_NEED_SERVICE: &str =
+        "el motor de análisis corre en calisto-session; arráncalo para verlo";
+    /// new
+    pub const SCAN_NEEDS_SERVICE: &str = "analizar necesita el servicio calisto-session en marcha";
+    /// Barita section 6, empty state.
+    pub const EMPTY_QUARANTINE: &str = "Nada en cuarentena. Cuando ClamAV reconoce algo, el archivo se mueve aquí y se puede devolver.";
+    pub const EXEMPT_HEADING: &str = "No volver a avisar";
+    /// Preview section 8.
+    pub const QUICK_INTRO: &str = "\
+Examen rápido: programas abiertos, lo que arranca contigo, ~/.local/bin, tus AppImage y /tmp.
+No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Qkk).";
+    /// Preview section 8.
+    pub const APPIMAGE_LATER: &str = "La carpeta de AppImage llega con F5.";
+    /// Barita section 6, ClamAV missing.
+    pub const MISSING_TITLE: &str = "ClamAV no está instalado";
+    pub const MISSING_BODY: &str = "Calisto usa ClamAV para buscar virus y no lo instala por su cuenta. Con estas dos órdenes queda instalado y con las firmas al día; la vigilancia empieza sola en cuanto estén:";
+    pub const MISSING_COMMANDS: [&str; 2] = [
+        "sudo pacman -S clamav",
+        "sudo systemctl enable --now clamav-freshclam",
+    ];
+    /// Barita section 6, switched off.
+    pub const OFF_TITLE: &str = "apagado en config.toml";
+    pub const OFF_BODY: &str = "Lo apagaste en config.toml. Nada se vigila ni se analiza; lo que ya está en cuarentena sigue ahí y se puede devolver. Para encenderlo, quita esta línea:";
+    pub const OFF_FILE: &str = "~/.config/calisto/config.toml";
+    pub const OFF_LINE: &str = "[antivirus] enabled = false";
+    /// Barita section 6, engine failing.
+    pub const FAILED_TITLE: &str = "el escáner no arranca";
+    pub const NO_WATCHED: &str = "ninguna carpeta vigilada";
+    /// Barita section 6, old signatures.
+    pub const OLD_COMMAND: &str = "systemctl status clamav-freshclam";
+    pub const NOT_YET: &str = "todavía no se ha hecho";
+    pub const STOP_NONE: &str = "No hay ningún análisis en marcha.";
+    pub const STOPPED: &str = "Detenido. Lo analizado hasta ahora cuenta.";
+    pub const NOTHING_FOUND: &str = "Nada encontrado.";
+    pub const NOT_RESTORED: &str = "No se ha devuelto nada.";
+    pub const NO_TERMINAL: &str = "no hay terminal para preguntar; nada cambia";
+    pub const WAIT_LOST: &str = "No se pudo ver cómo acabó el análisis; mira calisto scan.";
+    pub const BAD_PATH: &str = "no se puede leer esa ruta";
+
+    pub fn watching(names: &str) -> String {
+        format!("vigilando {names}")
+    }
+
+    pub fn calisto_says(reason: &str) -> String {
+        format!("Calisto dice: {reason}")
+    }
+
+    /// `1 234 567` with a space between thousands, as the preview writes `10 137`.
+    pub fn number(n: u64) -> String {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(' ');
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    pub fn files(n: u64) -> String {
+        if n == 1 {
+            "1 archivo".to_owned()
+        } else {
+            format!("{} archivos", number(n))
+        }
+    }
+
+    pub fn detections(n: u32) -> String {
+        if n == 1 {
+            "1 detección".to_owned()
+        } else {
+            format!("{n} detecciones")
+        }
+    }
+
+    pub fn in_quarantine(n: u32) -> String {
+        match n {
+            0 => "nada en cuarentena".to_owned(),
+            1 => "1 archivo en cuarentena".to_owned(),
+            n => format!("{n} archivos en cuarentena"),
+        }
+    }
+
+    /// `3,6 millones` for a signature count; below a million the plain number.
+    fn signature_count(count: u64) -> String {
+        if count >= 1_000_000 {
+            let tenths = (count + 50_000) / 100_000;
+            format!("{},{} millones", tenths / 10, tenths % 10)
+        } else {
+            format!("{} firmas", number(count))
+        }
+    }
+
+    /// `firmas de hoy (3,6 millones)`; `days` is the age of the database.
+    pub fn signatures(days: Option<u64>, count: u64) -> String {
+        let age = match days {
+            None => "firmas sin fecha".to_owned(),
+            Some(0) => "firmas de hoy".to_owned(),
+            Some(1) => "firmas de ayer".to_owned(),
+            Some(n) => format!("firmas de hace {n} días"),
+        };
+        if count > 0 {
+            format!("{age} ({})", signature_count(count))
+        } else {
+            age
+        }
+    }
+
+    /// Without the engine item the status line cannot know the age.
+    pub const SIGNATURES_FRESH: &str = "firmas al día";
+    pub const SIGNATURES_OLD: &str = "firmas viejas";
+
+    pub fn old_signatures(days: Option<u64>, since: Option<&str>) -> String {
+        let age = days.map_or_else(
+            || "Las firmas están viejas".to_owned(),
+            |n| format!("Las firmas tienen {n} días"),
+        );
+        let since = since.map_or_else(String::new, |d| format!(" desde el {d}"));
+        format!(
+            "{age}: freshclam no ha podido actualizarlas{since}. Lo que ha salido después no se reconoce. Para ver por qué: {OLD_COMMAND}"
+        )
+    }
+
+    pub fn daily_late(days: Option<u64>) -> String {
+        let how = match days {
+            Some(n) => format!("lleva {n} días sin hacerse"),
+            None => "no se ha hecho nunca".to_owned(),
+        };
+        format!("El repaso diario {how}: no has estado enchufado y sin usar el equipo a la vez.")
+    }
+
+    pub fn missing_folder(path: &str) -> String {
+        format!("{path} no existe")
+    }
+
+    pub fn kind_name(kind: ScanKind) -> &'static str {
+        match kind {
+            ScanKind::Arrival => "Al llegar",
+            ScanKind::Daily => "Repaso diario",
+            ScanKind::Quick => "Examen rápido",
+            ScanKind::Path => "Pedido por ti",
+        }
+    }
+
+    /// `Repaso diario: hace 3 h, 30 archivos, nada.`
+    pub fn history_line(kind: &str, when: &str, files_n: u64, found: u32, stopped: bool) -> String {
+        let outcome = if found == 0 {
+            "nada".to_owned()
+        } else {
+            detections(found)
+        };
+        let stop = if stopped { ", detenido" } else { "" };
+        format!("{kind}: {when}, {}, {outcome}{stop}.", files(files_n))
+    }
+
+    pub fn last_only(kind: &str, when: &str) -> String {
+        format!("{kind}: {when}.")
+    }
+
+    pub fn never(kind: &str) -> String {
+        format!("{kind}: {NOT_YET}.")
+    }
+
+    pub fn running(
+        kind: &str,
+        done: u64,
+        total: Option<u64>,
+        current: Option<&str>,
+        paused: bool,
+    ) -> String {
+        let mut line = match total {
+            Some(total) => format!("En marcha: {kind}, {} de {}", number(done), files(total)),
+            None => format!("En marcha: {kind}, {} contados", files(done)),
+        };
+        if paused {
+            line.push_str(" · en pausa");
+        }
+        if let Some(current) = current {
+            line.push_str(" · ");
+            line.push_str(current);
+        }
+        line
+    }
+
+    /// `eicar.com`'s line after a scan found nothing: `10 137 archivos en 52 s. Nada encontrado.`
+    pub fn scan_clean(files_n: u64, seconds: u32) -> String {
+        format!("{} en {seconds} s. {NOTHING_FOUND}", files(files_n))
+    }
+
+    pub fn detection(path: &str, signature: &str) -> String {
+        format!("{path}: {signature}")
+    }
+
+    pub fn moved(id: &str) -> String {
+        format!("Movido a cuarentena como {id}. Para devolverlo: calisto quarantine restore {id}")
+    }
+
+    /// new: a detection in a file Calisto did not move.
+    pub fn not_moved(id: &str) -> String {
+        format!("No se ha movido; sigue donde estaba ({id}).")
+    }
+
+    pub fn exempt_ago(when: &str) -> String {
+        format!("devuelto {when}")
+    }
+
+    pub fn from_dir(dir: &str) -> String {
+        format!("de {dir}")
+    }
+
+    pub const HELD_MARK: &str = "sin mover";
+    pub const GONE_MARK: &str = "el archivo ya no está";
+
+    // ---- restore ----
+
+    pub fn restore_intro(signature: &str, dest: &str) -> String {
+        format!(
+            "ClamAV reconoce en este archivo «{signature}».\nVuelve con los mismos bytes a {dest}.\n"
+        )
+    }
+
+    /// Barita section 5.
+    pub fn restore_busy(name: &str) -> String {
+        format!(
+            "Ya hay otro archivo llamado {name} ahí. Calisto no lo pisa: este vuelve con otro nombre.\n"
+        )
+    }
+
+    pub fn restore_prompt() -> &'static str {
+        "Escribe su nombre para devolverlo: "
+    }
+
+    pub const RESTORED: &str = "Devuelto.";
+    pub const NO_MORE_NOTICES: &str = "No se volverá a avisar de él mientras no cambie.";
+
+    pub fn revoke_hint(id: &str) -> String {
+        format!("Para quitar la excepción: calisto scan allow --revoke {id}")
+    }
+
+    pub fn restored_as(dest: &str) -> String {
+        format!("Devuelto como {dest}.")
+    }
+
+    pub fn no_such_item(id: &str) -> String {
+        format!("no hay nada en cuarentena con el id {id}")
+    }
+
+    pub fn not_restorable(id: &str, held: bool) -> String {
+        if held {
+            format!("{id} no se movió: sigue donde estaba, no hay nada que devolver")
+        } else {
+            format!("{id} ya no tiene su archivo en la cuarentena")
+        }
+    }
+
+    pub fn refused(reason: Option<Reason>) -> &'static str {
+        match reason {
+            Some(Reason::Disabled) => "las acciones están desactivadas",
+            Some(Reason::InvalidTarget) => "ese destino no sirve o ya no existe",
+            Some(Reason::ChangedSince) => "algo cambió desde que se vio; no se toca nada",
+            Some(Reason::Busy) => {
+                "hay un análisis en marcha o esperando; para pararlo: calisto scan stop"
+            }
+            Some(Reason::TooLarge) => "el archivo es demasiado grande",
+            Some(Reason::Bus) | Some(Reason::Io) | None => "error de lectura o escritura",
+        }
+    }
+
+    pub fn scan_refused(reason: Option<Reason>) -> &'static str {
+        match reason {
+            Some(Reason::Busy) => {
+                "Ya hay un análisis en marcha o esperando. Para pararlo: calisto scan stop"
+            }
+            Some(Reason::Disabled) => "El antivirus está apagado en config.toml.",
+            Some(Reason::InvalidTarget) => "Esa ruta no se puede analizar.",
+            _ => "No se pudo pedir el análisis.",
+        }
+    }
+
+    pub fn failed(reason: Option<Reason>) -> String {
+        format!("No se pudo hacerlo: {}.", refused(reason))
+    }
+
+    pub fn watch_added(name: &str) -> String {
+        format!("{name} se vigila desde ahora y entra en el repaso diario.")
+    }
+
+    pub fn watch_removed(name: &str) -> String {
+        format!("{name} ya no se vigila.")
+    }
+
+    pub fn watch_already(path: &str, added: bool) -> String {
+        if added {
+            format!("{path} ya se vigilaba.")
+        } else {
+            format!("{path} no estaba entre las carpetas añadidas.")
+        }
+    }
+
+    pub fn allow_revoked(name: &str) -> String {
+        format!("{name} vuelve a analizarse como cualquier otro.")
+    }
+
+    pub const ALLOW_ALREADY: &str = "Esa excepción no existe.";
+    pub const BAD_ALLOW_ID: &str =
+        "el id de una excepción es allow:SHA256:FIRMA; míralo con calisto quarantine";
 }

@@ -6,7 +6,9 @@ mod flatpak;
 mod journal;
 mod listeners;
 mod permissions;
+mod quarantine;
 mod reviews;
+mod scans;
 mod sensors;
 mod services;
 mod status;
@@ -31,6 +33,8 @@ pub use flatpak::render as render_flatpak;
 pub use journal::render as render_journal;
 pub use listeners::render as render_listeners;
 pub use permissions::render as render_permissions;
+pub use quarantine::render as render_quarantine;
+pub use scans::{render as render_scans, tilde};
 pub use sensors::render as render_sensors;
 pub use services::render as render_services;
 pub use vulns::render as render_vulns;
@@ -209,6 +213,8 @@ pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Opt
         Area::Permissions => render_permissions(&decode(values), options),
         Area::Drift => render_drift(&decode(values), options),
         Area::Reviews => reviews::render(&decode(values), options),
+        Area::Scans => render_scans(values, options),
+        Area::Quarantine => render_quarantine(values, options),
     })
 }
 

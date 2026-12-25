@@ -165,12 +165,12 @@ fn unchanged(g: &Gathered) -> bool {
         .is_some_and(|p| p.content == g.content && p.version == g.version)
 }
 
-pub(super) fn put(out: &mut dyn Write, text: &str) -> io::Result<()> {
+pub(crate) fn put(out: &mut dyn Write, text: &str) -> io::Result<()> {
     out.write_all(text.as_bytes())?;
     out.flush()
 }
 
-pub(super) fn answer(input: &mut dyn BufRead) -> Option<String> {
+pub(crate) fn answer(input: &mut dyn BufRead) -> Option<String> {
     let mut line = String::new();
     let read = input.take(MAX_ANSWER).read_line(&mut line).ok()?;
     (read > 0).then(|| line.trim().to_owned())

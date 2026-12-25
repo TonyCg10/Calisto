@@ -16,7 +16,7 @@ use crate::copy;
 use crate::views::{StatusParts, decode};
 
 const MAX_DRIFT_BYTES: u64 = 4 * 1024 * 1024;
-const AREAS: [Area; 8] = [
+const AREAS: [Area; 9] = [
     Area::Vulnerabilities,
     Area::Services,
     Area::Listeners,
@@ -25,6 +25,7 @@ const AREAS: [Area; 8] = [
     Area::Drift,
     Area::Reviews,
     Area::Connections,
+    Area::Scans,
 ];
 
 /// The user's roots with actions on: the command line reads and undoes with the service stopped.
@@ -83,6 +84,15 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
             let roots = journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
             Ok(values(&calisto_core::list_journal(&roots)))
         }
+        // The engine lives in calisto-session; the quarantine is files this process can read.
+        Area::Scans => Err(copy::av::SCANS_NEED_SERVICE.to_owned()),
+        Area::Quarantine => {
+            let roots = journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
+            let (files, allowed) = calisto_core::qstore::items(&roots);
+            let mut items = values(&files);
+            items.extend(values(&allowed));
+            Ok(items)
+        }
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
         Area::Connections | Area::Destinations => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
@@ -122,6 +132,7 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         listeners: decode(items_of(Area::Listeners)),
         drift: decode(items_of(Area::Drift)),
         reviews: decode(items_of(Area::Reviews)),
+        engine: None,
     };
     let hello = Hello {
         service: "calisto".to_owned(),

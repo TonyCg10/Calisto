@@ -21,6 +21,10 @@ pub enum Command {
     /// `calisto undo ID`; `None` is `undo --all`.
     Undo(Option<String>),
     Aur(AurCommand),
+    /// `calisto scan …` other than the bare status, which is `Area(Scans)`.
+    Scan(ScanCommand),
+    /// `calisto quarantine restore …`; the bare list is `Area(Quarantine)`.
+    Quarantine(QuarantineCommand),
     Version,
     Help,
 }
@@ -38,6 +42,25 @@ pub enum AurCommand {
         pkgbase: String,
         revoke: bool,
     },
+}
+
+/// What `calisto scan` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanCommand {
+    Quick,
+    Stop,
+    Path(String),
+    Watch {
+        path: String,
+        remove: bool,
+    },
+    /// `scan allow --revoke ID`, the id being `allow:<sha256>:<signature>`.
+    AllowRevoke(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuarantineCommand {
+    Restore { id: String, allow: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +128,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "--new" => new_only = true,
             "--app" => app = Some(args.next().ok_or(ArgsError::MissingValue("--app"))?),
             flag if flag.starts_with("--app=") => app = Some(flag["--app=".len()..].to_owned()),
-            "--write" | "--remove" | "--revoke" => setup_flags.push(arg),
+            "--write" | "--remove" | "--revoke" | "--no-allow" => setup_flags.push(arg),
             "--config" => {
                 config = Some(PathBuf::from(
                     args.next().ok_or(ArgsError::MissingValue("--config"))?,
@@ -204,6 +227,67 @@ fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError>
     Ok(Command::Aur(command))
 }
 
+/// The flags a subcommand takes; any other one in `flags` is a stray argument.
+fn check_flags(flags: &[String], allowed: &[&str]) -> Result<(), ArgsError> {
+    match flags.iter().find(|f| !allowed.contains(&f.as_str())) {
+        Some(flag) => Err(ArgsError::UnexpectedArgument(flag.clone())),
+        None => Ok(()),
+    }
+}
+
+fn scan_of(rest: &[String], flags: &[String]) -> Result<Command, ArgsError> {
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let (allowed, command): (&[&str], _) = match words.as_slice() {
+        [] => (&[], Command::Area(Area::Scans)),
+        ["quick"] => (&[], Command::Scan(ScanCommand::Quick)),
+        ["stop"] => (&[], Command::Scan(ScanCommand::Stop)),
+        ["watch"] => return Err(ArgsError::MissingValue("watch")),
+        ["watch", path] => (
+            &["--remove"],
+            Command::Scan(ScanCommand::Watch {
+                path: (*path).to_owned(),
+                remove: flags.iter().any(|f| f == "--remove"),
+            }),
+        ),
+        ["allow"] => return Err(ArgsError::MissingValue("allow")),
+        ["allow", id] => {
+            if !flags.iter().any(|f| f == "--revoke") {
+                return Err(ArgsError::MissingValue("--revoke"));
+            }
+            (
+                &["--revoke"],
+                Command::Scan(ScanCommand::AllowRevoke((*id).to_owned())),
+            )
+        }
+        [path] => (&[], Command::Scan(ScanCommand::Path((*path).to_owned()))),
+        [_, _, extra, ..] if matches!(words[0], "watch" | "allow") => {
+            return Err(ArgsError::UnexpectedArgument((*extra).to_owned()));
+        }
+        [_, extra, ..] => return Err(ArgsError::UnexpectedArgument((*extra).to_owned())),
+    };
+    check_flags(flags, allowed)?;
+    Ok(command)
+}
+
+fn quarantine_of(rest: &[String], flags: &[String]) -> Result<Command, ArgsError> {
+    let Some((sub, rest)) = rest.split_first() else {
+        check_flags(flags, &[])?;
+        return Ok(Command::Area(Area::Quarantine));
+    };
+    if sub != "restore" {
+        return Err(ArgsError::UnknownCommand(format!("quarantine {sub}")));
+    }
+    check_flags(flags, &["--no-allow"])?;
+    match rest {
+        [id] => Ok(Command::Quarantine(QuarantineCommand::Restore {
+            id: id.clone(),
+            allow: flags.is_empty(),
+        })),
+        [] => Err(ArgsError::MissingValue("restore")),
+        [_, extra, ..] => Err(ArgsError::UnexpectedArgument(extra.clone())),
+    }
+}
+
 fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsError> {
     let Some((first, rest)) = words.split_first() else {
         return match setup_flags.first() {
@@ -213,6 +297,12 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
     };
     if first == "aur" {
         return aur_of(rest, setup_flags);
+    }
+    if first == "scan" {
+        return scan_of(rest, setup_flags);
+    }
+    if first == "quarantine" {
+        return quarantine_of(rest, setup_flags);
     }
     if let Some(flag) = setup_flags.first() {
         return Err(ArgsError::UnexpectedArgument(flag.clone()));
@@ -410,6 +500,76 @@ mod tests {
         assert!(parse("aur").is_err());
         assert!(parse("aur review").is_err());
         assert!(parse("aur gate extra").is_err());
+    }
+
+    #[test]
+    fn scan_commands_parse() {
+        let scan = |line: &str| parse(line).map(|a| a.command);
+        assert_eq!(scan("scan"), Ok(Command::Area(Area::Scans)));
+        assert_eq!(scan("scan quick"), Ok(Command::Scan(ScanCommand::Quick)));
+        assert_eq!(scan("scan stop"), Ok(Command::Scan(ScanCommand::Stop)));
+        assert_eq!(
+            scan("scan /tmp/x.zip"),
+            Ok(Command::Scan(ScanCommand::Path("/tmp/x.zip".to_owned())))
+        );
+        assert_eq!(
+            scan("scan watch /home/u/src --remove"),
+            Ok(Command::Scan(ScanCommand::Watch {
+                path: "/home/u/src".to_owned(),
+                remove: true
+            }))
+        );
+        assert_eq!(
+            scan("scan watch /home/u/src"),
+            Ok(Command::Scan(ScanCommand::Watch {
+                path: "/home/u/src".to_owned(),
+                remove: false
+            }))
+        );
+        assert_eq!(
+            scan("scan allow --revoke allow:ab:Sig"),
+            Ok(Command::Scan(ScanCommand::AllowRevoke(
+                "allow:ab:Sig".to_owned()
+            )))
+        );
+        assert_eq!(
+            scan("scan allow allow:ab:Sig"),
+            Err(ArgsError::MissingValue("--revoke"))
+        );
+        assert_eq!(scan("scan watch"), Err(ArgsError::MissingValue("watch")));
+        assert!(parse("scan quick --remove").is_err());
+        assert!(parse("scan quick extra").is_err());
+        assert!(parse("scan watch a b").is_err());
+        assert!(parse("scan a b").is_err());
+        assert!(parse("scan --revoke").is_err());
+    }
+
+    #[test]
+    fn quarantine_commands_parse() {
+        let q = |line: &str| parse(line).map(|a| a.command);
+        assert_eq!(q("quarantine"), Ok(Command::Area(Area::Quarantine)));
+        assert_eq!(
+            q("quarantine restore q-000001"),
+            Ok(Command::Quarantine(QuarantineCommand::Restore {
+                id: "q-000001".to_owned(),
+                allow: true
+            }))
+        );
+        assert_eq!(
+            q("quarantine restore q-000001 --no-allow"),
+            Ok(Command::Quarantine(QuarantineCommand::Restore {
+                id: "q-000001".to_owned(),
+                allow: false
+            }))
+        );
+        assert_eq!(
+            q("quarantine restore"),
+            Err(ArgsError::MissingValue("restore"))
+        );
+        assert!(parse("quarantine --no-allow").is_err());
+        assert!(parse("quarantine move q-000001").is_err());
+        assert!(parse("quarantine restore a b").is_err());
+        assert!(parse("restore q-000001 --no-allow").is_err());
     }
 
     #[test]

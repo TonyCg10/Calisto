@@ -5,6 +5,9 @@ mod gate;
 mod report;
 mod setup;
 
+// The terminal prompt `calisto quarantine restore` shares with `aur allow-network`.
+pub(crate) use gate::{Terminal, answer, put};
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;

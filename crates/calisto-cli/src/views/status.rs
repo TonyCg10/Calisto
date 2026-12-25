@@ -1,8 +1,8 @@
 //! `calisto status`: one line per area, with the names the counts alone do not give.
 
 use calisto_proto::{
-    Area, DriftItem, Exposure, Hello, ListenerItem, OverviewItem, ReviewItem, SensorItem,
-    SensorKind,
+    Area, DriftItem, Exposure, Hello, ListenerItem, OverviewItem, ReviewItem, ScanEngineItem,
+    SensorItem, SensorKind,
 };
 
 use super::{RenderOptions, app_name, relative, short_date};
@@ -19,6 +19,8 @@ pub struct StatusParts {
     pub listeners: Vec<ListenerItem>,
     pub drift: Vec<DriftItem>,
     pub reviews: Vec<ReviewItem>,
+    /// The antivirus engine item, for the folder count and the signatures' age.
+    pub engine: Option<ScanEngineItem>,
 }
 
 fn why(hello: &Hello, area: Area) -> String {
@@ -169,6 +171,15 @@ pub fn render_status(
                 .map(|(system, user)| copy::status_services(system, user)),
         ),
         (copy::LABEL_DRIFT, Area::Drift, drift(overview, parts)),
+        (
+            copy::av::LABEL,
+            Area::Scans,
+            overview
+                .antivirus
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|av| super::scans::status_line(av, parts.engine.as_ref(), options.now)),
+        ),
     ];
     let mut out = vec![
         copy::status_header(&hello.calisto_version, hello.mode, parts.running),
@@ -241,6 +252,7 @@ mod tests {
                 user_at_boot: Some(4),
             },
             reviews: OverviewReviews { never: Some(2) },
+            antivirus: None,
         }
     }
 
@@ -260,6 +272,7 @@ mod tests {
     fn parts() -> StatusParts {
         StatusParts {
             running: true,
+            engine: None,
             sensors: vec![sensor(
                 SensorKind::Microphone,
                 "Floorp",
@@ -330,11 +343,28 @@ Puertos            2 abiertos a la red (Steam 27036, magnetitad 1760) · 14 loca
 Conexiones         este calisto-session no las conoce; actualízalo
 Inicio             12 unidades de sistema · 4 de usuario
 Cambios (24 h)     1 nuevo: «example.service» arranca al inicio
+Antivirus          no disponible: sin datos
 
 Detalle: calisto vulns | sensors | permissions | reviews | listeners | connections | services | drift";
         assert_eq!(
             render_status(&overview(), &hello(BTreeMap::new()), &parts(), &options(80)),
             expected
+        );
+    }
+
+    #[test]
+    fn status_has_the_antivirus_line() {
+        let mut o = overview();
+        o.antivirus = Some(Some(calisto_proto::OverviewAntivirus {
+            state: calisto_proto::EngineState::Idle,
+            quarantined: 0,
+            old: false,
+            late: false,
+        }));
+        let out = render_status(&o, &hello(BTreeMap::new()), &parts(), &options(80));
+        assert!(
+            out.contains("Antivirus          vigilando · firmas al día · nada en cuarentena\n"),
+            "{out}"
         );
     }
 

@@ -2,6 +2,7 @@
 
 mod args;
 mod aur;
+mod av;
 mod client;
 mod copy;
 mod offline;
@@ -137,8 +138,12 @@ fn overview_of(socket: &Path, hello: &calisto_proto::Hello) -> Vec<Value> {
         area: Area::Overview,
         app: None,
     };
-    if hello.supported_versions.contains(&3) {
-        return match request_at(socket, &get, 3) {
+    // The newest version the service speaks that has an overview field this command line shows.
+    let version = [4, 3]
+        .into_iter()
+        .find(|v| hello.supported_versions.contains(v));
+    if let Some(version) = version {
+        return match request_at(socket, &get, version) {
             Ok(Message::Snapshot { items, .. }) => items,
             _ => Vec::new(),
         };
@@ -175,6 +180,7 @@ fn empty_overview() -> OverviewItem {
             user_at_boot: None,
         },
         reviews: OverviewReviews { never: None },
+        antivirus: None,
     }
 }
 
@@ -192,6 +198,16 @@ fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientE
         listeners: views::decode(&items_of(socket, Area::Listeners)),
         drift: views::decode(&items_of(socket, Area::Drift)),
         reviews: views::decode(&items_of(socket, Area::Reviews)),
+        engine: hello
+            .supported_versions
+            .contains(&4)
+            .then(|| items_of(socket, Area::Scans))
+            .and_then(|items| {
+                items
+                    .into_iter()
+                    .find(|item| item["key"] == calisto_proto::ScanEngineItem::KEY)
+            })
+            .and_then(|item| serde_json::from_value(item).ok()),
     };
     Ok(views::render_status(&overview, &hello, &parts, options))
 }
@@ -390,6 +406,8 @@ fn talk(args: &Args) -> Result<(), Failure> {
             | Command::Version
             | Command::Help
             | Command::Aur(_)
+            | Command::Scan(_)
+            | Command::Quarantine(_)
             | Command::Undo(_),
             _,
         ) => Ok(()),
@@ -420,6 +438,8 @@ fn main() -> ExitCode {
         }
         Command::CheckConfig => check_config(args.config.as_deref()),
         Command::Undo(ref target) => undo_command(target.as_deref()),
+        Command::Scan(ref command) => av::run_scan(command, &render_options(&args)),
+        Command::Quarantine(ref command) => av::run_quarantine(command, &render_options(&args)),
         Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -463,6 +483,7 @@ mod tests {
             installations: Vec::new(),
             journal: base.join("state/journal"),
             drift_state: base.join("state/drift.json"),
+            scan: calisto_core::ScanRoots::default(),
             enabled: true,
         }
     }
