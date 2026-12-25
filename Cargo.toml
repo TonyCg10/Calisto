@@ -18,6 +18,10 @@ toml = "0.9"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 # rustix: safe process-group, signal and fd calls without unsafe.
 rustix = { version = "1", features = ["fs", "process"] }
+# aya: loads the kernel programs of `calistod` and reads their maps and iterators; pure Rust, no libbpf.
+aya = "0.16"
+# nix: SO_PEERPIDFD and SO_PEERCRED of a socket peer without unsafe (rustix has no pidfd option).
+nix = { version = "0.31", default-features = false, features = ["socket", "user"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

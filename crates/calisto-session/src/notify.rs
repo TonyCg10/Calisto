@@ -433,6 +433,7 @@ mod tests {
             NoticeConfig {
                 advisories: true,
                 drift: false,
+                destinations: true,
             },
         );
         n.observe(Area::Drift, AreaState::Ready, &[], 0);

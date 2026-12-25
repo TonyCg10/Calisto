@@ -55,6 +55,24 @@ pub struct DestinationItem {
     pub first_seen: String,
     pub last_seen: String,
     pub new: bool,
+    /// `calistod` only: the application's unit (`app-...scope`), when the cgroup named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// `calistod` only: the executable of the application's newest connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+    /// `false` when `exe` was walked from dentry names, not read from the task cache.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub exe_exact: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 impl Item for ConnectionItem {

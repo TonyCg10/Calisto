@@ -73,6 +73,9 @@ One item per application and destination; key = `<app key>|<name or address>:<po
 - `addresses` holds at most 8 entries; `addresses_more` (absent when 0) counts the rest.
 - `proto` is `tcp` or `udp`.
 - `new` is always `false` from `calistod`; `calisto-session` sets it.
+- `calistod` alone adds three optional fields: `unit` (the application's scope or service name), `exe` (the executable
+  of the application's newest connection) and `exe_exact` (absent when true; false when `exe` was walked from
+  dentry names). `calisto-session` reads them to build `connections` and does not forward them.
 - Without `app` a snapshot keeps the 2048 most recently seen and sets `truncated`.
 
 ### `overview`

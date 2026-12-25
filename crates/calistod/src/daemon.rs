@@ -1,0 +1,249 @@
+//! Process entry: options, the kill switch, the loader, the resolved thread and the service loop.
+
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::loader::Kernel;
+use crate::log;
+use crate::polkit::{Authority, PolkitAuthority};
+use crate::resolved::Monitor;
+use crate::service::{Paths, Service};
+use crate::socket::{self, Command};
+
+pub const DEFAULT_DISABLED: &str = "/etc/calisto/disabled";
+const RESOLVED_SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve.Monitor";
+const LOOP_TICK: Duration = Duration::from_millis(100);
+const MAX_COMMANDS_PER_TICK: usize = 64;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub socket: PathBuf,
+    pub disabled_file: PathBuf,
+    pub check: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            socket: PathBuf::from(socket::DEFAULT_SOCKET),
+            disabled_file: PathBuf::from(DEFAULT_DISABLED),
+            check: false,
+        }
+    }
+}
+
+/// `--socket PATH`, `--disabled-file PATH`, `--check`.
+///
+/// # Errors
+/// An unknown flag or a flag without its value.
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--socket" => {
+                options.socket = args.next().ok_or("--socket needs a path")?.into();
+            }
+            "--disabled-file" => {
+                options.disabled_file = args.next().ok_or("--disabled-file needs a path")?.into();
+            }
+            "--check" => options.check = true,
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok(options)
+}
+
+#[cfg(feature = "embed")]
+fn load_kernel() -> Result<Box<dyn Kernel>, String> {
+    crate::loader::AyaKernel::load().map(|k| Box::new(k) as Box<dyn Kernel>)
+}
+
+#[cfg(not(feature = "embed"))]
+fn load_kernel() -> Result<Box<dyn Kernel>, String> {
+    Err("built without the kernel programs".to_owned())
+}
+
+fn release() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `--check`: load, attach, print what attached, exit.
+fn check(options: &Options) -> i32 {
+    if options.disabled_file.exists() {
+        println!(
+            "disabled: {} exists, nothing attached",
+            options.disabled_file.display()
+        );
+        return 0;
+    }
+    match load_kernel() {
+        Ok(mut kernel) => {
+            println!("attached: {}", kernel.attached().join(","));
+            println!(
+                "tasks: {}",
+                kernel
+                    .tasks()
+                    .map_or_else(|e| format!("error {e}"), |t| t.len().to_string())
+            );
+            println!(
+                "sockets: {}",
+                kernel
+                    .socks()
+                    .map_or_else(|e| format!("error {e}"), |s| s.len().to_string())
+            );
+            i32::from(kernel.attached().is_empty())
+        }
+        Err(e) => {
+            println!("not loaded: {e}");
+            1
+        }
+    }
+}
+
+fn resolved_thread(names: mpsc::Sender<Vec<(IpAddr, String)>>, running: Arc<AtomicBool>) {
+    let mut wait = Duration::from_secs(1);
+    while running.load(Ordering::Acquire) {
+        match Monitor::connect(std::path::Path::new(RESOLVED_SOCKET)) {
+            Ok(mut monitor) => {
+                wait = Duration::from_secs(1);
+                while running.load(Ordering::Acquire) {
+                    match monitor.poll() {
+                        Ok(pairs) if pairs.is_empty() => {}
+                        Ok(pairs) => {
+                            if names.send(pairs).is_err() {
+                                return;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        // Reconnect with backoff 1 s to 30 s, checking the stop flag each second.
+        for _ in 0..wait.as_secs() {
+            if !running.load(Ordering::Acquire) {
+                return;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        wait = (wait * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// Runs until the accept loop ends. Returns the exit code.
+#[must_use]
+pub fn run(options: &Options) -> i32 {
+    if !rustix::process::getuid().is_root() {
+        log::warn("refusing to run: not root");
+        return 1;
+    }
+    if options.check {
+        return check(options);
+    }
+    let disabled = options.disabled_file.exists();
+    let kernel = if disabled {
+        Err(String::new())
+    } else {
+        load_kernel()
+    };
+    if let Err(reason) = &kernel {
+        if !disabled {
+            log::warn(&format!("kernel programs not loaded: {reason}"));
+        }
+    }
+    let paths = Paths {
+        cgroup_root: PathBuf::from("/sys/fs/cgroup"),
+        proc_root: PathBuf::from("/proc"),
+    };
+    let mut service = Service::new(kernel, disabled, &release(), &paths);
+    let authority: Arc<dyn Authority> = match PolkitAuthority::connect() {
+        Ok(authority) => Arc::new(authority),
+        Err(e) => {
+            log::warn(&format!("cannot reach the system bus for polkit: {e}"));
+            return 1;
+        }
+    };
+    let bound = match socket::bind(&options.socket) {
+        Ok(bound) => Arc::new(bound),
+        Err(e) => {
+            log::warn(&format!("cannot bind {}: {e}", options.socket.display()));
+            return 1;
+        }
+    };
+    let running = Arc::new(AtomicBool::new(true));
+    let (tx, rx) = mpsc::channel::<Command>();
+    let (names_tx, names_rx) = mpsc::channel();
+    if !disabled {
+        let flag = Arc::clone(&running);
+        let _ = thread::Builder::new()
+            .name("calistod-resolved".to_owned())
+            .spawn(move || resolved_thread(names_tx, flag));
+    }
+    {
+        let (listening, flag) = (Arc::clone(&bound), Arc::clone(&running));
+        let accept = thread::Builder::new()
+            .name("calistod-accept".to_owned())
+            .spawn(move || {
+                socket::accept_loop(&listening, &tx, &authority, &flag, socket::READ_DEADLINE);
+                flag.store(false, Ordering::Release);
+            });
+        if accept.is_err() {
+            bound.remove();
+            return 1;
+        }
+    }
+    while running.load(Ordering::Acquire) {
+        let now = Instant::now();
+        match rx.recv_timeout(LOOP_TICK) {
+            Ok(command) => service.handle(command, now),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        for _ in 0..MAX_COMMANDS_PER_TICK {
+            match rx.try_recv() {
+                Ok(command) => service.handle(command, now),
+                Err(_) => break,
+            }
+        }
+        while let Ok(pairs) = names_rx.try_recv() {
+            service.add_names(pairs);
+        }
+        service.tick(Instant::now(), unix_now());
+    }
+    running.store(false, Ordering::Release);
+    bound.remove();
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_parse_and_unknown_ones_are_refused() {
+        let o = parse_args(
+            ["--socket", "/x/s", "--disabled-file", "/x/d", "--check"].map(String::from),
+        )
+        .unwrap();
+        assert_eq!(o.socket, PathBuf::from("/x/s"));
+        assert_eq!(o.disabled_file, PathBuf::from("/x/d"));
+        assert!(o.check);
+        assert!(parse_args(["--nope".to_owned()]).is_err());
+        assert!(parse_args(["--socket".to_owned()]).is_err());
+    }
+}
