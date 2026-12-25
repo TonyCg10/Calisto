@@ -1,0 +1,705 @@
+//! The box a profile resolves to: bwrap and xdg-dbus-proxy argument vectors, environment and identity text (data only).
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+use calisto_proto::{PathMode, PortalKey};
+
+use super::Profile;
+use super::validate::{Env, ResolvedPath, ResolvedPaths};
+
+pub const BWRAP: &str = "/usr/bin/bwrap";
+pub const XDG_DBUS_PROXY: &str = "/usr/bin/xdg-dbus-proxy";
+
+/// «Tu apariencia» (M1): read-only, each bound only if present. Relative to `$HOME`.
+pub const APPEARANCE: [&str; 8] = [
+    ".config/fontconfig",
+    ".local/share/fonts",
+    ".icons",
+    ".local/share/icons",
+    ".themes",
+    ".config/gtk-3.0/settings.ini",
+    ".config/gtk-4.0/settings.ini",
+    ".config/qt6ct",
+];
+
+/// Host variables the box may see, besides `LC_*`. Never `DISPLAY`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `XAUTHORITY`.
+const COPIED_FIRST: [&str; 2] = ["USER", "LANG"];
+const COPIED_LAST: [&str; 5] = [
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_CURRENT_DESKTOP",
+];
+
+/// The box, as plain data. `box_spec` fills every field with the defaults below; `calisto-run` creates the
+/// files and sockets the fields name, may overwrite a field it decides itself (the fd numbers, the source
+/// sockets, `command`, `documents`) and then runs `bwrap_argv` and `proxy_argv` as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoxSpec {
+    pub id: String,
+    /// Only `[A-Za-z0-9_-]`; anything else became `_`.
+    pub instance: String,
+    pub network: bool,
+    pub pulseaudio: bool,
+    pub dri: bool,
+    /// `file-chooser` is allowed: the document portal's directory is mounted.
+    pub file_chooser: bool,
+    /// Mount `documents_dir` at `$XDG_RUNTIME_DIR/doc`: `file_chooser`, or set by the caller when it forwards
+    /// file arguments (4.6).
+    pub documents: bool,
+    /// `.flatpak-info` text; the caller puts it in a memfd and gives bwrap that fd (`flatpak_info_fd`).
+    pub flatpak_info: String,
+    /// Descriptor numbers inside the bwrap process: the identity file, and the `--info-fd` pipe/file.
+    pub flatpak_info_fd: u32,
+    pub info_fd: u32,
+    /// Descriptor number of the identity file inside the proxy's own bwrap.
+    pub proxy_flatpak_info_fd: u32,
+    /// Where `--info-fd` output is kept: `$XDG_RUNTIME_DIR/.flatpak/<instance>/bwrapinfo.json`.
+    pub info_file: PathBuf,
+    pub runtime_dir: PathBuf,
+    /// `$XDG_RUNTIME_DIR/calisto/<instance>`: removed on exit.
+    pub instance_dir: PathBuf,
+    /// The security-context listening socket (host path), bound at `wayland-0`.
+    pub wayland_socket: PathBuf,
+    /// Directory holding the proxy socket; it is the only thing of the host the proxy's box can write.
+    pub proxy_dir: PathBuf,
+    /// The proxy's listening socket (host path), bound at `bus`.
+    pub proxy_socket: PathBuf,
+    /// The host session bus socket the proxy connects to.
+    pub session_bus: PathBuf,
+    /// Host `pulse/native`, bound only with `pulseaudio` and when it exists.
+    pub pulse_socket: PathBuf,
+    /// Host `doc/by-app/<id>`.
+    pub documents_dir: PathBuf,
+    /// The profile's own home on the host, bound at `home`.
+    pub home_host: PathBuf,
+    /// The real `$HOME` path, where the box sees its own home.
+    pub home: PathBuf,
+    /// Granted paths, canonical, bound at their host path after the home.
+    pub granted: Vec<ResolvedPath>,
+    /// «Tu apariencia» sources; empty when `look` is off.
+    pub appearance: Vec<PathBuf>,
+    pub render_nodes: Vec<PathBuf>,
+    pub pci_roots: Vec<PathBuf>,
+    /// The program and its arguments after `--`; starts as the profile's `exec`, the caller appends the arguments.
+    pub command: Vec<OsString>,
+    /// The host variables `env` may copy.
+    pub host_env: Vec<(String, String)>,
+    /// `proxy_rules` of the profile.
+    pub proxy_rules: Vec<String>,
+}
+
+fn clean_instance(instance: &str) -> String {
+    instance
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `/.flatpak-info` for the box and for its proxy: the identity portals read.
+#[must_use]
+pub fn flatpak_info(profile: &Profile, instance: &str) -> String {
+    let mut text = format!(
+        "[Application]\nname={}\n\n[Instance]\ninstance-id={}\n",
+        profile.id,
+        clean_instance(instance)
+    );
+    if profile.values.network {
+        text.push_str("\n[Context]\nshared=network;\n");
+    }
+    text
+}
+
+fn portal_interface(key: PortalKey) -> &'static str {
+    match key {
+        PortalKey::FileChooser => "FileChooser",
+        PortalKey::Camera => "Camera",
+        PortalKey::Screenshot => "Screenshot",
+        PortalKey::Screencast => "ScreenCast",
+        PortalKey::Notifications => "Notification",
+        PortalKey::OpenUri => "OpenURI",
+    }
+}
+
+/// The `xdg-dbus-proxy` rules of a profile (4.3), all in one place. Always: the Settings portal (read) and
+/// the replies to requests. Per allowed portal: its interface; the file chooser also talks to Documents and
+/// the screen cast also its session paths. Per `[bus]` name: `--own` or `--talk`.
+#[must_use]
+pub fn proxy_rules(profile: &Profile) -> Vec<String> {
+    const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+    const PATH: &str = "/org/freedesktop/portal/desktop";
+    let mut rules = vec![
+        format!("--call={DESKTOP}=org.freedesktop.portal.Settings.Read*@{PATH}"),
+        format!("--call={DESKTOP}=org.freedesktop.DBus.Properties.Get@{PATH}"),
+        format!("--broadcast={DESKTOP}=org.freedesktop.portal.Settings.SettingChanged@{PATH}"),
+        format!("--broadcast={DESKTOP}=org.freedesktop.portal.Request.Response@{PATH}/request/*"),
+    ];
+    for portal in &profile.portals {
+        rules.push(format!(
+            "--call={DESKTOP}=org.freedesktop.portal.{}.*@{PATH}",
+            portal_interface(*portal)
+        ));
+        match portal {
+            PortalKey::FileChooser => {
+                rules.push("--talk=org.freedesktop.portal.Documents".to_owned());
+            }
+            PortalKey::Screencast => rules.push(format!(
+                "--call={DESKTOP}=org.freedesktop.portal.Session.*@{PATH}/session/*"
+            )),
+            _ => {}
+        }
+    }
+    rules.extend(profile.own.iter().map(|name| format!("--own={name}")));
+    rules.extend(profile.talk.iter().map(|name| format!("--talk={name}")));
+    rules
+}
+
+/// The box for one launch of `profile`; `resolved` comes from `validate`.
+#[must_use]
+pub fn box_spec(profile: &Profile, resolved: &ResolvedPaths, env: &Env, instance: &str) -> BoxSpec {
+    let instance = clean_instance(instance);
+    let runtime_dir = env.runtime_dir.clone();
+    let instance_dir = runtime_dir.join("calisto").join(&instance);
+    let proxy_dir = instance_dir.join("proxy");
+    let file_chooser = profile.portals.contains(&PortalKey::FileChooser);
+    BoxSpec {
+        id: profile.id.clone(),
+        network: profile.values.network,
+        pulseaudio: profile.values.pulseaudio,
+        dri: profile.values.dri,
+        file_chooser,
+        documents: file_chooser,
+        flatpak_info: flatpak_info(profile, &instance),
+        flatpak_info_fd: 3,
+        info_fd: 4,
+        proxy_flatpak_info_fd: 3,
+        info_file: runtime_dir
+            .join(".flatpak")
+            .join(&instance)
+            .join("bwrapinfo.json"),
+        wayland_socket: instance_dir.join("wayland"),
+        proxy_socket: proxy_dir.join("bus"),
+        proxy_dir,
+        instance_dir,
+        session_bus: env.session_bus.clone(),
+        pulse_socket: runtime_dir.join("pulse/native"),
+        documents_dir: runtime_dir.join("doc/by-app").join(&profile.id),
+        home_host: resolved.home.clone(),
+        home: env.home.clone(),
+        granted: resolved.paths.clone(),
+        appearance: if profile.values.look {
+            APPEARANCE.iter().map(|rel| env.home.join(rel)).collect()
+        } else {
+            Vec::new()
+        },
+        render_nodes: env.render_nodes.clone(),
+        pci_roots: env.pci_roots.clone(),
+        command: profile.exec.iter().map(OsString::from).collect(),
+        host_env: env.host_env.clone(),
+        proxy_rules: proxy_rules(profile),
+        runtime_dir,
+        instance,
+    }
+}
+
+fn flag(argv: &mut Vec<OsString>, name: &str, args: &[&OsStr]) {
+    argv.push(name.into());
+    argv.extend(args.iter().map(|a| (*a).to_owned()));
+}
+
+fn bind(argv: &mut Vec<OsString>, name: &str, src: &Path, dst: &Path) {
+    flag(argv, name, &[src.as_os_str(), dst.as_os_str()]);
+}
+
+fn words(argv: &mut Vec<OsString>, items: &[&str]) {
+    argv.extend(items.iter().map(OsString::from));
+}
+
+impl BoxSpec {
+    /// Variables of the box (4.2), in a fixed order.
+    #[must_use]
+    pub fn env(&self) -> Vec<(OsString, OsString)> {
+        let host = |name: &str| {
+            self.host_env
+                .iter()
+                .find(|(n, v)| n == name && !v.contains('\0'))
+                .map(|(_, v)| v.clone())
+        };
+        let mut out: Vec<(String, String)> = vec![("HOME".into(), self.home.display().to_string())];
+        out.extend(
+            COPIED_FIRST
+                .iter()
+                .filter_map(|n| host(n).map(|v| ((*n).to_owned(), v))),
+        );
+        let mut locale: Vec<&(String, String)> = self
+            .host_env
+            .iter()
+            .filter(|(n, v)| n.starts_with("LC_") && !v.contains('\0') && is_plain_name(n))
+            .collect();
+        locale.sort();
+        locale.dedup_by(|a, b| a.0 == b.0);
+        out.extend(locale.into_iter().cloned());
+        out.extend(host("TERM").map(|v| ("TERM".to_owned(), v)));
+        let rt = self.runtime_dir.display();
+        out.push(("PATH".into(), "/usr/local/bin:/usr/bin".into()));
+        out.push(("XDG_RUNTIME_DIR".into(), rt.to_string()));
+        out.push(("WAYLAND_DISPLAY".into(), "wayland-0".into()));
+        out.push((
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            format!("unix:path={rt}/bus"),
+        ));
+        out.extend(
+            COPIED_LAST
+                .iter()
+                .filter_map(|n| host(n).map(|v| ((*n).to_owned(), v))),
+        );
+        if self.pulseaudio {
+            out.push(("PULSE_SERVER".into(), format!("unix:{rt}/pulse/native")));
+        }
+        out.into_iter()
+            .map(|(n, v)| (OsString::from(n), OsString::from(v)))
+            .collect()
+    }
+
+    /// The whole `bwrap` command: program first, then the options, `--` and `command`.
+    #[must_use]
+    pub fn bwrap_argv(&self) -> Vec<OsString> {
+        let mut v: Vec<OsString> = vec![BWRAP.into()];
+        words(
+            &mut v,
+            &[
+                "--unshare-user",
+                "--disable-userns",
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                "--unshare-cgroup",
+            ],
+        );
+        if !self.network {
+            words(&mut v, &["--unshare-net"]);
+        }
+        words(
+            &mut v,
+            &["--die-with-parent", "--new-session", "--clearenv"],
+        );
+        words(&mut v, &["--info-fd", &self.info_fd.to_string()]);
+        words(
+            &mut v,
+            &[
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--ro-bind-try",
+                "/opt",
+                "/opt",
+                "--ro-bind",
+                "/etc",
+                "/etc",
+                "--symlink",
+                "usr/bin",
+                "/bin",
+                "--symlink",
+                "usr/lib",
+                "/lib",
+                "--symlink",
+                "usr/lib",
+                "/lib64",
+                "--symlink",
+                "usr/bin",
+                "/sbin",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+            ],
+        );
+        if self.dri {
+            for node in &self.render_nodes {
+                bind(&mut v, "--dev-bind-try", node, node);
+            }
+            words(&mut v, &["--ro-bind-try", "/sys/dev/char", "/sys/dev/char"]);
+            for root in &self.pci_roots {
+                bind(&mut v, "--ro-bind-try", root, root);
+            }
+        }
+        words(
+            &mut v,
+            &["--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run"],
+        );
+        bind(&mut v, "--bind", &self.home_host, &self.home);
+        for granted in &self.granted {
+            let name = match granted.mode {
+                PathMode::Ro => "--ro-bind-try",
+                PathMode::Rw => "--bind-try",
+            };
+            bind(&mut v, name, &granted.path, &granted.path);
+        }
+        for path in &self.appearance {
+            bind(&mut v, "--ro-bind-try", path, path);
+        }
+        let rt = self.runtime_dir.as_path();
+        flag(&mut v, "--dir", &[rt.as_os_str()]);
+        flag(&mut v, "--chmod", &[OsStr::new("0700"), rt.as_os_str()]);
+        bind(
+            &mut v,
+            "--bind",
+            &self.wayland_socket,
+            &rt.join("wayland-0"),
+        );
+        bind(&mut v, "--bind", &self.proxy_socket, &rt.join("bus"));
+        if self.pulseaudio {
+            bind(
+                &mut v,
+                "--bind-try",
+                &self.pulse_socket,
+                &rt.join("pulse/native"),
+            );
+        }
+        if self.documents {
+            bind(&mut v, "--bind-try", &self.documents_dir, &rt.join("doc"));
+        }
+        if self.network {
+            words(
+                &mut v,
+                &[
+                    "--ro-bind-try",
+                    "/run/systemd/resolve",
+                    "/run/systemd/resolve",
+                ],
+            );
+        }
+        words(
+            &mut v,
+            &[
+                "--ro-bind-data",
+                &self.flatpak_info_fd.to_string(),
+                "/.flatpak-info",
+            ],
+        );
+        flag(&mut v, "--chdir", &[self.home.as_os_str()]);
+        for (name, value) in self.env() {
+            v.extend([OsString::from("--setenv"), name, value]);
+        }
+        v.push("--".into());
+        v.extend(self.command.iter().cloned());
+        v
+    }
+
+    /// The proxy: its own `bwrap` (no network, only the proxy directory and the host bus writable, the same
+    /// `/.flatpak-info`), then `xdg-dbus-proxy` with `--filter` and `proxy_rules`.
+    #[must_use]
+    pub fn proxy_argv(&self) -> Vec<OsString> {
+        let mut v: Vec<OsString> = vec![BWRAP.into()];
+        words(
+            &mut v,
+            &[
+                "--unshare-user",
+                "--disable-userns",
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                "--unshare-cgroup",
+                "--unshare-net",
+                "--die-with-parent",
+                "--new-session",
+                "--clearenv",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--symlink",
+                "usr/bin",
+                "/bin",
+                "--symlink",
+                "usr/lib",
+                "/lib",
+                "--symlink",
+                "usr/lib",
+                "/lib64",
+                "--ro-bind-try",
+                "/etc/ld.so.cache",
+                "/etc/ld.so.cache",
+            ],
+        );
+        words(
+            &mut v,
+            &[
+                "--ro-bind-data",
+                &self.proxy_flatpak_info_fd.to_string(),
+                "/.flatpak-info",
+            ],
+        );
+        bind(&mut v, "--bind", &self.proxy_dir, &self.proxy_dir);
+        bind(&mut v, "--bind", &self.session_bus, &self.session_bus);
+        v.push("--".into());
+        v.push(XDG_DBUS_PROXY.into());
+        v.push(format!("unix:path={}", self.session_bus.display()).into());
+        v.push(self.proxy_socket.clone().into_os_string());
+        v.push("--filter".into());
+        v.extend(self.proxy_rules.iter().map(OsString::from));
+        v
+    }
+}
+
+fn is_plain_name(name: &str) -> bool {
+    name.bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::file::{EXAMPLE, parse};
+
+    fn env() -> Env {
+        let mut env = Env::new(Path::new("/home/me"), Path::new("/run/user/1000"));
+        env.render_nodes = vec![PathBuf::from("/dev/dri/renderD128")];
+        env.pci_roots = vec![PathBuf::from("/sys/devices/pci0000:00")];
+        env.host_env = [
+            ("LANG", "es_ES.UTF-8"),
+            ("LC_TIME", "C"),
+            ("TERM", "xterm"),
+            ("USER", "me"),
+            ("DISPLAY", ":0"),
+            ("SSH_AUTH_SOCK", "/x"),
+            ("GNUPGHOME", "/g"),
+            ("XAUTHORITY", "/xa"),
+            ("XDG_CONFIG_HOME", "/home/me/.config"),
+            ("XDG_CURRENT_DESKTOP", "niri"),
+            ("SECRET", "no"),
+        ]
+        .map(|(n, v)| (n.to_owned(), v.to_owned()))
+        .to_vec();
+        env
+    }
+
+    fn resolved(paths: &[(&str, PathMode)]) -> ResolvedPaths {
+        ResolvedPaths {
+            home: PathBuf::from("/home/me/.local/share/calisto/homes/org.calisto.run.x"),
+            paths: paths
+                .iter()
+                .map(|(p, m)| ResolvedPath {
+                    key: (*p).to_owned(),
+                    path: PathBuf::from(p),
+                    mode: *m,
+                })
+                .collect(),
+            skipped: Vec::new(),
+        }
+    }
+
+    fn quiet() -> Profile {
+        let mut profile = parse(EXAMPLE).expect("example");
+        profile.id = "org.calisto.run.x".into();
+        profile.name = "x".into();
+        profile.exec = vec!["/usr/bin/x".into(), "--".into()];
+        profile.values.network = false;
+        profile.values.pulseaudio = false;
+        profile.values.dri = false;
+        profile.values.look = false;
+        profile.paths.clear();
+        profile.portals.clear();
+        profile.own.clear();
+        profile
+    }
+
+    fn line(argv: &[OsString]) -> String {
+        argv.iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn bwrap_argv_for_a_closed_profile() {
+        let spec = box_spec(
+            &quiet(),
+            &resolved(&[("/data/in", PathMode::Ro)]),
+            &env(),
+            "1234567890",
+        );
+        let text = line(&spec.bwrap_argv());
+        let want = "/usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc \
+--unshare-uts --unshare-cgroup --unshare-net --die-with-parent --new-session --clearenv --info-fd 4 \
+--ro-bind /usr /usr --ro-bind-try /opt /opt --ro-bind /etc /etc --symlink usr/bin /bin \
+--symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /sbin --proc /proc --dev /dev \
+--tmpfs /tmp --tmpfs /var/tmp --tmpfs /run \
+--bind /home/me/.local/share/calisto/homes/org.calisto.run.x /home/me \
+--ro-bind-try /data/in /data/in \
+--dir /run/user/1000 --chmod 0700 /run/user/1000 \
+--bind /run/user/1000/calisto/1234567890/wayland /run/user/1000/wayland-0 \
+--bind /run/user/1000/calisto/1234567890/proxy/bus /run/user/1000/bus \
+--ro-bind-data 3 /.flatpak-info --chdir /home/me \
+--setenv HOME /home/me --setenv USER me --setenv LANG es_ES.UTF-8 --setenv LC_TIME C \
+--setenv TERM xterm --setenv PATH /usr/local/bin:/usr/bin --setenv XDG_RUNTIME_DIR /run/user/1000 \
+--setenv WAYLAND_DISPLAY wayland-0 --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/run/user/1000/bus \
+--setenv XDG_CONFIG_HOME /home/me/.config --setenv XDG_CURRENT_DESKTOP niri -- /usr/bin/x --";
+        assert_eq!(text, want);
+        assert!(
+            !text.contains("/dev/dri")
+                && !text.contains("DISPLAY :0")
+                && !text.contains("SSH_AUTH")
+        );
+        assert!(!text.contains("pulse") && !text.contains("/doc") && !text.contains("resolve"));
+    }
+
+    #[test]
+    fn bwrap_argv_with_network_dri_sound_and_files() {
+        let mut profile = quiet();
+        profile.values.network = true;
+        profile.values.pulseaudio = true;
+        profile.values.dri = true;
+        profile.values.look = true;
+        profile.portals = vec![PortalKey::FileChooser];
+        let granted = resolved(&[("/data/rw", PathMode::Rw), ("/data/ro", PathMode::Ro)]);
+        let spec = box_spec(&profile, &granted, &env(), "42");
+        let argv = spec.bwrap_argv();
+        let text = line(&argv);
+        assert!(!text.contains("--unshare-net"));
+        assert!(text.contains("--dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128"));
+        assert!(!text.contains("/dev/dri/card"));
+        assert!(text.contains("--ro-bind-try /sys/dev/char /sys/dev/char"));
+        assert!(text.contains("--ro-bind-try /sys/devices/pci0000:00 /sys/devices/pci0000:00"));
+        assert!(
+            text.contains("--ro-bind-try /home/me/.config/fontconfig /home/me/.config/fontconfig")
+        );
+        assert!(text.contains("--ro-bind-try /home/me/.config/qt6ct /home/me/.config/qt6ct"));
+        assert!(
+            text.contains("--bind-try /run/user/1000/pulse/native /run/user/1000/pulse/native")
+        );
+        assert!(
+            text.contains(
+                "--bind-try /run/user/1000/doc/by-app/org.calisto.run.x /run/user/1000/doc"
+            )
+        );
+        assert!(text.contains("--ro-bind-try /run/systemd/resolve /run/systemd/resolve"));
+        assert!(text.contains("--setenv PULSE_SERVER unix:/run/user/1000/pulse/native"));
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        let home = at("--bind /home/me/.local/share/calisto/homes/org.calisto.run.x /home/me");
+        let rw = at("--bind-try /data/rw /data/rw");
+        let ro = at("--ro-bind-try /data/ro /data/ro");
+        let look = at("--ro-bind-try /home/me/.icons");
+        let runtime = at("--dir /run/user/1000");
+        assert!(home < rw && rw < ro && ro < look && look < runtime);
+        assert!(at("--tmpfs /run") < at("--ro-bind-try /run/systemd/resolve"));
+        assert!(at("--tmpfs /run") < runtime);
+        assert_eq!(argv.last(), Some(&OsString::from("--")));
+    }
+
+    #[test]
+    fn env_never_leaks_the_host() {
+        let spec = box_spec(&quiet(), &resolved(&[]), &env(), "1");
+        let names: Vec<String> = spec
+            .env()
+            .iter()
+            .map(|(n, _)| n.to_string_lossy().into_owned())
+            .collect();
+        for banned in [
+            "DISPLAY",
+            "SSH_AUTH_SOCK",
+            "GNUPGHOME",
+            "XAUTHORITY",
+            "SECRET",
+        ] {
+            assert!(!names.iter().any(|n| n == banned), "{banned}");
+        }
+        assert_eq!(names[0], "HOME");
+        assert!(names.contains(&"WAYLAND_DISPLAY".to_owned()));
+    }
+
+    #[test]
+    fn proxy_argv_golden() {
+        let mut profile = quiet();
+        profile.portals = vec![PortalKey::FileChooser, PortalKey::Screencast];
+        profile.own = vec!["org.mpris.MediaPlayer2.x".into()];
+        profile.talk = vec!["org.kde.*".into()];
+        let spec = box_spec(&profile, &resolved(&[]), &env(), "1234567890");
+        let want = "/usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc \
+--unshare-uts --unshare-cgroup --unshare-net --die-with-parent --new-session --clearenv \
+--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 \
+--ro-bind-try /etc/ld.so.cache /etc/ld.so.cache --ro-bind-data 3 /.flatpak-info \
+--bind /run/user/1000/calisto/1234567890/proxy /run/user/1000/calisto/1234567890/proxy \
+--bind /run/user/1000/bus /run/user/1000/bus -- /usr/bin/xdg-dbus-proxy \
+unix:path=/run/user/1000/bus /run/user/1000/calisto/1234567890/proxy/bus --filter \
+--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.Read*@/org/freedesktop/portal/desktop \
+--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop \
+--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.SettingChanged@/org/freedesktop/portal/desktop \
+--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Response@/org/freedesktop/portal/desktop/request/* \
+--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.*@/org/freedesktop/portal/desktop \
+--talk=org.freedesktop.portal.Documents \
+--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.*@/org/freedesktop/portal/desktop \
+--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/* \
+--own=org.mpris.MediaPlayer2.x --talk=org.kde.*";
+        assert_eq!(line(&spec.proxy_argv()), want);
+    }
+
+    #[test]
+    fn proxy_rules_golden() {
+        let mut profile = quiet();
+        assert_eq!(proxy_rules(&profile).len(), 4);
+        profile.portals = vec![
+            PortalKey::Camera,
+            PortalKey::Screenshot,
+            PortalKey::Notifications,
+            PortalKey::OpenUri,
+        ];
+        let rules = proxy_rules(&profile);
+        let desktop = "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal";
+        assert_eq!(
+            rules[4..],
+            [
+                format!("{desktop}.Camera.*@/org/freedesktop/portal/desktop"),
+                format!("{desktop}.Screenshot.*@/org/freedesktop/portal/desktop"),
+                format!("{desktop}.Notification.*@/org/freedesktop/portal/desktop"),
+                format!("{desktop}.OpenURI.*@/org/freedesktop/portal/desktop"),
+            ]
+        );
+    }
+
+    #[test]
+    fn identity_text() {
+        let mut profile = quiet();
+        assert_eq!(
+            flatpak_info(&profile, "42"),
+            "[Application]\nname=org.calisto.run.x\n\n[Instance]\ninstance-id=42\n"
+        );
+        profile.values.network = true;
+        assert!(flatpak_info(&profile, "42").ends_with("\n[Context]\nshared=network;\n"));
+        let spec = box_spec(&profile, &resolved(&[]), &env(), "4\n2/..");
+        assert_eq!(spec.instance, "4_2___");
+        assert!(!spec.flatpak_info.contains("2/"));
+        assert_eq!(
+            spec.info_file,
+            Path::new("/run/user/1000/.flatpak/4_2___/bwrapinfo.json")
+        );
+    }
+
+    #[test]
+    fn no_card_node_ever() {
+        let mut env = env();
+        env.render_nodes.push(PathBuf::from("/dev/dri/renderD129"));
+        let mut profile = quiet();
+        profile.values.dri = true;
+        let text = line(&box_spec(&profile, &resolved(&[]), &env, "1").bwrap_argv());
+        assert!(text.contains("renderD129") && !text.contains("card"));
+    }
+
+    #[test]
+    fn documents_follow_the_file_chooser() {
+        let mut profile = quiet();
+        assert!(!box_spec(&profile, &resolved(&[]), &env(), "1").documents);
+        profile.portals = vec![PortalKey::FileChooser];
+        let mut spec = box_spec(&profile, &resolved(&[]), &env(), "1");
+        assert!(spec.documents && spec.file_chooser);
+        spec.documents = false;
+        assert!(!line(&spec.bwrap_argv()).contains("/doc"));
+    }
+}

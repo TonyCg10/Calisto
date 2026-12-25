@@ -17,6 +17,7 @@ pub mod overview;
 pub mod pipewire;
 pub mod portal;
 pub mod procnet;
+pub mod profile;
 pub mod protected;
 pub mod store;
 pub mod time;
