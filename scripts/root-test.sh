@@ -95,6 +95,7 @@ s = socket.socket(socket.AF_UNIX)
 s.settimeout(1)
 s.connect("/run/systemd/resolve/io.systemd.Resolve.Monitor")
 s.sendall(b'{"method":"io.systemd.Resolve.Monitor.SubscribeQueryResults","more":true}\0')
+print("ready", flush=True)
 pending = b""
 while time.monotonic() < end:
     try:
@@ -146,7 +147,11 @@ calisto_prog_ids() {
     bpftool -j prog list 2>/dev/null | python3 -c '
 import json, sys
 names = ("on_tcp_connect", "on_udp_sendmsg", "on_udpv6_sendms", "exe_by_task", "socks_by_task")
-for prog in json.load(sys.stdin):
+try:
+    progs = json.load(sys.stdin)
+except ValueError:
+    sys.exit("root-test: bpftool -j prog list gave no JSON; the program counts read 0")
+for prog in progs:
     if str(prog.get("name", "")).startswith(names):
         print(prog["id"])'
 }
@@ -175,7 +180,8 @@ case "$hello" in
 esac
 python3 "$dir/watch.py" 9 > "$dir/monitor.txt" 2>&1 &
 watch_pid=$!
-sleep 0.5
+i=0
+while ! grep -q '^ready$' "$dir/monitor.txt" && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
 # The scope stays 2 s after the connections, so the cgroup walk (at most once a second) still finds it.
 as_user systemd-run --user --scope --quiet --unit="$fixture" \
     bash -c "(exec 3<>/dev/tcp/$lan/9) 2>/dev/null; timeout 3 bash -c \"exec 3<>/dev/tcp/$name/9\" 2>/dev/null; sleep 2" >/dev/null 2>&1
@@ -188,9 +194,13 @@ check_dest() {
     python3 -c '
 import json, sys
 which, name, lan, key, monitor = sys.argv[1:6]
-items = json.load(open(sys.argv[6]))["message"]["items"]
-by_lan = [i for i in items if lan in i["addresses"] and i["port"] == 9]
-by_name = [i for i in items if i.get("name") == name and i["port"] == 9]
+try:
+    items = json.load(open(sys.argv[6]))["message"]["items"]
+except (ValueError, KeyError, TypeError):
+    print("calistod gave no destinations snapshot")
+    sys.exit(3)
+by_lan = [i for i in items if lan in i.get("addresses", []) and i.get("port") == 9]
+by_name = [i for i in items if i.get("name") == name and i.get("port") == 9]
 if which == "lan":
     print("fixture items (LAN address, port 9):", [i["app"] for i in by_lan])
     sys.exit(0 if any(i["app"] == key for i in by_lan) else 1)
@@ -211,6 +221,7 @@ check_dest name
 case $? in
     0) pass "the fixture's connection to $name carries the name resolved gave";;
     1) fail "resolved reported $name with addresses, but no $fixture_key item carries that name" "$(cut -c1-400 "$dir/dest.json")";;
+    3) fail "get destinations failed" "$(cut -c1-400 "$dir/dest.json")";;
     *) fail "resolved's monitor reported no answer for $name, so no item can carry it" "$(head -c 400 "$dir/monitor.txt")";;
 esac
 
