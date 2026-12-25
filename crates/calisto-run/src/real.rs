@@ -10,7 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use calisto_core::profile::{Env, parse_user_dirs};
+use calisto_core::profile::Env;
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 use zbus::blocking::Connection;
@@ -19,7 +19,6 @@ use zbus::zvariant::{Fd, OwnedValue};
 use crate::{Choice, Host, Refusal, RunEnv, notice, scope, secctx};
 
 const MAX_LISTED: usize = 2048;
-const MAX_USER_DIRS: u64 = 64 * 1024;
 
 pub struct RealHost {
     env: RunEnv,
@@ -70,10 +69,7 @@ pub fn run_env_from_process() -> Option<RunEnv> {
     {
         env.session_bus = bus;
     }
-    let user_dirs = env.config_home.join("user-dirs.dirs");
-    if let Some(text) = read_bounded(&user_dirs, MAX_USER_DIRS) {
-        env.user_dirs = parse_user_dirs(&text, &home);
-    }
+    env.read_user_dirs();
     env.flatpak_ids = flatpak_ids(&[
         env.data_home.join("flatpak/app"),
         PathBuf::from("/var/lib/flatpak/app"),
@@ -86,13 +82,6 @@ pub fn run_env_from_process() -> Option<RunEnv> {
         bwrap: PathBuf::from(calisto_core::profile::boxspec::BWRAP),
         proxy: PathBuf::from(calisto_core::profile::boxspec::XDG_DBUS_PROXY),
     })
-}
-
-fn read_bounded(path: &Path, max: u64) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    (meta.is_file() && meta.len() <= max)
-        .then(|| fs::read_to_string(path).ok())
-        .flatten()
 }
 
 fn listed(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {

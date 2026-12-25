@@ -100,6 +100,14 @@ impl Env {
         }
     }
 
+    /// Fills `user_dirs` from `<config>/user-dirs.dirs`; a missing or oversized file leaves it empty.
+    pub fn read_user_dirs(&mut self) {
+        let file = self.config_home.join("user-dirs.dirs");
+        if let Some(text) = crate::fsutil::read_text_capped(&file, MAX_USER_DIRS_BYTES as u64) {
+            self.user_dirs = parse_user_dirs(&text, &self.home);
+        }
+    }
+
     /// The profile's own home on the host: `<data>/calisto/homes/<id>`.
     #[must_use]
     pub fn profile_home(&self, id: &str) -> PathBuf {

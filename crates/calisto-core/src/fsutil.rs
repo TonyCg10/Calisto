@@ -41,6 +41,12 @@ pub fn read_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A UTF-8 file of at most `cap` bytes; anything else (missing, larger, not text) is `None`.
+#[must_use]
+pub fn read_text_capped(path: &Path, cap: u64) -> Option<String> {
+    String::from_utf8(read_capped(path, cap).ok()?).ok()
+}
+
 /// `.<name>.<pid>.tmp` beside `path`: a hidden name that is no application id, so it can never be
 /// another override, and one per process, so two writers do not share it.
 fn temporary_beside(path: &Path) -> PathBuf {

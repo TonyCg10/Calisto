@@ -102,13 +102,19 @@ impl fmt::Display for ProfileError {
 
 impl std::error::Error for ProfileError {}
 
+/// The application id of profile `name`: `org.calisto.run.<name>` (P4).
+#[must_use]
+pub fn id_of(name: &str) -> String {
+    format!("{ID_PREFIX}{name}")
+}
+
 /// The profile a new application gets (I2): no network, GPU or sound, own home, the file chooser and
 /// notifications when offered, «Tu apariencia» on. The caller supplies the entry's `exec`.
 #[must_use]
 pub fn default_profile(entry: &str, name: &str, exec: Vec<String>, offered: &Offered) -> Profile {
     let wanted = [PortalKey::FileChooser, PortalKey::Notifications];
     Profile {
-        id: format!("{ID_PREFIX}{name}"),
+        id: id_of(name),
         name: name.to_owned(),
         entry: entry.to_owned(),
         exec,

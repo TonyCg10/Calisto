@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use calisto_core::profile::{
-    self, EntryError, ExecError, ID_PREFIX, Profile, ProfileError, Why, default_profile, hider,
-    menu_entry, parse_exec, render, validate_with, verdict_of_binary,
+    self, EntryError, ExecError, Profile, ProfileError, Why, default_profile, hider, menu_entry,
+    parse_exec, render, validate_with, verdict_of_binary,
 };
 use calisto_core::{FileKind, Overlay, PlanFail, ProfilePlanner};
 use calisto_proto::{
@@ -128,7 +128,7 @@ impl ProfilePlanner for SessionPlanner<'_> {
 
 fn create(env: &ProfileEnv, entry: &str, files: &mut Overlay) -> Result<(), PlanFail> {
     let name = name_of_entry(entry).ok_or(refused(Reason::InvalidTarget))?;
-    let id = format!("{ID_PREFIX}{name}");
+    let id = profile::id_of(&name);
     let system = system_entry(env, entry).ok_or(refused(Reason::InvalidTarget))?;
     let pairs = main_group(&system);
     if !is_visible_app(&pairs) {
@@ -203,7 +203,7 @@ fn edit(
 }
 
 fn remove(env: &ProfileEnv, name: &str, files: &mut Overlay) -> Result<(), PlanFail> {
-    let id = format!("{ID_PREFIX}{name}");
+    let id = profile::id_of(name);
     let profile_path = env.profile_path(name);
     let profile_text = files.read(&profile_path)?;
     let menu_path = env.menu_path(&id);

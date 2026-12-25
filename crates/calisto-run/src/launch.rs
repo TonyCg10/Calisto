@@ -104,7 +104,7 @@ fn refused(host: &mut dyn Host, args: &Args, refusal: &Refusal) -> Outcome {
     let shown = shown_command(&args.command);
     host.say(&copy::terminal_refusal(&args.name, &refusal.reason, &shown));
     let app = display_name(host, &args.name);
-    let id = format!("{}{}", profile::ID_PREFIX, args.name);
+    let id = profile::id_of(&args.name);
     match host.notify(&copy::notice_summary(&app), &refusal.reason, &id) {
         Choice::Unprofiled => exec_unprofiled(host, &args.command),
         Choice::Barita | Choice::Dismissed => Outcome::Refused,
@@ -126,18 +126,11 @@ fn display_name(host: &dyn Host, name: &str) -> String {
         .profile
         .data_home
         .join("applications")
-        .join(format!("{}{name}.desktop", profile::ID_PREFIX));
-    let Ok(file) = File::open(entry) else {
+        .join(format!("{}.desktop", profile::id_of(name)));
+    let Some(text) = calisto_core::fsutil::read_text_capped(&entry, profile::MAX_ENTRY_BYTES)
+    else {
         return name.to_owned();
     };
-    let mut text = String::new();
-    if file
-        .take(profile::MAX_ENTRY_BYTES)
-        .read_to_string(&mut text)
-        .is_err()
-    {
-        return name.to_owned();
-    }
     text.lines()
         .find_map(|l| l.strip_prefix("Name="))
         .map(str::trim)

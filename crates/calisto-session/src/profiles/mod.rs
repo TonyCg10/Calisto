@@ -14,8 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use calisto_core::profile::{Env, Offered, parse_user_dirs};
-use calisto_core::read_capped;
+use calisto_core::profile::{Env, Offered};
 use calisto_proto::is_valid_profile_name;
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
@@ -32,7 +31,6 @@ pub(crate) const MAX_PROFILES: usize = 512;
 pub(crate) const MAX_SCANNED: usize = 2048;
 /// A profile file, a desktop entry or a kept copy.
 pub(crate) const MAX_TEXT: u64 = 64 * 1024;
-const MAX_USER_DIRS: u64 = 64 * 1024;
 const TICK: Duration = Duration::from_millis(250);
 const SLOW: Duration = Duration::from_secs(5);
 
@@ -135,9 +133,7 @@ impl ProfileEnv {
         env.config_home.clone_from(&self.config_home);
         env.data_home.clone_from(&self.data_home);
         env.state_home.clone_from(&self.state_home);
-        if let Some(text) = read_text(&self.config_home.join("user-dirs.dirs"), MAX_USER_DIRS) {
-            env.user_dirs = parse_user_dirs(&text, &self.home);
-        }
+        env.read_user_dirs();
         env.flatpak_ids = self
             .installations
             .iter()
@@ -149,7 +145,7 @@ impl ProfileEnv {
 
 /// A UTF-8 file under `cap` bytes; anything else is `None`.
 pub(crate) fn read_text(path: &Path, cap: u64) -> Option<String> {
-    String::from_utf8(read_capped(path, cap).ok()?).ok()
+    calisto_core::fsutil::read_text_capped(path, cap)
 }
 
 /// The profile name an entry file gets: its stem, lowercase, every other character a dash.

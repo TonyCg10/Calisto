@@ -324,7 +324,7 @@ impl Cmd<'_> {
             .system_entry(&candidate.entry)
             .map(|path| path.display().to_string());
         let apps = self.env.applications();
-        let id = format!("{}{stem}", calisto_core::profile::ID_PREFIX);
+        let id = calisto_core::profile::id_of(stem);
         let hides = if candidate.own_entry {
             words::CREATE_HIDES_OWN
         } else {

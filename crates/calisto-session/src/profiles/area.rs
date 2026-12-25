@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use calisto_core::profile::{self, ID_PREFIX, Profile};
+use calisto_core::profile::{self, Profile};
 use calisto_core::recorded_hashes;
 use calisto_core::sha256;
 use calisto_proto::{
@@ -165,7 +165,7 @@ fn last_failure(env: &ProfileEnv, name: &str) -> Option<LastFailure> {
 
 fn item_of(facts: &Facts<'_>, name: &str) -> ProfileItem {
     let env = facts.env;
-    let id = format!("{ID_PREFIX}{name}");
+    let id = profile::id_of(name);
     let path = env.profile_path(name);
     let mut hand_edited = true;
     let mut error = None;
