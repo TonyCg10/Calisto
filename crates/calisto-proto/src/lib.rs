@@ -144,6 +144,7 @@ mod fixture_tests {
             "foo@.service",
             "a\u{0}.service",
             "a b.service",
+            ".service",
             "x.service.d",
             &long,
         ] {

@@ -135,7 +135,7 @@ pub fn valid_unit_name(name: &str) -> bool {
     name.len() <= 256
         && [".service", ".socket", ".timer"]
             .iter()
-            .any(|suffix| name.ends_with(suffix))
+            .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix))
         && !name.contains("@.")
         && name.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'\\' | b'@' | b'-')
