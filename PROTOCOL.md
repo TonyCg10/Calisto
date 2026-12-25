@@ -294,7 +294,7 @@ speak its newest.
 | F3 | Actions: `act` with `dry_run`, `undo`, area `journal`. First action kinds: edit and reset a Flatpak override, set or delete a portal permission, acknowledge a drift item |
 | F4 | Version 3 ([PROTOCOL-V3.md](PROTOCOL-V3.md)): areas `connections` and `destinations`, an `app` filter on `get` and `subscribe`, actions `connection_notify` and `destination_ack`, `listeners` with `full` attribution while `calistod` answers |
 | F5 | Areas `profiles` and `appimages`; actions to create and edit a profile and to install, update and roll back an AppImage |
-| F6 | Version 4 ([PROTOCOL-V4.md](PROTOCOL-V4.md)): actions `unit_disable`, `unit_mask`, `unit_stop` with the dependent units in the dry run, reason `protected`, `services` items with `protected_by` and `triggered_by` |
+| F6 | Version 5 ([PROTOCOL-V5.md](PROTOCOL-V5.md)): actions `unit_disable`, `unit_mask`, `unit_stop` with the dependent units in the dry run, reason `protected`, `services` items with `protected_by` and `triggered_by` |
 | F7 | Network rules on the system socket, with the confirmation window; mode `enforce` |
 | F8 | Areas `scans` and `quarantine`; actions to scan, quarantine and restore |
 

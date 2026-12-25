@@ -359,7 +359,7 @@ documentation and the package that owns its unit file), whether it starts at
 boot, what requires or wants it, and what it listens on (socket units and
 live sockets).
 
-Actions, from F6 (0.6, protocol v4): disable, mask and stop of service,
+Actions, from F6 (0.6, protocol v5): disable, mask and stop of service,
 socket and timer units, sent to systemd's manager over D-Bus with
 `AllowInteractiveAuth`; systemd asks polkit with its own actions
 (`manage-unit-files`, `manage-units`, `reload-daemon`), so Calisto gains no
