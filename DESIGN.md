@@ -108,13 +108,16 @@ Without Calisto installed the session socket does not exist; Barita shows
 | Socket and connection attribution for other users' processes | `calistod` | Needs kernel tracing |
 | Network rules (F7) | `calistod` | Needs `CAP_NET_ADMIN` |
 
-`calistod`'s unit grants `CAP_BPF` and `CAP_PERFMON` in both
-`CapabilityBoundingSet=` and `AmbientCapabilities=` (F4; `CAP_NET_ADMIN`
-arrives with F7, D13), with `NoNewPrivileges=`,
-`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=`, a system-call filter
-and write access to `/run/calisto` only (its `RuntimeDirectory=`). It opens no
-internet socket and starts no child process, reads no file from a home directory and parses nothing an
-application controls beyond kernel events and the bounded protocol line.
+`calistod`'s unit grants `CAP_BPF`, `CAP_PERFMON` and `CAP_NET_ADMIN` in both
+`CapabilityBoundingSet=` and `AmbientCapabilities=` (F4 the first two, F7 the
+third, D13), with `NoNewPrivileges=`,
+`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=`, a system-call filter,
+`RestrictAddressFamilies=AF_UNIX AF_NETLINK`, and write access to `/run/calisto`
+(its `RuntimeDirectory=`) and `/var/lib/calisto` (its `StateDirectory=`, F7)
+only. It opens no internet socket and starts no child process, reads no file
+from a home directory and parses nothing an application controls beyond kernel
+events, resolved's monitor and the bounded protocol line. It writes network
+rules over its own `NETLINK_NETFILTER` socket (D21): no `nft` child.
 
 Resolving another user's executable path needed either `CAP_SYS_PTRACE` or an
 eBPF task iterator. The F4 spike (2026-12-24, `spikes/calisto-f4/`) showed the
@@ -357,10 +360,27 @@ cannot show intent.
 
 **Blocking (F7).** Rules live in the nftables table `inet calisto`, beside
 ufw's tables and independent of them. Its base chain keeps policy `accept`
-and holds explicit drops, matched by the application's cgroup and optionally
-by destination. A new or changed rule set reverts by itself unless the person
-confirms within 60 seconds. The unit's `ExecStopPost=` deletes the table, so
-a crash or a stop ends in an open network.
+and holds explicit rejections, matched by the application's cgroup and
+optionally by destination. A new rule reverts by itself unless the person
+confirms within 60 seconds. `calistod` creates the table with `flags owner`:
+the kernel deletes it when `calistod`'s netlink socket closes, so a crash, a
+`kill -9` or a stop ends in an open network, and while `calistod` runs no other
+process can change the table (D21). There is no `ExecStopPost=`.
+
+The table holds a base chain `out` (hook output, policy `accept`) that accepts
+loopback and the never-blocked ports first, then one verdict map per cgroup
+level from the socket's cgroup to the chain of one blocked application (D31).
+Each application chain holds its rules, each with a named counter; a match
+jumps to `rej`, which answers TCP with a reset and everything else with
+`icmpx admin-prohibited` (D20). A rule names the whole network, an address or
+prefix, or a host name with or without its subdomains (D18). A name rule owns
+two address sets with timeouts, fed from resolved's monitor answers for that
+name; an answer carries no TTL, so an element lives 3600 s from its last
+answer (D17). A new cgroup of a blocked application joins its map from a
+`tp_btf/cgroup_mkdir` program before its first connection in the usual case;
+a 30 s walk of the cgroup tree catches what the ring missed. Kept rules live in
+`/var/lib/calisto/rules.json` and return at start, before the socket opens
+(D16).
 
 **Asking on each new connection** (the OpenSnitch model) holds a connection
 until a person answers. It is the feature most able to break the network, so
@@ -444,28 +464,35 @@ example `app-niri-sh-<n>.scope`).
   hook that can abort a transaction.
 - `/etc/calisto/disabled`, when present, makes `calistod` start inert: it
   serves `hello` with mode `disabled`, attaches no program and loads no rule.
-- eBPF programs only observe until F7. Their links belong to the `calistod`
-  process and are not pinned: when it exits, the kernel detaches them.
-- The network table's policy is `accept`, loopback is never matched, and a
-  rule change needs confirmation (6.6).
+- eBPF programs only observe. Their links belong to the `calistod` process
+  and are not pinned: when it exits, the kernel detaches them.
+- The network table's policy is `accept`, loopback, DNS (53, 853) and DHCP
+  (67, 68, 546, 547) are never matched, a new rule needs confirmation, and the
+  table dies with `calistod` (6.6). Three failed starts in a row start it with
+  no rule until the person resumes (D27).
 - **Protected list.** No action stops, disables, masks, isolates or blocks:
   `greetd`, `systemd-logind`, `dbus` and `dbus-broker`, `polkit`,
   `NetworkManager`, `systemd-resolved`, `systemd-journald`, `user@`, the
   compositor, the session's shell, Calisto's own units, and the processes of
-  the terminal that runs the command. The list is code with tests; a
-  configuration file can extend it and cannot shorten it.
+  the terminal that runs the command. Network rules also never name
+  `wpa_supplicant`, `iwd`, `systemd-networkd`, `systemd-timesyncd`, `chronyd`,
+  `dhcpcd`, `ModemManager` or an identity of kind `exe` (D19, D23). The list is
+  code with tests; a configuration file can extend it and cannot shorten it.
 - A sandboxed launch that fails says why and offers the unsandboxed command;
   it never fails silently.
 - Quarantine is the only automatic change, and it is a move with restore.
 
 **Undo.** Each service keeps an append-only journal: the action, its inverse
 and its state. `calisto undo <id>` and `calisto undo --all` replay inverses.
-`calisto panic` deletes the nftables table and sets a flag that makes
-`calisto-run` start applications without their profiles. Both commands work
-with the services stopped. The manual equivalents:
+`calisto panic` stops `calistod`, which takes its table with it, and as root
+writes `/etc/calisto/disabled`; without root it prints the two commands. It
+will also set a flag that makes `calisto-run` start applications without their
+profiles (F5). Both commands work with the services stopped. The person removes
+`/etc/calisto/disabled` by hand. The manual equivalents (`nft delete table inet
+calisto` is refused while its owner lives):
 
 ```sh
-sudo nft delete table inet calisto
+sudo systemctl stop calistod
 sudo systemctl disable --now calistod
 systemctl --user disable --now calisto-session
 systemctl unmask <unit>
@@ -485,7 +512,7 @@ rm ~/.local/share/applications/calisto-*.desktop
 | `$XDG_CONFIG_HOME/paru/paru.conf` | Two `[bin]` keys and `MinimumReleaseAge`, only on `calisto aur setup --write`, with a `.calisto-backup` copy; paru keeps its own clones |
 | `$XDG_RUNTIME_DIR/calisto.sock` | Session socket |
 | `/etc/calisto/calistod.toml`, `/etc/calisto/disabled` | System settings, the kill switch |
-| `/var/lib/calisto/` | Network rules, known destinations, the system journal |
+| `/var/lib/calisto/` | `rules.json` (kept network rules, 0600, at most 64 KiB, 256 rules, 64 per application; an unreadable one is renamed `rules.json.bad-<unix time>`) and `starts` (the failed-start counter); `calistod` writes nothing else |
 | `/run/calisto/calistod.sock` | System socket |
 
 Network rules sit under root's directory because root enforces them. Profiles
@@ -537,3 +564,21 @@ Approved by the author on 2026-12-24.
 | D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
 | D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |
 | D15 | What the session relays | `listeners` unchanged except display names; `connections` and `destinations` are built in the session from `calistod`'s raw area | Naming applications in `calistod`: it would read desktop files of the home and run `pacman` |
+| D16 | Rules at reboot (F7, B1) | Kept rules persist in `/var/lib/calisto/rules.json`, reapplied at start without a window; an unreadable file starts with no rule | Rules end at reboot: a password after every boot |
+| D17 | Destination whose address changes (B2) | By name, live: resolved's monitor answers feed the rule's address sets with a timeout; cached addresses join at creation | Addresses seen at creation only |
+| D18 | Subdomains (B3) | Exact name by default; subdomains on request. No domain list ships | Always subdomains |
+| D19 | Never blocked (B4) | Section 8's list plus the network services there; loopback, DNS and DHCP ports for every application. LAN destinations can be blocked | A shorter list; LAN never blocked |
+| D20 | What a blocked connection gets (B5) | Rejected at once: TCP reset, `icmpx admin-prohibited` for the rest | Silent drop: applications hang 20 to 120 s |
+| D21 | How `calistod` writes rules (B6) | In-process netlink, table with `flags owner`; the way out is `systemctl stop calistod` | Running `/usr/bin/nft`: a root child, and a table that outlives a `calistod` killed outside systemd |
+| D22 | Look of the rule editor (B7) | Barita: a block button per destination, «Cortar su red», a 60 s bar and a shell notice with «Mantener», a «Bloqueos» page; removing acts at once | A switch; a covering dialog |
+| D23 | `exe` identities (B8) | Cannot be blocked: their cgroup holds unrelated processes | A cgroup rule that cuts a whole terminal |
+| D24 | The requester's own application (B9) | Refused | Letting the shell cut itself off |
+| D25 | Removing a rule (B10) | Password, no window | A window on opening |
+| D26 | Pending changes (B11) | One at a time; a second is `busy` | Several windows at once |
+| D27 | A rule set that crashes `calistod` (B12) | Three failed starts in a row pause enforcement until the person resumes | Retrying forever |
+| D28 | Path of a change (B13) | Clients reach `calistod` through `calisto-session`, as D15; polkit asks with the shell's agent | Clients on the system socket directly |
+| D29 | The change id (B14) | Proof of intent, not a boundary: returned only to the connection that asked; the password on every add and remove is the defence | Treating the id as a secret |
+| D30 | Who decides blockability (B15) | The session sends only blockable keys; `calistod` refuses `exe:`, the protected list and loopback itself | `calistod` reading desktop entries |
+| D31 | Chain layout (B16) | One chain per blocked application, reached by cgroup through a verdict map per level | Shared sets: counters per set only |
+| D32 | A restart of `calistod` (B17) | Blocks drop until the new instance reapplies them, before its socket opens; the gap fails open | `flags persist`: breaks «a killed `calistod` leaves no table» |
+| D33 | Removing the pending rule (B18) | Allowed; it is the same as «Deshacer ya» | Making the person wait for the window |

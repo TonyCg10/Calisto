@@ -253,7 +253,8 @@ the block cannot leave them without a network.
 ### In
 
 - The table `inet calisto`, rules by cgroup and destination, the 60-second
-  confirmation with automatic revert, deletion on stop.
+  confirmation with automatic revert, deletion when `calistod` exits (the
+  table's owner flag).
 - `org.calisto.network.modify`, mode `enforce`, the rule editor in Barita,
   `calisto net`.
 - Tests in a network namespace or a virtual machine only.
@@ -269,6 +270,12 @@ the block cannot leave them without a network.
 - An unconfirmed rule reverts; a killed `calistod` leaves no table; ufw's
   rules are untouched before and after.
 - The security review runs three rounds.
+
+### Status
+
+Calisto 0.7 is built (`docs/evidence/2026-12-f7.md`): rules in `calistod`,
+protocol version 4, `calisto net` and `calisto panic`. Barita's «Bloqueos»
+(Celestina) follows. Not yet tried on the author's machine.
 
 ## F8: Antivirus (0.8)
 

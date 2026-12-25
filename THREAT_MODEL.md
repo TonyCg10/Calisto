@@ -68,7 +68,7 @@ failed, so every design choice prefers an open failure to a closed one.
 | T9 | An application records the screen or logs keys through Wayland | Sandboxed clients arrive through security-context and niri denies them the privileged protocols | Unsandboxed clients. X11 clients can observe each other |
 | T10 | An application opens the camera or microphone unnoticed | The sensor view and, from the shell, an indicator | Capture that bypasses both PipeWire and the video devices Calisto can inspect. Calisto shows use; it prevents it only inside a profile |
 | T11 | Something adds a service, a listener or an autostart entry | Drift report against the last baseline | It is a report. Calisto does not stop the change |
-| T12 | An application contacts an unexpected host | Connection view, new-destination notice, per-application block | See section 4 |
+| T12 | An application contacts an unexpected host | Connection view, new-destination notice, a rule per application on the whole network, an address or a name, rejected at once (F7) | See section 4 |
 | T13 | An installed package has a public advisory | Notice with the fixed version | Advisories the tracker lacks; AUR and Flatpak software |
 | T14 | A downloaded file carries known malware | Scan on arrival, quarantine | Anything without a signature. ClamAV's coverage of Linux threats is thin |
 | T15 | A Flatpak application holds broad static permissions | The permission view flags them and a client edits the overrides through `act`, with a dry run that warns before a broad grant and an undo for every change | An application that stops working when narrowed; the person decides |
@@ -89,9 +89,21 @@ failed, so every design choice prefers an open failure to a closed one.
   normal traffic.
 - Attribution rests on cgroups. Applications that share a cgroup share a
   verdict (DESIGN.md, section 7).
-- A process with root can remove the table or the tracing programs.
-- Blocking is a list of explicit drops over an open default. It is not an
+- A process with root can stop `calistod`, which removes the table, or detach
+  the tracing programs.
+- Blocking is a list of explicit rejections over an open default. It is not an
   allow-list firewall.
+- A name rule blocks the addresses resolved returned for that name. An
+  application that resolves names itself (DNS over HTTPS) escapes a name rule
+  until something on the machine asks resolved; a whole-network or address rule
+  still applies. DNS itself is never blocked, so a blocked application can still
+  ask names and send data inside the questions.
+- An address shared by several names (a CDN) is blocked for all of them while
+  it sits in a name rule's set, up to 3600 s after resolved last returned it.
+- A new cgroup of a blocked application joins the rule from a kernel event,
+  usually before its first connection; a connection in that gap passes. The
+  root test measures it. A restart of `calistod` opens the network until the
+  new instance reapplies the kept rules.
 
 ## 5. What Calisto does not protect against
 
@@ -125,13 +137,15 @@ The design keeps those two apart.
 
 | Surface | Risk | Mitigation |
 |---|---|---|
-| `calistod` | A flaw there is a flaw with root's capabilities | Two capabilities (`CAP_BPF`, `CAP_PERFMON`), `NoNewPrivileges`, a read-only system, no home access, a system-call filter, no internet socket, no child process, no file written; it parses kernel records and resolved's messages, both bounded |
+| `calistod` | A flaw there is a flaw with root's capabilities | Three capabilities (`CAP_BPF`, `CAP_PERFMON`, `CAP_NET_ADMIN`), `NoNewPrivileges`, a read-only system, no home access, a system-call filter, `AF_UNIX` and `AF_NETLINK` only, no internet socket, no child process; it writes only `/var/lib/calisto` and parses kernel records, netlink acknowledgements and resolved's messages, all bounded. Its netlink messages are written by hand and checked byte for byte against `nft`'s |
 | System socket | A local process sends malformed or oversized requests | One line per connection, 64 KiB bound, a 10 s read deadline, strict schema with unknown fields refused, at most 8 connections per uid and 32 in all, every request authorised |
 | systemd-resolved's monitor | Root reads a stream another service writes; a hostile answer names a host | Messages over 64 KiB are skipped; a name is kept only if it is a hostname (253 bytes, letters, digits, `_` and `-`); the stream is data for display and decides nothing |
 | polkit subject | A racing process borrows another's identity | The subject comes from the socket's pidfd, never from a bare pid |
 | eBPF programs | A flaw affects the kernel | The verifier bounds them; they only observe until F7; their links die with the process |
 | Process names in events | A process names itself to mislead | Identity comes from the cgroup and the executable, never from the command name alone; the views label which rule matched |
-| Network rules | A wrong rule cuts the network | Open default, confirmation window with automatic revert, protected list, table deleted on stop |
+| Network rules | A wrong rule cuts the network | Open default, 60 s window with automatic revert, protected list, never-blocked ports and loopback, one pending change, the table owned by `calistod` and gone when it exits, three failed starts pause enforcement, `calisto panic` |
+| Rules file | A corrupt or edited `rules.json` | Root writes it 0600 in a 0700 directory; read with bounds (64 KiB, 256 rules, 64 per application), unknown fields refused; an unreadable file is renamed and `calistod` starts with no rule |
+| Change requests | A process with the user's uid adds or confirms a rule | polkit `org.calisto.network.modify` asks for the password on every add and remove; the change id returns only to the asking connection (DESIGN D29) |
 | Session socket | Another process of the user drives Calisto | Accepted: see section 5. No request there grants more than the uid already has |
 | PKGBUILD handling | Reading one runs it | Text-only review; every makepkg call inside the sandbox |
 | Build sandbox | An escape reaches the home | bubblewrap with user, pid, ipc and uts namespaces, no session bus, no Wayland socket; an escape needs a kernel or bubblewrap flaw |
@@ -150,9 +164,9 @@ A change that breaks one of these is a defect, whatever its purpose.
 1. Nothing in the boot or login path depends on a Calisto unit.
 2. With both services stopped or removed, the network, the login and every
    application work.
-3. `calistod` holds no capability beyond the three of DESIGN.md, and none
-   before the phase that uses it: F4 holds `CAP_BPF` and `CAP_PERFMON`;
-   `CAP_NET_ADMIN` arrives with F7.
+3. `calistod` holds no capability beyond the three of DESIGN.md: `CAP_BPF`
+   and `CAP_PERFMON` since F4, `CAP_NET_ADMIN` since F7, used only for its own
+   table `inet calisto`.
 4. Root parses no file that an application, a package or a download controls.
 5. No PKGBUILD is sourced or run outside the build sandbox.
 6. The nftables table `inet calisto` is the only place Calisto writes network
