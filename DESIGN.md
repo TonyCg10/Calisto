@@ -470,12 +470,10 @@ this order and reports which rule matched:
 5. Fallback: the executable path and the package that owns it.
 
 Rule 3 needs a launcher that starts each application in its own scope.
-Celestina's shell starts applications with `setsid` today, so they share the
-shell's cgroup and fall to rule 5. A small Celestina change (F3) fixes that;
-until then per-application network rules for unsandboxed applications are
-unreliable and the views say so.
+Celestina's launcher does (`setsid -f systemd-run --user --scope`, since F3);
+an application started some other way may share a cgroup and fall to rule 5.
 
-Celestina already starts every entry in `app-<id>-<n>.scope`, so a profiled
+Celestina starts every entry in `app-<id>-<n>.scope`, so a profiled
 launch begins in `app-org.calisto.run.<name>-<n>.scope`. `calisto-run` asks the
 user manager for a transient scope and moves itself, and with it the box, into
 `app-calisto-<id>-<instance>.scope`. If that call fails the launch goes on in
