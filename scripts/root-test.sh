@@ -43,6 +43,9 @@ pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1${2:+: $2}"; fails=$((fails + 1)); }
 
 mkdir -p "$dir" && chmod 0755 "$dir"
+# The unit hides /home (ProtectHome=yes), so it runs a copy kept under /run.
+install -m 0755 -o root -g root "$bin" "$dir/calistod" || exit 1
+bin="$dir/calistod"
 cat > "$dir/ask.py" <<'PY'
 import socket, sys
 s = socket.socket(socket.AF_UNIX)
@@ -129,7 +132,10 @@ sleep 1
 before=$(programs_attached)
 [ "$before" -ge 3 ] && pass "programs attached while running ($before)" || fail "programs attached while running" "$before"
 main_pid=$(systemctl show -p MainPID --value calistod-test.service)
-kill -9 "$main_pid"
+case "$main_pid" in
+    ""|*[!0-9]*|0|1) fail "no main pid for calistod-test.service (got '$main_pid'); skipping the kill" ;;
+    *) kill -9 "$main_pid" ;;
+esac
 sleep 2
 after=$(programs_attached)
 [ "$after" -eq 0 ] && pass "no calistod program after kill -9" || fail "programs left after kill -9" "$after"
