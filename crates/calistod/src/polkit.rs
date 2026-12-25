@@ -79,7 +79,13 @@ impl Authority for PolkitAuthority {
                 });
                 let _ = tx.send(answer);
             });
-        spawned.is_ok() && rx.recv_timeout(DEADLINE).unwrap_or(false)
+        if spawned.is_err() {
+            return false;
+        }
+        rx.recv_timeout(DEADLINE).unwrap_or_else(|_| {
+            log::warn("polkit did not answer within the deadline");
+            false
+        })
     }
 }
 

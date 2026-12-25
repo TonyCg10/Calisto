@@ -20,7 +20,7 @@ set -u
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 bin="$repo_root/dist/system/calistod"
 [ -x "$bin" ] || { echo "root-test: $bin is missing; run scripts/install.sh --keep-target first" >&2; exit 1; }
-for tool in python3 bpftool resolvectl systemd-run runuser ip; do
+for tool in python3 bpftool resolvectl systemd-run setpriv getent ip; do
     command -v "$tool" >/dev/null 2>&1 || { echo "root-test: needs $tool" >&2; exit 1; }
 done
 
@@ -33,7 +33,9 @@ policy_dest=/usr/share/polkit-1/actions/org.calisto.policy
 units=""
 
 as_user() {
-    runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="/run/user/$user_id" \
+    # setpriv, not runuser: runuser opens a PAM session of its own, which polkit does not count as active.
+    setpriv --reuid="$user_id" --regid="$(id -g "$SUDO_USER")" --init-groups -- \
+        env XDG_RUNTIME_DIR="/run/user/$user_id" HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$user_id/bus" "$@"
 }
 
