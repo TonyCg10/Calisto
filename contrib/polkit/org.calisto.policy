@@ -12,4 +12,13 @@
       <allow_active>yes</allow_active>
     </defaults>
   </action>
+  <action id="org.calisto.network.modify">
+    <description>Change which applications may use the network</description>
+    <message>Authentication is required to change Calisto's network rules</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

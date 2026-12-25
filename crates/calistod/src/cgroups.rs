@@ -38,6 +38,12 @@ impl CgroupMap {
         self.paths.get(&id).map(String::as_str)
     }
 
+    /// Every cgroup with its path, from a fresh walk.
+    pub fn all(&mut self, now: Instant) -> Vec<(u64, String)> {
+        self.rebuild(now);
+        self.paths.iter().map(|(id, path)| (*id, path.clone())).collect()
+    }
+
     fn rebuild(&mut self, now: Instant) {
         let mut paths = HashMap::new();
         walk(&self.root, "", 0, &mut paths);

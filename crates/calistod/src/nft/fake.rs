@@ -141,3 +141,37 @@ impl Ruleset for FakeRuleset {
         Ok(self.hits.iter().map(|(id, n)| (*id, *n)).collect())
     }
 }
+
+/// A fake the test keeps a handle on while the enforcer owns the other.
+pub type SharedFake = std::sync::Arc<std::sync::Mutex<FakeRuleset>>;
+
+impl Ruleset for SharedFake {
+    fn create(&mut self, levels: &[u8]) -> Result<(), NftError> {
+        self.lock().map_err(|_| poisoned())?.create(levels)
+    }
+    fn add_app(&mut self, app: AppChain, rules: &[ChainRule]) -> Result<(), NftError> {
+        self.lock().map_err(|_| poisoned())?.add_app(app, rules)
+    }
+    fn remove_app(&mut self, app: AppChain) -> Result<(), NftError> {
+        self.lock().map_err(|_| poisoned())?.remove_app(app)
+    }
+    fn add_cgroup(&mut self, level: u8, cgroup: u64, app: AppChain) -> Result<(), NftError> {
+        self.lock().map_err(|_| poisoned())?.add_cgroup(level, cgroup, app)
+    }
+    fn remove_cgroup(&mut self, level: u8, cgroup: u64) -> Result<(), NftError> {
+        self.lock().map_err(|_| poisoned())?.remove_cgroup(level, cgroup)
+    }
+    fn add_addrs(&mut self, rule: RuleId, addrs: &[(IpAddr, Duration)]) -> Result<(), NftError> {
+        self.lock().map_err(|_| poisoned())?.add_addrs(rule, addrs)
+    }
+    fn counters(&mut self) -> Result<Vec<(RuleId, u64)>, NftError> {
+        self.lock().map_err(|_| poisoned())?.counters()
+    }
+}
+
+fn poisoned() -> NftError {
+    NftError {
+        op: "fake lock",
+        errno: 0,
+    }
+}

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use calisto_core::netrule::{IpNet, RuleId};
 
-pub use fake::{Call, FakeRuleset};
+pub use fake::{Call, FakeRuleset, SharedFake};
 pub use ruleset::NetlinkRuleset;
 
 pub const TABLE: &str = "calisto";

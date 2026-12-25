@@ -16,8 +16,9 @@ calisto-proto = { path = "../calisto-proto" }
 calisto-core = { path = "../calisto-core" }
 serde.workspace = true
 serde_json.workspace = true
-# rustix "net": the NETLINK_NETFILTER socket that owns the table inet calisto, without unsafe (spec 6.2).
-rustix = { workspace = true, features = ["net"] }
+# rustix "net": the NETLINK_NETFILTER socket that owns the table inet calisto, without unsafe (spec 6.2);
+# "rand": getrandom for the 128-bit change ids.
+rustix = { workspace = true, features = ["net", "rand"] }
 aya.workspace = true
 nix.workspace = true
 # zbus: blocking system-bus call to polkit's CheckAuthorization.

@@ -1,4 +1,5 @@
-//! The service loop's state: stores, caches, memory and subscribers. One thread owns all of it.
+//! The service loop's state: stores, caches, memory, subscribers and the network rules. One thread owns all
+//! of it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -17,9 +18,10 @@ use calisto_proto::{
 use serde_json::Value;
 
 use crate::cgroups::CgroupMap;
+use crate::enforce::{self, ChangeId, Enforcer, NetError};
 use crate::exes::ExeCache;
 use crate::loader::Kernel;
-use crate::socket::{Command, Line, Queue, VERSION};
+use crate::socket::{Command, Line, NetRequest, Queue, VERSION};
 
 const NAME_CACHE: usize = 16_384;
 const PUBLISH_EVERY: Duration = Duration::from_millis(500);
@@ -36,6 +38,15 @@ const MAX_DEFERRED: usize = 512;
 /// Where connections go whose executable could not be named exactly.
 const UNRESOLVED_KEY: &str = "exe:unresolved";
 const MAX_PROC_CGROUP_BYTES: u64 = 4096;
+/// The cgroup walk that drops elements of gone cgroups and catches any the tracepoint missed.
+const WALK_EVERY: Duration = Duration::from_secs(30);
+
+/// The network side calistod starts with.
+pub enum Net {
+    Enforce(Enforcer),
+    /// No rule can be enforced; the area `net_rules` is unavailable for this reason.
+    Off(String),
+}
 
 /// What the service needs from outside, so tests can replace each piece.
 pub struct Paths {
@@ -68,6 +79,9 @@ struct Pending {
 pub struct Service {
     kernel: Option<Box<dyn Kernel>>,
     mode: Mode,
+    net: Option<Enforcer>,
+    net_rules: AreaStore,
+    last_walk: Option<Instant>,
     destinations: AreaStore,
     listeners: AreaStore,
     memory: Memory,
@@ -105,11 +119,24 @@ impl Service {
     pub fn new(
         kernel: Result<Box<dyn Kernel>, String>,
         disabled: bool,
+        net: Net,
         release: &str,
         paths: &Paths,
     ) -> Self {
         let mut destinations = AreaStore::new(Area::Destinations);
         let mut listeners = AreaStore::new(Area::Listeners);
+        let mut net_rules = AreaStore::new(Area::NetRules);
+        let net = match net {
+            _ if disabled => {
+                net_rules.set_disabled();
+                None
+            }
+            Net::Off(reason) => {
+                net_rules.set_unavailable(&reason);
+                None
+            }
+            Net::Enforce(enforcer) => Some(enforcer),
+        };
         let mut mode = Mode::Observe;
         let mut kernel = kernel;
         if disabled {
@@ -139,6 +166,9 @@ impl Service {
         let mut service = Service {
             kernel,
             mode,
+            net,
+            net_rules,
+            last_walk: None,
             destinations,
             listeners,
             memory: Memory::new(Limits::default()),
@@ -166,6 +196,7 @@ impl Service {
         match area {
             Area::Destinations => Some(&self.destinations),
             Area::Listeners => Some(&self.listeners),
+            Area::NetRules => Some(&self.net_rules),
             _ => None,
         }
     }
@@ -186,8 +217,11 @@ impl Service {
             service: "calistod".to_owned(),
             calisto_version: env!("CARGO_PKG_VERSION").to_owned(),
             supported_versions: vec![VERSION],
-            mode: self.mode,
-            areas: [Area::Destinations, Area::Listeners]
+            mode: match &self.net {
+                Some(net) if self.mode != Mode::Disabled && net.enforcing() => Mode::Enforce,
+                _ => self.mode,
+            },
+            areas: [Area::Destinations, Area::Listeners, Area::NetRules]
                 .into_iter()
                 .filter_map(|area| Some((area, self.store(area)?.status())))
                 .collect::<BTreeMap<_, _>>(),
@@ -196,6 +230,9 @@ impl Service {
     }
 
     pub fn add_names(&mut self, pairs: Vec<(std::net::IpAddr, String)>) {
+        if let Some(net) = self.net.as_mut() {
+            net.on_answers(&pairs, Instant::now());
+        }
         for (address, name) in pairs {
             self.names.insert(address, &name);
         }
@@ -242,7 +279,100 @@ impl Service {
                 });
             }
             Command::Drop(id) => self.subscribers.retain(|s| s.id != id),
+            Command::Net {
+                request,
+                requester,
+                reply,
+            } => {
+                let message = self.net_request(request, requester.as_deref(), now);
+                let _ = reply.send(message);
+            }
         }
+    }
+
+    /// One network rule request, answered at once (the password was asked in the connection thread).
+    fn net_request(&mut self, request: NetRequest, requester: Option<&str>, now: Instant) -> Message {
+        let Some(net) = self.net.as_mut() else {
+            let reason = match self.net_rules.status().reason {
+                Some(reason) => reason,
+                None => "network rules are disabled".to_owned(),
+            };
+            return net_error(NetError::Unavailable(reason));
+        };
+        let fresh = || change_id().ok_or_else(|| NetError::Unavailable("no random source".to_owned()));
+        let result = match request {
+            NetRequest::Add { app, dest } => enforce::dest_of(dest.as_ref()).and_then(|dest| {
+                net.add(&app, dest, requester, fresh()?, now)
+                    .map(|(change, rule)| (Some(change), Some(rule.to_string())))
+            }),
+            NetRequest::Remove { id } => net.remove(&id).map(|()| (None, None)),
+            NetRequest::Keep { change } => net.keep(&change).map(|()| (None, None)),
+            NetRequest::Revert { change } => net.revert(&change).map(|()| (None, None)),
+            NetRequest::Resume => fresh()
+                .and_then(|id| net.resume(id, now))
+                .map(|c| (Some(c), None)),
+        };
+        match result {
+            Ok((change, rule)) => {
+                self.walk_cgroups(now);
+                if let (Some(net), Some(rule)) = (self.net.as_mut(), rule.as_deref()) {
+                    let cached: Vec<(std::net::IpAddr, String)> = self
+                        .names
+                        .pairs()
+                        .map(|(a, n)| (a, n.to_owned()))
+                        .collect();
+                    if let Ok(id) = rule.parse() {
+                        net.feed(id, &cached, now);
+                    }
+                }
+                self.publish_net(now, crate::daemon::unix_now());
+                Message::NetResult { change, rule }
+            }
+            Err(error) => net_error(error),
+        }
+    }
+
+    /// Hands the enforcer every cgroup (forcing a walk): elements for blocked ones, none for gone ones.
+    fn walk_cgroups(&mut self, now: Instant) {
+        self.last_walk = Some(now);
+        let Some(net) = self.net.as_mut() else {
+            return;
+        };
+        if net.blocked_apps().is_empty() && !net.has_elements() {
+            return;
+        }
+        let all = self.cgroups.all(now);
+        net.track(&all);
+    }
+
+    fn publish_net(&mut self, now: Instant, unix: u64) {
+        let Some(net) = self.net.as_mut() else {
+            return;
+        };
+        net.dirty = false;
+        let status = net.area_status();
+        let message = if status.state == AreaState::Unavailable {
+            if !self
+                .net_rules
+                .set_unavailable(status.reason.as_deref().unwrap_or("unavailable"))
+            {
+                return;
+            }
+            status_message(&self.net_rules, Area::NetRules)
+        } else {
+            let items = net.items(now, unix);
+            self.net_rules.set_detail(status.detail.as_deref());
+            match self.net_rules.replace(to_entries(&items)) {
+                Replaced::Unchanged => return,
+                Replaced::Fresh => self.net_rules.snapshot(),
+                Replaced::Changes(changes) => Message::Changes {
+                    area: Area::NetRules,
+                    revision: self.net_rules.revision(),
+                    changes,
+                },
+            }
+        };
+        self.broadcast(Area::NetRules, &message);
     }
 
     /// Items of `destinations` with the application's unit and executable filled in.
@@ -426,6 +556,10 @@ impl Service {
         if self.cgroup_app.len() < MAX_CGROUP_APPS {
             self.cgroup_app.insert(event.cgroup, key.clone());
         }
+        // Backup of the tracker: a blocked identity's cgroup seen connecting before its element.
+        if let (Some(net), Some(path)) = (self.net.as_mut(), cgroup.as_deref()) {
+            net.on_cgroup(event.cgroup, path);
+        }
         let dest = Dest {
             name: self.names.get(event.addr).map(str::to_owned),
             port: event.port,
@@ -547,8 +681,40 @@ impl Service {
         }
     }
 
-    /// One pass of the loop: events, loopback counts, publishes, waiting `get`s.
+    /// New cgroups from the tracepoint: a scope is named by its last component alone, anything else by
+    /// its walked path.
+    fn collect_cgroups(&mut self, now: Instant) {
+        let Some(kernel) = self.kernel.as_mut() else {
+            return;
+        };
+        let events = kernel.cgroup_events();
+        let Some(net) = self.net.as_mut() else {
+            return;
+        };
+        if events.is_empty() || net.blocked_apps().is_empty() {
+            return;
+        }
+        for event in events {
+            if event.name.ends_with(".scope") {
+                net.on_new_scope(event.cgroup, event.level, &event.name);
+            } else if let Some(path) = self.cgroups.path_of(event.cgroup, now) {
+                net.on_cgroup(event.cgroup, path);
+            }
+        }
+    }
+
+    /// One pass of the loop: events, new cgroups, network rules, loopback counts, publishes, waiting `get`s.
     pub fn tick(&mut self, now: Instant, unix: u64) {
+        self.collect_cgroups(now);
+        if let Some(net) = self.net.as_mut() {
+            net.tick(now);
+        }
+        if Self::due(&mut self.last_walk, now, WALK_EVERY) {
+            self.walk_cgroups(now);
+        }
+        if self.net.as_ref().is_some_and(|n| n.dirty) {
+            self.publish_net(now, unix);
+        }
         let events = self.kernel.as_mut().map(|k| k.events()).unwrap_or_default();
         let mut batch = std::mem::take(&mut self.deferred);
         batch.extend(events.into_iter().map(|event| (event, now)));
@@ -588,7 +754,31 @@ impl Service {
     }
 }
 
-fn read_proc_cgroup(proc_root: &std::path::Path, tgid: u32) -> Option<String> {
+/// 128 random bits for a change id; `None` without the kernel's generator, and the change is refused.
+fn change_id() -> Option<ChangeId> {
+    let mut id = [0u8; 16];
+    match rustix::rand::getrandom(&mut id, rustix::rand::GetRandomFlags::empty()) {
+        Ok(16) => Some(id),
+        _ => None,
+    }
+}
+
+fn net_error(error: NetError) -> Message {
+    use calisto_proto::{ErrorCode, ProtocolError};
+    Message::Error(match error {
+        NetError::Refused(refusal) => {
+            ProtocolError::refused(refusal.code(), format!("refused: {}", refusal.code()))
+        }
+        NetError::Busy => ProtocolError::new(ErrorCode::Busy, "a change is waiting to be kept"),
+        NetError::NoChange => {
+            ProtocolError::new(ErrorCode::InvalidRequest, "no open change has this id")
+        }
+        NetError::Unavailable(reason) => ProtocolError::new(ErrorCode::Unavailable, reason),
+        NetError::Invalid(reason) => ProtocolError::new(ErrorCode::InvalidRequest, reason),
+    })
+}
+
+pub(crate) fn read_proc_cgroup(proc_root: &std::path::Path, tgid: u32) -> Option<String> {
     let mut text = String::new();
     File::open(proc_root.join(tgid.to_string()).join("cgroup"))
         .ok()?
@@ -611,6 +801,10 @@ mod tests {
     use super::*;
     use crate::loader::FakeKernel;
     use crate::testutil::TempDir;
+
+    fn off() -> Net {
+        Net::Off("no CAP_NET_ADMIN".to_owned())
+    }
 
     fn paths(tmp: &TempDir) -> Paths {
         Paths {
@@ -672,7 +866,7 @@ mod tests {
         let tmp = TempDir::new("svc");
         let mut kernel = FakeKernel::default();
         kernel.sock_list = vec![listening(9)];
-        let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
+        let mut service = Service::new(Ok(Box::new(kernel)), false, off(), "7.3.9", &paths(&tmp));
         let now = Instant::now();
         let message = get(&mut service, Area::Destinations, None, now);
         let Message::Error(error) = message else {
@@ -693,7 +887,7 @@ mod tests {
         let tmp = TempDir::new("svc");
         let mut kernel = FakeKernel::default();
         kernel.attached_list = vec!["udp_sendmsg", "udpv6_sendmsg"];
-        let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
+        let mut service = Service::new(Ok(Box::new(kernel)), false, off(), "7.3.9", &paths(&tmp));
         let message = get(&mut service, Area::Destinations, None, Instant::now());
         let Message::Error(error) = message else {
             panic!("{message:?}")
@@ -708,6 +902,7 @@ mod tests {
         let mut service = Service::new(
             Err("built without the kernel programs".into()),
             false,
+            off(),
             "7.3.9",
             &paths(&tmp),
         );
@@ -729,7 +924,7 @@ mod tests {
         let mut kernel = FakeKernel::default();
         kernel.attached_list = vec!["tcp_connect"];
         // A kernel handed to a disabled service is dropped unused.
-        let mut service = Service::new(Ok(Box::new(kernel)), true, "7.3.9", &paths(&tmp));
+        let mut service = Service::new(Ok(Box::new(kernel)), true, off(), "7.3.9", &paths(&tmp));
         let h = hello(&mut service);
         assert_eq!(h.mode, Mode::Disabled);
         assert!(h.areas.values().all(|s| s.state == AreaState::Disabled));
@@ -746,7 +941,7 @@ mod tests {
             &["curl", "bin", "usr", "/"],
             "93.184.216.34",
         )];
-        let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
+        let mut service = Service::new(Ok(Box::new(kernel)), false, off(), "7.3.9", &paths(&tmp));
         service.add_names(vec![(
             "93.184.216.34".parse::<IpAddr>().unwrap(),
             "example.com".into(),
@@ -791,7 +986,7 @@ mod tests {
                 path: "/usr/bin/wget".into(),
             },
         ];
-        let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
+        let mut service = Service::new(Ok(Box::new(kernel)), false, off(), "7.3.9", &paths(&tmp));
         let now = Instant::now();
         service.tick(now, 1_000);
         let now = now + DEFER_FOR;
@@ -818,7 +1013,7 @@ mod tests {
         let tmp = TempDir::new("svc");
         let mut kernel = FakeKernel::default();
         kernel.attached_list = vec!["tcp_connect"];
-        let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
+        let mut service = Service::new(Ok(Box::new(kernel)), false, off(), "7.3.9", &paths(&tmp));
         let (queue, lines) = Queue::channel(8);
         let now = Instant::now();
         service.handle(
@@ -836,4 +1031,86 @@ mod tests {
         service.handle(Command::Drop(1), now);
         assert!(service.subscribers.is_empty());
     }
+
+    fn net(service: &mut Service, request: NetRequest, requester: Option<&str>, now: Instant) -> Message {
+        let (reply, wait) = mpsc::channel();
+        service.handle(
+            Command::Net {
+                request,
+                requester: requester.map(str::to_owned),
+                reply,
+            },
+            now,
+        );
+        wait.try_recv().expect("answered")
+    }
+
+    #[test]
+    fn without_net_admin_the_mode_is_observe() {
+        let tmp = TempDir::new("svc");
+        let mut service = Service::new(Ok(Box::new(FakeKernel::default())), false, off(), "7.3.9", &paths(&tmp));
+        let h = hello(&mut service);
+        assert_eq!(h.mode, Mode::Observe);
+        let rules = &h.areas[&Area::NetRules];
+        assert_eq!(rules.state, AreaState::Unavailable);
+        assert_eq!(rules.reason.as_deref(), Some("no CAP_NET_ADMIN"));
+        let now = Instant::now();
+        let reply = net(&mut service, NetRequest::Resume, None, now);
+        assert!(matches!(reply, Message::Error(e) if e.code == ErrorCode::Unavailable && e.message == "no CAP_NET_ADMIN"));
+        // The kill switch wins over everything.
+        let mut service = Service::new(Ok(Box::new(FakeKernel::default())), true, off(), "7.3.9", &paths(&tmp));
+        assert_eq!(hello(&mut service).areas[&Area::NetRules].state, AreaState::Disabled);
+    }
+
+    #[test]
+    fn a_rule_request_goes_through_the_service_and_publishes() {
+        use std::sync::{Arc as StdArc, Mutex};
+
+        use crate::nft::{Call, FakeRuleset, SharedFake};
+
+        let tmp = TempDir::new("svc");
+        std::fs::create_dir_all(tmp.path().join("cgroup/user.slice/app-firefox-3.scope")).unwrap();
+        let table: SharedFake = StdArc::new(Mutex::new(FakeRuleset::default()));
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let now = Instant::now();
+        let enforcer = Enforcer::start(Box::new(StdArc::clone(&table)), &state, now);
+        let mut service = Service::new(
+            Ok(Box::new(FakeKernel::default())),
+            false,
+            Net::Enforce(enforcer),
+            "7.3.9",
+            &paths(&tmp),
+        );
+        assert_eq!(hello(&mut service).mode, Mode::Enforce);
+        let add = NetRequest::Add {
+            app: "desktop:firefox".into(),
+            dest: None,
+        };
+        let reply = net(&mut service, add.clone(), Some("desktop:firefox"), now);
+        assert!(matches!(&reply, Message::Error(e) if e.reason.as_deref() == Some("self")), "{reply:?}");
+        let reply = net(&mut service, add, Some("unit:user:calisto-session.service"), now);
+        let Message::NetResult { change: Some(change), rule: Some(rule) } = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(rule, "n1");
+        assert_eq!(change.len(), 32);
+        // The walk found the running scope at once.
+        let calls = table.lock().unwrap().calls.clone();
+        assert!(calls.iter().any(|c| matches!(c, Call::AddCgroup(2, _, _))), "{calls:?}");
+        let message = get(&mut service, Area::NetRules, None, now);
+        let Message::Snapshot { items, .. } = message else {
+            panic!("{message:?}")
+        };
+        assert_eq!(items.len(), 2, "the rule and the pending item");
+        let reply = net(&mut service, NetRequest::Keep { change }, None, now);
+        assert!(matches!(reply, Message::NetResult { change: None, rule: None }));
+        let addr = NetRequest::Add {
+            app: "desktop:firefox".into(),
+            dest: Some(calisto_proto::RuleDest::Addr(calisto_proto::AddrDest { addr: "nope".into() })),
+        };
+        let reply = net(&mut service, addr, None, now);
+        assert!(matches!(reply, Message::Error(e) if e.code == ErrorCode::InvalidRequest));
+    }
 }
+

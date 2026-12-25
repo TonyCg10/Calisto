@@ -1,0 +1,61 @@
+//! Name feeder: resolver answers for a name rule's name become elements of its address sets, each with a
+//! timeout (spec 6.4). resolved's monitor carries no TTL (C0), so every element lives 3600 s.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use calisto_core::net::canonical;
+use calisto_core::netrule::{Dest, RuleId, element_timeout, name_matches};
+
+use super::Enforcer;
+use crate::log;
+
+impl Enforcer {
+    /// Answers from resolved's monitor: `(address, question name)`.
+    pub fn on_answers(&mut self, pairs: &[(IpAddr, String)], now: Instant) {
+        let ids: Vec<RuleId> = self
+            .rules
+            .iter()
+            .filter(|r| matches!(r.dest, Dest::Name { .. }))
+            .map(|r| r.id)
+            .collect();
+        for id in ids {
+            self.feed(id, pairs, now);
+        }
+    }
+
+    /// Feeds one rule; used at creation with the addresses the name cache already holds.
+    pub fn feed(&mut self, id: RuleId, pairs: &[(IpAddr, String)], now: Instant) {
+        if !self.enforcing() {
+            return;
+        }
+        let Some((name, subdomains)) = self.rules.iter().find(|r| r.id == id).and_then(|r| match &r.dest {
+            Dest::Name { name, subdomains } => Some((name.clone(), *subdomains)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let timeout: Duration = element_timeout(None);
+        let mut wanted: BTreeMap<IpAddr, Duration> = BTreeMap::new();
+        for (addr, answer) in pairs {
+            if name_matches(&name, subdomains, answer) {
+                wanted.insert(canonical(*addr), timeout);
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        let addrs: Vec<(IpAddr, Duration)> = wanted.into_iter().collect();
+        match self.ruleset.add_addrs(id, &addrs) {
+            Ok(()) => {
+                let known = self.addrs.entry(id).or_default();
+                for (addr, timeout) in addrs {
+                    known.insert(addr, now + timeout);
+                }
+                self.dirty = true;
+            }
+            Err(e) => log::warn(&format!("feeding {id}: {e}")),
+        }
+    }
+}
