@@ -165,7 +165,7 @@ directory, and applies the rules:
 
 Each warning names the rule, the file, the line and the matched text. A
 serious warning needs the package base typed; mild ones need `s`; no terminal
-refuses. Unchanged approved content passes silently, without the RPC call.
+refuses and leaves the review for a window (below). Unchanged approved content passes silently, without the RPC call.
 Offline, the maintainer and stale rules say "no comprobado".
 
 **The approval** is for exact content: SHA-256 over the sorted
@@ -238,6 +238,33 @@ approval for that content. After the build the wrapper reviews the union of the
 kept paths and a fresh list. A kept path that is missing, or is not a regular
 file, exits 2, except a `<pkgbase>-debug` package makepkg did not make. A kept
 path that exists is reviewed whoever created it.
+
+**Without a terminal.** A gate that would ask and has no terminal (paru run by
+a window, not by a person at a shell) judges the package as usual, writes a
+pending review and exits `3`. The review is
+`$XDG_STATE_HOME/calisto/aur/pending/<pkgbase>.json`, mode 0600, written like
+`approvals.json` (lock, private temporary file, rename): package base,
+version, package directory, content hash, the report (rules, file, line,
+matched text, severity), source hosts with the new ones marked, maintainer and
+time. There is one per package base, a newer run replaces it, at most 64 are
+kept and those older than 7 days are dropped. The same happens after the
+build when a privileged payload kind is new and there is no terminal: a
+pending review of kind `payload` records the kinds, and the wrapper exits `2`
+as before. A client reads them in the area `aur_pending` and answers with
+the actions `aur_approve` and `aur_reject` (PROTOCOL-V4.md). Calisto
+recomputes the content hash of the package directory and refuses with
+`changed` when it differs; a report with a serious warning needs the package
+base typed, as on the terminal. The approval written is the one the terminal
+writes (`network_in_build` stays as it was: only `calisto aur allow-network`
+sets it); a `payload` review adds its kinds to the approval of the same
+content. Both actions are journaled, the approval log names the origin
+(`ventana`, or `terminal` for `calisto aur approve`), and undo removes the
+approval and puts the review back. Paru then runs again and passes silently.
+
+`calisto aur pending` lists the pending reviews (`--json` for the items of
+the area); `calisto aur approve <pkgbase>` shows one, asks with the prompts
+above and approves through the same action, so the terminal path works
+without paru running.
 
 `calisto aur review <dir>` prints the same report and changes nothing;
 `calisto aur status` and the area `reviews` list foreign packages by package

@@ -211,20 +211,20 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
 }
 
 /// Takes from an overview what a peer at `version` must not see: `connections` below v3,
-/// `antivirus` below v4.
+/// `antivirus` below v5.
 fn strip_overview_item(version: u32, item: &mut Value) {
     if let Some(object) = item.as_object_mut() {
         if version < 3 {
             object.remove("connections");
         }
-        if version < 4 {
+        if version < 5 {
             object.remove("antivirus");
         }
     }
 }
 
 fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    if version >= 4 || area != Area::Overview {
+    if version >= 5 || area != Area::Overview {
         return;
     }
     for item in items {
@@ -283,7 +283,7 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            if version < 4 && *area == Area::Overview {
+            if version < 5 && *area == Area::Overview {
                 for change in &mut changes {
                     if let Change::Upsert { item, .. } = change {
                         strip_overview_item(version, item);
@@ -1077,6 +1077,7 @@ mod tests {
         };
         assert_eq!(keys(2), ["drift", "key"]);
         assert_eq!(keys(3), ["connections", "drift", "key"]);
-        assert_eq!(keys(4), ["antivirus", "connections", "drift", "key"]);
+        assert_eq!(keys(4), ["connections", "drift", "key"]);
+        assert_eq!(keys(5), ["antivirus", "connections", "drift", "key"]);
     }
 }

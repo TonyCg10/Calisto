@@ -1,4 +1,4 @@
-//! The `quarantine` area (protocol v4): quarantined, held and gone files and the exemptions, re-read when they change.
+//! The `quarantine` area (protocol v5): quarantined, held and gone files and the exemptions, re-read when they change.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -185,7 +185,7 @@ mod tests {
         let mut stream = connect(&service);
         send_at(
             &mut stream,
-            4,
+            5,
             Request::Subscribe {
                 areas: vec![Area::Quarantine],
                 app: None,

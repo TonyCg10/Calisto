@@ -140,7 +140,7 @@ pub struct OverviewItem {
     )]
     #[allow(clippy::option_option)] // absent, null and present are three wire states
     pub connections: Option<Option<OverviewConnections>>,
-    /// Protocol v4 only: absent below it, `Some(None)` (`null`) while not ready.
+    /// Protocol v5 only: absent below it, `Some(None)` (`null`) while not ready.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -15,6 +15,7 @@ use crate::scan::jobs::{CountOnly, Jobs, OnFound};
 use crate::scan::move_::Quarantiner;
 
 pub mod advisories;
+pub mod aur_pending;
 pub mod calistod;
 pub mod connections;
 pub mod drift;
@@ -46,6 +47,7 @@ impl std::error::Error for SourceError {}
 /// source is reported `unavailable` rather than left `starting`.
 #[must_use]
 pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
+    let state = crate::state_dir();
     let link = calistod::Link::new(calistod::socket_path(), calistod::Backoff::default());
     // permissions: flatpak (installed apps, overrides) and portal (permission store)
     // sensors:     PipeWire clients, v4l2 devices
@@ -54,6 +56,7 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
     // vulnerabilities: advisories (security tracker, arch-audit-style matching)
     // drift:       baseline and setuid scan
     // reviews:     foreign packages against the AUR approval record
+    // aur_pending: reviews the gate left for a window
     // connections, destinations: calistod's raw destinations, named and marked
     // scans:       the antivirus engine, watched folders, jobs and history
     // quarantine:  files moved by the antivirus, held detections, exemptions
@@ -75,6 +78,7 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(connections::DestinationsSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
+        Box::new(aur_pending::AurPendingSource::new(state.as_deref())),
         Box::new(scans::ScansSource::with_found(
             Jobs::new(config.antivirus.enabled),
             found,

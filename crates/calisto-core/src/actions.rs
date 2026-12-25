@@ -5,11 +5,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use calisto_proto::{
-    Action, ActionResult, Bus, BusPolicy, DriftItem, Effect, EntryState, Permission, Reason,
-    ResultStatus, Warning,
+    Action, ActionResult, Bus, BusPolicy, DriftItem, Effect, EntryState, PendingKind,
+    PendingReview, PendingSeverity, Permission, Reason, ResultStatus, Warning,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::aur::{Approval, PayloadKind, RuleId, valid_pkgbase};
 use crate::drift::{acks_path, peek_state, read_acks, write_acks, write_state};
 use crate::flatpak::{KeyFile, effective, is_broad, is_valid_app_id, parse_keyfile, without_mode};
 use crate::flatpak_edit::{OverrideDoc, mode_str, validate_field};
@@ -33,10 +34,13 @@ const MAX_PORTAL_APPS: usize = 256;
 const MAX_PORTAL_TEXT_BYTES: usize = 1024;
 /// An ack of every new destination of one application holds at most as many keys as it keeps.
 const MAX_KNOWN_KEYS: usize = 4096;
+/// Files one approval keeps a hash of (`calisto-aur` stops at 512).
+const MAX_AUR_FILES: usize = 512;
+const MAX_TYPED_BYTES: usize = 128;
 const NEW_FILE_MODE: u32 = 0o644;
 const NEW_DIR_MODE: u32 = 0o755;
 
-/// Where the antivirus keeps what the actions of protocol v4 change. Empty paths mean "not available":
+/// Where the antivirus keeps what the actions of protocol v5 change. Empty paths mean "not available":
 /// those actions are refused.
 #[derive(Debug, Clone, Default)]
 pub struct ScanRoots {
@@ -104,8 +108,47 @@ pub trait KnownStore {
     fn revert(&self, undo: &KnownUndo);
 }
 
+/// What hashing a package directory gives, as `calisto aur gate` computes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirState {
+    /// Path to SHA-256 of each file.
+    pub files: BTreeMap<String, String>,
+    /// The content hash over `files`.
+    pub content: String,
+    pub commit: Option<String>,
+}
+
+/// The AUR approval record and the pending reviews the protocol v4 actions change. Only
+/// `calisto-session` holds them; a service without a store refuses both actions.
+pub trait AurStore {
+    fn pending(&self, pkgbase: &str) -> Option<PendingReview>;
+    fn approval(&self, pkgbase: &str) -> Option<Approval>;
+    /// Hashes the package directory. `Reason::Changed` when it is gone or unreadable as a package.
+    ///
+    /// # Errors
+    /// The directory cannot be hashed.
+    fn read_dir(&self, dir: &str) -> Result<DirState, Reason>;
+    /// Puts the approval of a package base (`None` removes it).
+    ///
+    /// # Errors
+    /// The record cannot be written.
+    fn set_approval(&self, pkgbase: &str, approval: Option<&Approval>) -> Result<(), Reason>;
+    /// # Errors
+    /// The pending review cannot be removed.
+    fn drop_pending(&self, pkgbase: &str) -> Result<(), Reason>;
+    /// Writes the review back unless a newer one of the same package base is there.
+    ///
+    /// # Errors
+    /// The review cannot be written.
+    fn restore_pending(&self, review: &PendingReview) -> Result<(), Reason>;
+}
+
 /// The portal permission store. An absent id is an empty map.
 pub trait PortalStore {
+    /// The AUR approval record and pending reviews, when this service keeps them.
+    fn aur(&self) -> Option<&dyn AurStore> {
+        None
+    }
     /// The known-destination state, when this service keeps one.
     fn known(&self) -> Option<&dyn KnownStore> {
         None
@@ -222,6 +265,19 @@ pub(crate) enum JEffect {
         path: String,
         before: bool,
         after: bool,
+    },
+    /// The approval of a package base, whole before and after (`None` = no approval).
+    AurApproval {
+        pkgbase: String,
+        before: Option<Box<Approval>>,
+        after: Option<Box<Approval>>,
+    },
+    /// A pending review taken away by the change; `reversed` is set on the record of an undo,
+    /// which puts it back.
+    AurPending {
+        pkgbase: String,
+        review: PendingReview,
+        reversed: bool,
     },
 }
 
@@ -345,10 +401,33 @@ impl JEffect {
                 before,
                 after,
             },
+            JEffect::AurApproval {
+                pkgbase,
+                before,
+                after,
+            } => {
+                let shown = after.or(before).map(|a| *a).unwrap_or_default();
+                Effect::AurApproval {
+                    pkgbase,
+                    version: shown.version,
+                    accepted: shown
+                        .accepted
+                        .iter()
+                        .map(|r| r.as_str().to_owned())
+                        .collect(),
+                    payload: shown
+                        .payload
+                        .iter()
+                        .map(|k| k.as_str().to_owned())
+                        .collect(),
+                }
+            }
+            JEffect::AurPending { pkgbase, .. } => Effect::AurPending { pkgbase },
         }
     }
 
     /// The same change run the other way.
+    #[allow(clippy::too_many_lines)] // one arm per effect kind
     pub(crate) fn swapped(&self) -> JEffect {
         match self.clone() {
             JEffect::Override {
@@ -441,6 +520,24 @@ impl JEffect {
                 before: after,
                 after: before,
             },
+            JEffect::AurApproval {
+                pkgbase,
+                before,
+                after,
+            } => JEffect::AurApproval {
+                pkgbase,
+                before: after,
+                after: before,
+            },
+            JEffect::AurPending {
+                pkgbase,
+                review,
+                reversed,
+            } => JEffect::AurPending {
+                pkgbase,
+                review,
+                reversed: !reversed,
+            },
         }
     }
 
@@ -482,6 +579,14 @@ impl JEffect {
             JEffect::PortalId { before, after, .. } => {
                 *before = None;
                 *after = None;
+            }
+            JEffect::AurApproval { before, after, .. } => {
+                *before = None;
+                *after = None;
+            }
+            JEffect::AurPending { review, .. } => {
+                review.warnings.clear();
+                review.hosts.clear();
             }
             JEffect::Drift { .. }
             | JEffect::Known { .. }
@@ -554,6 +659,20 @@ impl JEffect {
                         .all(|entry| entry.as_ref().is_none_or(allow_entry_ok))
             }
             JEffect::ScanPath { path, .. } => plain_path(path),
+            JEffect::AurApproval {
+                pkgbase,
+                before,
+                after,
+            } => {
+                valid_pkgbase(pkgbase)
+                    && [before, after].iter().all(|a| {
+                        a.as_ref()
+                            .is_none_or(|a| a.pkgbase == *pkgbase && a.files.len() <= MAX_AUR_FILES)
+                    })
+            }
+            JEffect::AurPending {
+                pkgbase, review, ..
+            } => valid_pkgbase(pkgbase) && review.pkgbase == *pkgbase && review.key == *pkgbase,
         }
     }
 }
@@ -629,6 +748,13 @@ fn allow_entry_ok(entry: &AllowEntry) -> bool {
             .all(|s| s.len() <= 4096)
 }
 
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn validate(action: &Action) -> Result<(), Reason> {
     let ok = match action {
         Action::FlatpakEntry {
@@ -680,6 +806,19 @@ fn validate(action: &Action) -> Result<(), Reason> {
             is_hex64(sha256) && valid_signature(signature)
         }
         Action::ScanPathAdd { path } | Action::ScanPathRemove { path } => plain_path(path),
+        Action::AurApprove {
+            pkgbase,
+            content_hash,
+            typed,
+        } => {
+            valid_pkgbase(pkgbase)
+                && valid_hash(content_hash)
+                && typed.as_ref().is_none_or(|t| t.len() <= MAX_TYPED_BYTES)
+        }
+        Action::AurReject {
+            pkgbase,
+            content_hash,
+        } => valid_pkgbase(pkgbase) && valid_hash(content_hash),
     };
     if ok {
         Ok(())
@@ -823,8 +962,6 @@ pub(crate) fn matches(
             before,
             after,
         } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
-        // The store reverts what is still there and leaves what left the set, so it always holds.
-        JEffect::Known { .. } => Ok(true),
         JEffect::Quarantine {
             id,
             path,
@@ -854,6 +991,17 @@ pub(crate) fn matches(
         } => {
             let added = peek_added(&roots.scan.paths).contains(&PathBuf::from(path));
             Ok(added == *side.pick(before, after))
+        }
+        // The store reverts what is still there and leaves what left the set, and a review is put
+        // back only when nothing newer took its place: both always hold.
+        JEffect::Known { .. } | JEffect::AurPending { .. } => Ok(true),
+        JEffect::AurApproval {
+            pkgbase,
+            before,
+            after,
+        } => {
+            let store = portal.aur().ok_or(Reason::InvalidTarget)?;
+            Ok(store.approval(pkgbase).as_ref() == side.pick(before, after).as_deref())
         }
         JEffect::Drift {
             key, after_acked, ..
@@ -912,6 +1060,7 @@ fn apply_scan_path(roots: &Roots, path: &str, present: bool) -> Result<(), Reaso
     save_added(&roots.scan.paths, &added).map_err(|_| Reason::Io)
 }
 
+#[allow(clippy::too_many_lines)] // one arm per effect kind
 fn apply(
     effect: &JEffect,
     side: Side,
@@ -995,6 +1144,33 @@ fn apply(
             before,
             after,
         } => apply_scan_path(roots, path, *side.pick(before, after)),
+        JEffect::AurApproval {
+            pkgbase,
+            before,
+            after,
+        } => {
+            let store = portal.aur().ok_or(Reason::InvalidTarget)?;
+            store.set_approval(pkgbase, side.pick(before, after).as_deref())
+        }
+        JEffect::AurPending {
+            pkgbase,
+            review,
+            reversed,
+        } => {
+            let store = portal.aur().ok_or(Reason::InvalidTarget)?;
+            // Forward is the action itself, which takes the review away; backward puts it back.
+            if *reversed == (side == Side::After) {
+                store.restore_pending(review)
+            } else if store
+                .pending(pkgbase)
+                .is_none_or(|now| now.content_hash == review.content_hash)
+            {
+                // A newer review of other content, written meanwhile, is not the one answered.
+                store.drop_pending(pkgbase)
+            } else {
+                Ok(())
+            }
+        }
         JEffect::Known { undo, on, reversed } => {
             let store = portal.known().ok_or(Reason::InvalidTarget)?;
             // Forward is the action itself; backward is its undo.
@@ -1102,6 +1278,7 @@ struct Planner<'a> {
     drift: Option<DriftSim>,
     drift_effects: Vec<JEffect>,
     known_effects: Vec<JEffect>,
+    aur_effects: Vec<JEffect>,
     broad: bool,
     /// Ids a batch touched, and ids it wiped whole: the two never mix in one batch.
     portal_touched: BTreeSet<(String, String)>,
@@ -1115,6 +1292,7 @@ impl<'a> Planner<'a> {
             roots,
             portal,
             now,
+            aur_effects: Vec::new(),
             quarantine_effects: Vec::new(),
             quarantine_ids: BTreeSet::new(),
             allow: None,
@@ -1200,6 +1378,71 @@ impl<'a> Planner<'a> {
             self.grants.insert(key.clone(), grants);
         }
         Ok(self.grants.entry(key).or_default())
+    }
+
+    /// The pending review of `pkgbase` that the person looked at (`content_hash`), once per batch.
+    fn aur_pending(&self, pkgbase: &str, content_hash: &str) -> Result<PendingReview, Fail> {
+        let store = self.portal.aur().ok_or(refused(Reason::InvalidTarget))?;
+        let already = self
+            .aur_effects
+            .iter()
+            .any(|e| matches!(e, JEffect::AurPending { pkgbase: other, .. } if other == pkgbase));
+        if already {
+            return Err(refused(Reason::InvalidTarget));
+        }
+        let pending = store.pending(pkgbase).ok_or(refused(Reason::NotPending))?;
+        if pending.content_hash != content_hash {
+            return Err(refused(Reason::Changed));
+        }
+        Ok(pending)
+    }
+
+    /// The approval the terminal would write for the pending review, after the checks the terminal
+    /// makes: the package is the one reviewed, and a serious report has its name typed.
+    fn aur_approve(
+        &mut self,
+        pkgbase: &str,
+        content_hash: &str,
+        typed: Option<&str>,
+    ) -> Result<(), Fail> {
+        let pending = self.aur_pending(pkgbase, content_hash)?;
+        let store = self.portal.aur().ok_or(refused(Reason::InvalidTarget))?;
+        let dir = store.read_dir(&pending.dir).map_err(|reason| {
+            if reason == Reason::Changed {
+                refused(reason)
+            } else {
+                failed(reason)
+            }
+        })?;
+        if dir.content != pending.content_hash {
+            return Err(refused(Reason::Changed));
+        }
+        // A host list cut at 32 would write a smaller approval than the terminal does.
+        if pending.hosts_more > 0 {
+            return Err(refused(Reason::InvalidTarget));
+        }
+        // A report cut at 32 warnings may have hidden a serious one.
+        let serious = pending.warnings_more > 0
+            || pending
+                .warnings
+                .iter()
+                .any(|w| w.severity == PendingSeverity::Serious);
+        if serious && typed != Some(pkgbase) {
+            return Err(refused(Reason::TypedMismatch));
+        }
+        let previous = store.approval(pkgbase);
+        let after = approval_of(&pending, dir, previous.as_ref(), self.now)?;
+        self.aur_effects.push(JEffect::AurApproval {
+            pkgbase: pkgbase.to_owned(),
+            before: previous.map(Box::new),
+            after: Some(Box::new(after)),
+        });
+        self.aur_effects.push(JEffect::AurPending {
+            pkgbase: pkgbase.to_owned(),
+            review: pending,
+            reversed: false,
+        });
+        Ok(())
     }
 
     /// What a v3 action would change in the known destinations; an unknown application is refused.
@@ -1419,6 +1662,22 @@ impl<'a> Planner<'a> {
                     after_acked: true,
                 });
             }
+            Action::AurApprove {
+                pkgbase,
+                content_hash,
+                typed,
+            } => self.aur_approve(pkgbase, content_hash, typed.as_deref())?,
+            Action::AurReject {
+                pkgbase,
+                content_hash,
+            } => {
+                let pending = self.aur_pending(pkgbase, content_hash)?;
+                self.aur_effects.push(JEffect::AurPending {
+                    pkgbase: pkgbase.clone(),
+                    review: pending,
+                    reversed: false,
+                });
+            }
             Action::ConnectionNotify { app, on } => {
                 let undo = self.known_peek(action, app)?;
                 if let Some(undo) = undo {
@@ -1521,6 +1780,7 @@ impl<'a> Planner<'a> {
         if let Some(sim) = &self.scan_paths {
             effects.extend(path_effects(sim));
         }
+        effects.extend(self.aur_effects);
         let portal_effects = effects
             .iter()
             .filter(|e| matches!(e, JEffect::Portal { .. } | JEffect::PortalId { .. }))
@@ -1584,6 +1844,71 @@ fn path_effects(sim: &PathSim) -> Vec<JEffect> {
             after,
         })
         .collect()
+}
+
+fn parse_word<T: serde::de::DeserializeOwned>(word: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(word.to_owned())).ok()
+}
+
+/// The approval record `pending` leads to. A `gate` review writes what a terminal review writes
+/// (rules accepted, hosts, maintainer, version; `network_in_build` and the payload kinds stay as
+/// the earlier approval had them). A `payload` review adds its kinds to the approval of the same
+/// content; without one it has nothing to add to.
+fn approval_of(
+    pending: &PendingReview,
+    dir: DirState,
+    previous: Option<&Approval>,
+    now: &str,
+) -> Result<Approval, Fail> {
+    match pending.kind {
+        PendingKind::Gate => {
+            let accepted: Option<BTreeSet<RuleId>> = pending
+                .warnings
+                .iter()
+                .map(|w| parse_word::<RuleId>(&w.rule))
+                .collect();
+            Ok(Approval {
+                pkgbase: pending.pkgbase.clone(),
+                content: dir.content,
+                commit: dir.commit,
+                version: pending.version.clone(),
+                approved_at: now.to_owned(),
+                maintainer: pending.maintainer.clone(),
+                hosts: pending
+                    .hosts
+                    .iter()
+                    .map(|h| h.name.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                accepted: accepted
+                    .ok_or(refused(Reason::InvalidTarget))?
+                    .into_iter()
+                    .collect(),
+                network_in_build: previous.is_some_and(|p| p.network_in_build),
+                payload: previous.map(|p| p.payload.clone()).unwrap_or_default(),
+                files: dir.files,
+                packagelist: Vec::new(),
+            })
+        }
+        PendingKind::Payload => {
+            let mut approval = previous
+                .filter(|p| p.content == pending.content_hash)
+                .cloned()
+                .ok_or(refused(Reason::Changed))?;
+            let kinds: Option<Vec<PayloadKind>> = pending
+                .payload_kinds
+                .iter()
+                .map(|k| parse_word(k))
+                .collect();
+            approval
+                .payload
+                .extend(kinds.ok_or(refused(Reason::InvalidTarget))?);
+            approval.payload.sort();
+            approval.payload.dedup();
+            Ok(approval)
+        }
+    }
 }
 
 fn plan(
@@ -2955,6 +3280,387 @@ mod tests {
             );
             let empty = run(&[ack(Some(&[]))], false, &f.roots, &with, NOW);
             assert_eq!(empty.reason, Some(Reason::InvalidTarget));
+        }
+    }
+
+    mod aur {
+        use std::cell::RefCell;
+
+        use calisto_proto::{PendingHost, PendingWarning};
+
+        use super::*;
+
+        const HASH: &str = "3f786850e387550fdab836ed7e6dc881de23001b3f786850e387550fdab836ed";
+        const DIR: &str = "/home/u/.cache/paru/clone/toy";
+
+        /// The approval record, the pending reviews and the package directories, in memory.
+        #[derive(Default)]
+        struct Store {
+            approvals: RefCell<BTreeMap<String, Approval>>,
+            pending: RefCell<BTreeMap<String, PendingReview>>,
+            /// What hashing `DIR` gives now.
+            dir: RefCell<Option<DirState>>,
+        }
+
+        impl AurStore for Store {
+            fn pending(&self, pkgbase: &str) -> Option<PendingReview> {
+                self.pending.borrow().get(pkgbase).cloned()
+            }
+            fn approval(&self, pkgbase: &str) -> Option<Approval> {
+                self.approvals.borrow().get(pkgbase).cloned()
+            }
+            fn read_dir(&self, dir: &str) -> Result<DirState, Reason> {
+                assert_eq!(dir, DIR);
+                self.dir.borrow().clone().ok_or(Reason::Changed)
+            }
+            fn set_approval(
+                &self,
+                pkgbase: &str,
+                approval: Option<&Approval>,
+            ) -> Result<(), Reason> {
+                let mut all = self.approvals.borrow_mut();
+                match approval {
+                    Some(a) => all.insert(pkgbase.to_owned(), a.clone()),
+                    None => all.remove(pkgbase),
+                };
+                Ok(())
+            }
+            fn drop_pending(&self, pkgbase: &str) -> Result<(), Reason> {
+                self.pending.borrow_mut().remove(pkgbase);
+                Ok(())
+            }
+            fn restore_pending(&self, review: &PendingReview) -> Result<(), Reason> {
+                self.pending
+                    .borrow_mut()
+                    .entry(review.pkgbase.clone())
+                    .or_insert_with(|| review.clone());
+                Ok(())
+            }
+        }
+
+        struct WithAur<'a>(&'a FakePortal, Option<&'a Store>);
+
+        impl PortalStore for WithAur<'_> {
+            fn aur(&self) -> Option<&dyn AurStore> {
+                self.1.map(|s| s as &dyn AurStore)
+            }
+            fn lookup(&self, t: &str, i: &str) -> Result<BTreeMap<String, Vec<String>>, Reason> {
+                self.0.lookup(t, i)
+            }
+            fn set(&self, t: &str, i: &str, a: &str, v: &[String]) -> Result<(), Reason> {
+                self.0.set(t, i, a, v)
+            }
+            fn delete(&self, t: &str, i: &str, a: &str) -> Result<(), Reason> {
+                self.0.delete(t, i, a)
+            }
+        }
+
+        fn review(severity: PendingSeverity) -> PendingReview {
+            PendingReview {
+                key: "toy".to_owned(),
+                pkgbase: "toy".to_owned(),
+                version: "1.0-1".to_owned(),
+                kind: PendingKind::Gate,
+                dir: DIR.to_owned(),
+                content_hash: HASH.to_owned(),
+                warnings: vec![PendingWarning {
+                    rule: if severity == PendingSeverity::Serious {
+                        "network_after_fetch"
+                    } else {
+                        "first_review"
+                    }
+                    .to_owned(),
+                    severity,
+                    file: None,
+                    line: None,
+                    text: "curl x".to_owned(),
+                }],
+                warnings_more: 0,
+                hosts: vec![PendingHost {
+                    name: "example.org".to_owned(),
+                    new: true,
+                }],
+                hosts_more: 0,
+                payload_kinds: Vec::new(),
+                maintainer: Some("alice".to_owned()),
+                created: NOW.to_owned(),
+            }
+        }
+
+        fn store_with(review: PendingReview) -> Store {
+            let store = Store::default();
+            *store.dir.borrow_mut() = Some(DirState {
+                files: [("PKGBUILD".to_owned(), "ab".repeat(32))].into(),
+                content: review.content_hash.clone(),
+                commit: Some("c0ffee".to_owned()),
+            });
+            store.pending.borrow_mut().insert("toy".to_owned(), review);
+            store
+        }
+
+        fn approve(typed: Option<&str>) -> Action {
+            Action::AurApprove {
+                pkgbase: "toy".to_owned(),
+                content_hash: HASH.to_owned(),
+                typed: typed.map(str::to_owned),
+            }
+        }
+
+        fn reject() -> Action {
+            Action::AurReject {
+                pkgbase: "toy".to_owned(),
+                content_hash: HASH.to_owned(),
+            }
+        }
+
+        fn refusal(r: &ActionResult) -> Option<Reason> {
+            assert_eq!(r.status, ResultStatus::Refused, "{r:?}");
+            r.reason
+        }
+
+        #[test]
+        fn mild_needs_no_typed_name() {
+            let f = Fixture::new("aur");
+            let store = store_with(review(PendingSeverity::Mild));
+            let portal = WithAur(&f.portal, Some(&store));
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            assert_eq!(r.status, ResultStatus::Applied, "{r:?}");
+            let approval = store.approval("toy").unwrap();
+            assert_eq!(approval.version, "1.0-1");
+            assert_eq!(approval.content, HASH);
+            assert_eq!(approval.commit.as_deref(), Some("c0ffee"));
+            assert_eq!(approval.hosts, ["example.org"]);
+            assert_eq!(approval.accepted, [RuleId::FirstReview]);
+            assert_eq!(approval.maintainer.as_deref(), Some("alice"));
+            assert_eq!(approval.approved_at, NOW);
+            assert!(!approval.network_in_build);
+            assert!(store.pending("toy").is_none());
+            assert_eq!(r.effects.len(), 2);
+        }
+
+        #[test]
+        fn serious_needs_typed_name() {
+            let f = Fixture::new("aur");
+            let store = store_with(review(PendingSeverity::Serious));
+            let portal = WithAur(&f.portal, Some(&store));
+            for typed in [None, Some(""), Some("other"), Some("Toy")] {
+                let r = run(&[approve(typed)], false, &f.roots, &portal, NOW);
+                assert_eq!(refusal(&r), Some(Reason::TypedMismatch), "{typed:?}");
+            }
+            assert!(store.approval("toy").is_none());
+            assert!(store.pending("toy").is_some());
+            let r = run(&[approve(Some("toy"))], false, &f.roots, &portal, NOW);
+            assert_eq!(r.status, ResultStatus::Applied, "{r:?}");
+            let approval = store.approval("toy").unwrap();
+            assert_eq!(approval.accepted, [RuleId::NetworkAfterFetch]);
+            // The terminal sets `network_in_build` for this rule; a window never does.
+            assert!(!approval.network_in_build);
+            // A report cut at 32 warnings may have hidden a serious one.
+            let mut cut = review(PendingSeverity::Mild);
+            cut.warnings_more = 3;
+            let store = store_with(cut);
+            let portal = WithAur(&f.portal, Some(&store));
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::TypedMismatch));
+        }
+
+        #[test]
+        fn approve_refuses_on_hash_mismatch() {
+            let f = Fixture::new("aur");
+            let store = store_with(review(PendingSeverity::Mild));
+            let portal = WithAur(&f.portal, Some(&store));
+            // The package changed on disk after the review was written.
+            store.dir.borrow_mut().as_mut().unwrap().content = "0".repeat(64);
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::Changed));
+            // The person looked at another version than the one pending.
+            store.dir.borrow_mut().as_mut().unwrap().content = HASH.to_owned();
+            let other = Action::AurApprove {
+                pkgbase: "toy".to_owned(),
+                content_hash: "1".repeat(64),
+                typed: None,
+            };
+            let r = run(&[other], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::Changed));
+            // The directory is gone.
+            *store.dir.borrow_mut() = None;
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::Changed));
+            assert!(store.approval("toy").is_none());
+            assert!(store.pending("toy").is_some());
+            assert!(crate::journal::list(&f.roots).is_empty());
+        }
+
+        #[test]
+        fn nothing_pending_or_no_store_is_refused() {
+            let f = Fixture::new("aur");
+            let store = Store::default();
+            let portal = WithAur(&f.portal, Some(&store));
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::NotPending));
+            let r = run(&[reject()], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::NotPending));
+            let none = WithAur(&f.portal, None);
+            let r = run(&[approve(None)], false, &f.roots, &none, NOW);
+            assert_eq!(refusal(&r), Some(Reason::InvalidTarget));
+            // The same package twice in one batch.
+            let store = store_with(review(PendingSeverity::Mild));
+            let portal = WithAur(&f.portal, Some(&store));
+            let r = run(&[approve(None), reject()], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::InvalidTarget));
+            // A hash that is not 64 hex digits never reaches the store.
+            let bad = Action::AurReject {
+                pkgbase: "toy".to_owned(),
+                content_hash: "xyz".to_owned(),
+            };
+            let r = run(&[bad], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::InvalidTarget));
+        }
+
+        #[test]
+        fn undo_removes_the_approval() {
+            let f = Fixture::new("aur");
+            let store = store_with(review(PendingSeverity::Mild));
+            let portal = WithAur(&f.portal, Some(&store));
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            let id = r.undo_id.unwrap();
+            assert!(store.approval("toy").is_some());
+            let undone = crate::journal::undo(&id, &f.roots, &portal, NOW);
+            assert_eq!(undone.status, ResultStatus::Applied, "{undone:?}");
+            assert!(store.approval("toy").is_none());
+            // The review is back for another look.
+            assert_eq!(store.pending("toy").unwrap().content_hash, HASH);
+            // An approval written over the first one in the meantime is left alone.
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            let id = r.undo_id.unwrap();
+            store.approvals.borrow_mut().get_mut("toy").unwrap().version = "9-9".to_owned();
+            let refused = crate::journal::undo(&id, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&refused), Some(Reason::ChangedSince));
+            assert_eq!(store.approval("toy").unwrap().version, "9-9");
+            // Without the store an undo writes nothing.
+            let none = WithAur(&f.portal, None);
+            let refused = crate::journal::undo(&id, &f.roots, &none, NOW);
+            assert_eq!(refusal(&refused), Some(Reason::InvalidTarget));
+        }
+
+        #[test]
+        fn undo_restores_the_earlier_approval() {
+            let f = Fixture::new("aur");
+            let store = store_with(review(PendingSeverity::Mild));
+            let earlier = Approval {
+                pkgbase: "toy".to_owned(),
+                version: "0.9-1".to_owned(),
+                content: "9".repeat(64),
+                network_in_build: true,
+                payload: vec![PayloadKind::Setuid],
+                ..Approval::default()
+            };
+            store
+                .approvals
+                .borrow_mut()
+                .insert("toy".to_owned(), earlier.clone());
+            let portal = WithAur(&f.portal, Some(&store));
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            let approval = store.approval("toy").unwrap();
+            // What a terminal review keeps from the earlier approval.
+            assert!(approval.network_in_build);
+            assert_eq!(approval.payload, [PayloadKind::Setuid]);
+            assert_eq!(approval.version, "1.0-1");
+            let undone = crate::journal::undo(&r.undo_id.unwrap(), &f.roots, &portal, NOW);
+            assert_eq!(undone.status, ResultStatus::Applied, "{undone:?}");
+            assert_eq!(store.approval("toy").unwrap(), earlier);
+        }
+
+        #[test]
+        fn payload_review_adds_kinds_to_the_approval_of_the_same_content() {
+            let f = Fixture::new("aur");
+            let mut pending = review(PendingSeverity::Mild);
+            pending.kind = PendingKind::Payload;
+            pending.warnings.clear();
+            pending.payload_kinds = vec!["systemd_unit".to_owned(), "setuid".to_owned()];
+            let store = store_with(pending);
+            let portal = WithAur(&f.portal, Some(&store));
+            // No approval yet: nothing to add the kinds to.
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            assert_eq!(refusal(&r), Some(Reason::Changed));
+            store.approvals.borrow_mut().insert(
+                "toy".to_owned(),
+                Approval {
+                    pkgbase: "toy".to_owned(),
+                    version: "1.0-1".to_owned(),
+                    content: HASH.to_owned(),
+                    payload: vec![PayloadKind::Polkit],
+                    ..Approval::default()
+                },
+            );
+            let r = run(&[approve(None)], false, &f.roots, &portal, NOW);
+            assert_eq!(r.status, ResultStatus::Applied, "{r:?}");
+            let approval = store.approval("toy").unwrap();
+            assert_eq!(
+                approval.payload,
+                [
+                    PayloadKind::Setuid,
+                    PayloadKind::SystemdUnit,
+                    PayloadKind::Polkit
+                ]
+            );
+            assert_eq!(approval.content, HASH);
+            assert!(store.pending("toy").is_none());
+        }
+
+        #[test]
+        fn reject_removes_pending_only() {
+            let f = Fixture::new("aur");
+            let store = store_with(review(PendingSeverity::Serious));
+            let earlier = Approval {
+                pkgbase: "toy".to_owned(),
+                version: "0.9-1".to_owned(),
+                ..Approval::default()
+            };
+            store
+                .approvals
+                .borrow_mut()
+                .insert("toy".to_owned(), earlier.clone());
+            let portal = WithAur(&f.portal, Some(&store));
+            let r = run(&[reject()], false, &f.roots, &portal, NOW);
+            assert_eq!(r.status, ResultStatus::Applied, "{r:?}");
+            assert!(store.pending("toy").is_none());
+            assert_eq!(store.approval("toy").unwrap(), earlier);
+            assert_eq!(
+                r.effects,
+                [Effect::AurPending {
+                    pkgbase: "toy".to_owned()
+                }]
+            );
+            assert_eq!(crate::journal::list(&f.roots).len(), 1);
+        }
+
+        #[test]
+        fn dry_run_writes_nothing() {
+            let f = Fixture::new("aur");
+            let store = store_with(review(PendingSeverity::Mild));
+            let portal = WithAur(&f.portal, Some(&store));
+            let before = f.tree();
+            for action in [approve(None), reject()] {
+                let r = run(&[action], true, &f.roots, &portal, NOW);
+                assert_eq!(r.status, ResultStatus::Applied, "{r:?}");
+                assert!(r.dry_run && r.undo_id.is_none());
+                assert!(!r.effects.is_empty());
+            }
+            assert!(store.approval("toy").is_none());
+            assert!(store.pending("toy").is_some());
+            assert_eq!(f.tree(), before);
+            assert!(!f.roots.journal.exists());
+            let dry = run(&[approve(None)], true, &f.roots, &portal, NOW);
+            assert_eq!(
+                dry.effects[0],
+                Effect::AurApproval {
+                    pkgbase: "toy".to_owned(),
+                    version: "1.0-1".to_owned(),
+                    accepted: vec!["first_review".to_owned()],
+                    payload: Vec::new(),
+                }
+            );
         }
     }
 }

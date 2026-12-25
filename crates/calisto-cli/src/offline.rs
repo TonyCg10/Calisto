@@ -95,7 +95,10 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         }
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
-        Area::Connections | Area::Destinations => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
+        // `calisto aur pending` reads the pending directory itself.
+        Area::Connections | Area::Destinations | Area::AurPending => {
+            Err(crate::views::REASON_SESSION_DOWN.to_owned())
+        }
     }
 }
 
@@ -143,4 +146,69 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         actions: Vec::new(),
     };
     (overview, hello, parts)
+}
+
+/// The permission store plus the AUR record: what `calisto undo` and `calisto aur approve` act
+/// through with the service stopped.
+pub struct CliPortal {
+    dbus: calisto_session::DbusPortalStore,
+    aur: calisto_session::sources::aur_pending::SessionAur,
+}
+
+impl CliPortal {
+    pub fn new(state_dir: &std::path::Path) -> CliPortal {
+        CliPortal {
+            dbus: calisto_session::DbusPortalStore::default(),
+            aur: calisto_session::sources::aur_pending::SessionAur::new(state_dir),
+        }
+    }
+
+    pub fn aur_store(&self) -> &calisto_session::sources::aur_pending::SessionAur {
+        &self.aur
+    }
+}
+
+impl calisto_core::PortalStore for CliPortal {
+    fn aur(&self) -> Option<&dyn calisto_core::AurStore> {
+        Some(&self.aur)
+    }
+
+    fn id_state(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<calisto_core::IdState>, calisto_proto::Reason> {
+        self.dbus.id_state(table, id)
+    }
+
+    fn put(
+        &self,
+        table: &str,
+        id: &str,
+        state: &calisto_core::IdState,
+    ) -> Result<(), calisto_proto::Reason> {
+        self.dbus.put(table, id, state)
+    }
+
+    fn lookup(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>, calisto_proto::Reason> {
+        self.dbus.lookup(table, id)
+    }
+
+    fn set(
+        &self,
+        table: &str,
+        id: &str,
+        app: &str,
+        value: &[String],
+    ) -> Result<(), calisto_proto::Reason> {
+        self.dbus.set(table, id, app, value)
+    }
+
+    fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), calisto_proto::Reason> {
+        self.dbus.delete(table, id, app)
+    }
 }

@@ -273,7 +273,7 @@ the block cannot leave them without a network.
 ## F8: Antivirus (0.8)
 
 **Status:** Calisto's part built on branch `f8-antivirus` (`docs/evidence/2026-12-f8.md`), not merged; protocol
-version 4 until F6's version is numbered. Barita's pages are delivery E2 in Celestina.
+version 5 (extends the v4 AUR window approval of main b446abf; F6 is expected to merge first as v5 and F8 then as v6, fixed at merge). Barita's pages are delivery E2 in Celestina.
 
 ### Outcome
 

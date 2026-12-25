@@ -1,4 +1,4 @@
-//! The `scans` area (protocol v4): the antivirus engine's state, the watched folders, the job in flight and the scan history.
+//! The `scans` area (protocol v5): the antivirus engine's state, the watched folders, the job in flight and the scan history.
 
 use std::path::PathBuf;
 use std::thread::{self, JoinHandle};

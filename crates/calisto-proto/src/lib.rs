@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v4: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v5: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -10,6 +10,7 @@ mod items;
 mod journal_item;
 mod message;
 mod net_item;
+mod pending_item;
 mod scan_item;
 mod text;
 
@@ -37,6 +38,7 @@ pub use items::{
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
 pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
 pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
+pub use pending_item::{PendingHost, PendingKind, PendingReview, PendingSeverity, PendingWarning};
 pub use scan_item::{
     AllowEntry, AllowItem, EngineState, QuarantineItem, QuarantineState, ScanDaily, ScanEngineItem,
     ScanHistoryItem, ScanJob, ScanKind, ScanWhat, Signatures, WatchKind, WatchedPath,
@@ -45,14 +47,14 @@ pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4];
-pub const LATEST_VERSION: u32 = 4;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5];
+pub const LATEST_VERSION: u32 = 5;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Keys in one `destination_ack`.
 pub const MAX_ACK_KEYS: usize = 64;
 pub const MAX_ACTIONS: usize = 64;
-/// Bytes of a path in a `scan` request or a scan-path action (protocol v4).
+/// Bytes of a path in a `scan` request or a scan-path action (protocol v5).
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Bounds of the `flatpak` area (PROTOCOL-V2.md): list entries and `raw` bytes.
 pub const MAX_FLATPAK_LIST: usize = 256;
@@ -88,6 +90,10 @@ mod fixture_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v4")
     }
 
+    fn fixture_dir_v5() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v5")
+    }
+
     fn typed_round_trip(area: Area, item: &Value) {
         fn go<T: Item + serde::de::DeserializeOwned>(item: &Value) {
             let typed: T = serde_json::from_value(item.clone()).expect("typed item");
@@ -116,6 +122,7 @@ mod fixture_tests {
                 go::<AllowItem>(item);
             }
             Area::Quarantine => go::<QuarantineItem>(item),
+            Area::AurPending => go::<PendingReview>(item),
         }
     }
 
@@ -136,156 +143,21 @@ mod fixture_tests {
 
     #[test]
     fn v4_fixtures_round_trip() {
-        assert_eq!(round_trip_dir(&fixture_dir_v4()), 7);
+        assert_eq!(round_trip_dir(&fixture_dir_v4()), 5);
     }
 
     #[test]
-    fn v1_to_v3_hellos_list_no_v4_area_or_kind() {
+    fn v5_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v5()), 7);
+    }
+
+    #[test]
+    fn v1_to_v3_hellos_list_no_later_area_or_action() {
         for (dir, version) in [
             (fixture_dir(), 1),
             (fixture_dir_v2(), 2),
             (fixture_dir_v3(), 3),
         ] {
-            let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
-            for line in text.lines().filter(|l| !l.contains("request")) {
-                let Message::Hello(hello) = decode_message(line.as_bytes()).unwrap().1 else {
-                    panic!("not a hello: {line}");
-                };
-                assert!(hello.areas.keys().all(|a| a.min_version() <= version));
-                assert!(hello.actions.iter().all(|k| k.min_version() <= version));
-            }
-        }
-        assert!(!Area::for_version(3).contains(&Area::Scans));
-        assert!(Area::for_version(4).contains(&Area::Quarantine));
-    }
-
-    #[test]
-    fn v4_overview_antivirus_is_absent_below_v4_and_null_when_not_ready() {
-        let text = std::fs::read_to_string(fixture_dir_v3().join("overview.jsonl")).unwrap();
-        let line = text.lines().next().unwrap();
-        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
-            panic!("not a snapshot");
-        };
-        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
-        assert_eq!(item.antivirus, None);
-        assert!(
-            serde_json::to_value(&item)
-                .unwrap()
-                .get("antivirus")
-                .is_none()
-        );
-        let text = std::fs::read_to_string(fixture_dir_v4().join("overview.jsonl")).unwrap();
-        let line = text.lines().last().unwrap();
-        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
-            panic!("not a snapshot");
-        };
-        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
-        assert_eq!(item.antivirus, Some(None));
-    }
-
-    fn v4_line(request: &str) -> String {
-        format!(r#"{{"version":4,"request":{request}}}"#)
-    }
-
-    fn invalid_at_v4(request: &str) {
-        assert_eq!(
-            decode_request(v4_line(request).as_bytes())
-                .unwrap_err()
-                .code,
-            ErrorCode::InvalidRequest,
-            "{request}"
-        );
-    }
-
-    #[test]
-    fn v4_scan_path_rules() {
-        invalid_at_v4(r#"{"type":"scan","what":"quick","path":"/home/u"}"#);
-        invalid_at_v4(r#"{"type":"scan","what":"daily","path":"/home/u"}"#);
-        invalid_at_v4(r#"{"type":"scan","what":"path"}"#);
-        invalid_at_v4(r#"{"type":"scan","what":"path","path":""}"#);
-        invalid_at_v4(r#"{"type":"scan","what":"path","path":"/a\u0000b"}"#);
-        invalid_at_v4(r#"{"type":"scan","what":"other"}"#);
-        invalid_at_v4(r#"{"type":"scan_stop","x":1}"#);
-        let long = format!(
-            r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
-            "a".repeat(4096)
-        );
-        invalid_at_v4(&long);
-        let edge = format!(
-            r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
-            "a".repeat(4095)
-        );
-        assert!(decode_request(v4_line(&edge).as_bytes()).is_ok());
-        assert!(decode_request(v4_line(r#"{"type":"scan_stop"}"#).as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn v4_requests_and_actions_are_refused_below_v4() {
-        for request in [
-            r#"{"type":"scan","what":"quick"}"#,
-            r#"{"type":"scan_stop"}"#,
-            r#"{"type":"get","area":"scans"}"#,
-            r#"{"type":"subscribe","areas":["quarantine"]}"#,
-            r#"{"type":"act","dry_run":false,"actions":[{"kind":"scan_path_add","path":"/home/u/x"}]}"#,
-        ] {
-            let line = format!(r#"{{"version":3,"request":{request}}}"#);
-            assert_eq!(
-                decode_request(line.as_bytes()).unwrap_err().code,
-                ErrorCode::InvalidRequest,
-                "{request}"
-            );
-        }
-    }
-
-    #[test]
-    fn v4_quarantine_ids_must_be_q_and_six_digits() {
-        for id in [
-            "q-1",
-            "q-0000001",
-            "q-00000a",
-            "Q-000001",
-            "j-000001",
-            "q-000001/..",
-            "",
-        ] {
-            for kind in [
-                format!(r#"{{"kind":"quarantine_restore","id":"{id}","allow":false}}"#),
-                format!(r#"{{"kind":"quarantine_move","id":"{id}"}}"#),
-            ] {
-                invalid_at_v4(&format!(
-                    r#"{{"type":"act","dry_run":false,"actions":[{kind}]}}"#
-                ));
-            }
-        }
-        let ok = r#"{"type":"act","dry_run":false,"actions":[{"kind":"quarantine_move","id":"q-000123"}]}"#;
-        assert!(decode_request(v4_line(ok).as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn v4_allow_revoke_and_path_actions_are_checked() {
-        let sha = "a".repeat(64);
-        for action in [
-            format!(
-                r#"{{"kind":"scan_allow_revoke","sha256":"{}","signature":"X"}}"#,
-                "a".repeat(63)
-            ),
-            format!(
-                r#"{{"kind":"scan_allow_revoke","sha256":"{}","signature":"X"}}"#,
-                "A".repeat(64)
-            ),
-            format!(r#"{{"kind":"scan_allow_revoke","sha256":"{sha}","signature":""}}"#),
-            r#"{"kind":"scan_path_add","path":""}"#.to_string(),
-            r#"{"kind":"scan_path_remove","path":"/a\u0000"}"#.to_string(),
-        ] {
-            invalid_at_v4(&format!(
-                r#"{{"type":"act","dry_run":false,"actions":[{action}]}}"#
-            ));
-        }
-    }
-
-    #[test]
-    fn v1_and_v2_hellos_list_no_v3_area() {
-        for (dir, version) in [(fixture_dir(), 1), (fixture_dir_v2(), 2)] {
             let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
             for line in text.lines().filter(|l| l.contains(r#""type":"hello""#)) {
                 if line.contains("request") {
@@ -300,6 +172,151 @@ mod fixture_tests {
         }
         assert!(!Area::for_version(2).contains(&Area::Destinations));
         assert!(Area::for_version(3).contains(&Area::Connections));
+    }
+
+    #[test]
+    fn v1_to_v4_hellos_list_no_v5_area_or_kind() {
+        for (dir, version) in [
+            (fixture_dir(), 1),
+            (fixture_dir_v2(), 2),
+            (fixture_dir_v3(), 3),
+            (fixture_dir_v4(), 4),
+        ] {
+            let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
+            for line in text.lines().filter(|l| !l.contains("request")) {
+                let Message::Hello(hello) = decode_message(line.as_bytes()).unwrap().1 else {
+                    panic!("not a hello: {line}");
+                };
+                assert!(hello.areas.keys().all(|a| a.min_version() <= version));
+                assert!(hello.actions.iter().all(|k| k.min_version() <= version));
+            }
+        }
+        assert!(!Area::for_version(4).contains(&Area::Scans));
+        assert!(Area::for_version(5).contains(&Area::Quarantine));
+    }
+
+    #[test]
+    fn v5_overview_antivirus_is_absent_below_v5_and_null_when_not_ready() {
+        let text = std::fs::read_to_string(fixture_dir_v3().join("overview.jsonl")).unwrap();
+        let line = text.lines().next().unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.antivirus, None);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("antivirus")
+                .is_none()
+        );
+        let text = std::fs::read_to_string(fixture_dir_v5().join("overview.jsonl")).unwrap();
+        let line = text.lines().last().unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.antivirus, Some(None));
+    }
+
+    fn v5_line(request: &str) -> String {
+        format!(r#"{{"version":5,"request":{request}}}"#)
+    }
+
+    fn invalid_at_v5(request: &str) {
+        assert_eq!(
+            decode_request(v5_line(request).as_bytes())
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest,
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn v5_scan_path_rules() {
+        invalid_at_v5(r#"{"type":"scan","what":"quick","path":"/home/u"}"#);
+        invalid_at_v5(r#"{"type":"scan","what":"daily","path":"/home/u"}"#);
+        invalid_at_v5(r#"{"type":"scan","what":"path"}"#);
+        invalid_at_v5(r#"{"type":"scan","what":"path","path":""}"#);
+        invalid_at_v5(r#"{"type":"scan","what":"path","path":"/a\u0000b"}"#);
+        invalid_at_v5(r#"{"type":"scan","what":"other"}"#);
+        invalid_at_v5(r#"{"type":"scan_stop","x":1}"#);
+        let long = format!(
+            r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
+            "a".repeat(4096)
+        );
+        invalid_at_v5(&long);
+        let edge = format!(
+            r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
+            "a".repeat(4095)
+        );
+        assert!(decode_request(v5_line(&edge).as_bytes()).is_ok());
+        assert!(decode_request(v5_line(r#"{"type":"scan_stop"}"#).as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn v5_requests_and_actions_are_refused_below_v5() {
+        for request in [
+            r#"{"type":"scan","what":"quick"}"#,
+            r#"{"type":"scan_stop"}"#,
+            r#"{"type":"get","area":"scans"}"#,
+            r#"{"type":"subscribe","areas":["quarantine"]}"#,
+            r#"{"type":"act","dry_run":false,"actions":[{"kind":"scan_path_add","path":"/home/u/x"}]}"#,
+        ] {
+            let line = format!(r#"{{"version":4,"request":{request}}}"#);
+            assert_eq!(
+                decode_request(line.as_bytes()).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn v5_quarantine_ids_must_be_q_and_six_digits() {
+        for id in [
+            "q-1",
+            "q-0000001",
+            "q-00000a",
+            "Q-000001",
+            "j-000001",
+            "q-000001/..",
+            "",
+        ] {
+            for kind in [
+                format!(r#"{{"kind":"quarantine_restore","id":"{id}","allow":false}}"#),
+                format!(r#"{{"kind":"quarantine_move","id":"{id}"}}"#),
+            ] {
+                invalid_at_v5(&format!(
+                    r#"{{"type":"act","dry_run":false,"actions":[{kind}]}}"#
+                ));
+            }
+        }
+        let ok = r#"{"type":"act","dry_run":false,"actions":[{"kind":"quarantine_move","id":"q-000123"}]}"#;
+        assert!(decode_request(v5_line(ok).as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn v5_allow_revoke_and_path_actions_are_checked() {
+        let sha = "a".repeat(64);
+        for action in [
+            format!(
+                r#"{{"kind":"scan_allow_revoke","sha256":"{}","signature":"X"}}"#,
+                "a".repeat(63)
+            ),
+            format!(
+                r#"{{"kind":"scan_allow_revoke","sha256":"{}","signature":"X"}}"#,
+                "A".repeat(64)
+            ),
+            format!(r#"{{"kind":"scan_allow_revoke","sha256":"{sha}","signature":""}}"#),
+            r#"{"kind":"scan_path_add","path":""}"#.to_string(),
+            r#"{"kind":"scan_path_remove","path":"/a\u0000"}"#.to_string(),
+        ] {
+            invalid_at_v5(&format!(
+                r#"{{"type":"act","dry_run":false,"actions":[{action}]}}"#
+            ));
+        }
     }
 
     #[test]
@@ -406,6 +423,29 @@ mod fixture_tests {
         let line = r#"{"version":2,"request":{"type":"act","dry_run":false,"actions":[{"kind":"connection_notify","app":"a","on":true}]}}"#;
         assert_eq!(
             decode_request(line.as_bytes()).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn v4_actions_and_area_are_refused_below_v4() {
+        for line in [
+            r#"{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_approve","pkgbase":"a","content_hash":"h","typed":null}]}}"#,
+            r#"{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h"}]}}"#,
+            r#"{"version":3,"request":{"type":"get","area":"aur_pending"}}"#,
+            r#"{"version":2,"request":{"type":"subscribe","areas":["aur_pending"]}}"#,
+        ] {
+            assert_eq!(
+                decode_request(line.as_bytes()).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{line}"
+            );
+        }
+        let ok = r#"{"version":4,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h"}]}}"#;
+        assert!(decode_request(ok.as_bytes()).is_ok());
+        let extra = r#"{"version":4,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h","typed":"a"}]}}"#;
+        assert_eq!(
+            decode_request(extra.as_bytes()).unwrap_err().code,
             ErrorCode::InvalidRequest
         );
     }

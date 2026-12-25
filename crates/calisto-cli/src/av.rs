@@ -23,7 +23,7 @@ use crate::views::{RenderOptions, decode, tilde};
 const EXIT_ERROR: u8 = 1;
 const EXIT_DECLINED: u8 = 1;
 const EXIT_NO_TERMINAL: u8 = 3;
-const V4: u32 = 4;
+const V5: u32 = 5;
 const POLL: Duration = Duration::from_secs(1);
 /// Polls with no job running and no new history entry before the command gives up waiting.
 const IDLE_POLLS: u32 = 8;
@@ -121,7 +121,7 @@ fn act(
             dry_run: false,
             actions: vec![action.clone()],
         };
-        match request_at(socket, &ask, V4) {
+        match request_at(socket, &ask, V5) {
             Ok(Message::Result(result)) => return Ok(result),
             Ok(Message::Error(e)) => return Err(e.message),
             Ok(_) => return Err(copy::av::refused(None).to_owned()),
@@ -249,7 +249,7 @@ fn stop() -> ExitCode {
         println!("{}", av::STOP_NONE);
         return ExitCode::SUCCESS;
     }
-    match request_at(&socket, &Request::ScanStop, V4) {
+    match request_at(&socket, &Request::ScanStop, V5) {
         Ok(Message::Result(r)) if r.status == ResultStatus::Applied => {
             println!("{}", av::STOPPED);
             ExitCode::SUCCESS
@@ -288,7 +288,7 @@ fn start(what: ScanWhat, path: Option<String>) -> ExitCode {
         Err(why) => return fail(&why),
     };
     let ask = Request::Scan { what, path };
-    match request_at(&socket, &ask, V4) {
+    match request_at(&socket, &ask, V5) {
         Ok(Message::Result(r)) if r.status == ResultStatus::Applied => {}
         Ok(Message::Result(r)) => {
             eprintln!("{}", av::scan_refused(r.reason));

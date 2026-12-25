@@ -1,4 +1,4 @@
-//! Actions of protocols v2 to v4 (`act`), their results and effects.
+//! Actions of protocols v2 to v5 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,19 +28,23 @@ pub enum ActionKind {
     /// Protocol v3.
     DestinationAck,
     /// Protocol v4.
+    AurApprove,
+    /// Protocol v4.
+    AurReject,
+    /// Protocol v5.
     QuarantineRestore,
-    /// Protocol v4.
+    /// Protocol v5.
     QuarantineMove,
-    /// Protocol v4.
+    /// Protocol v5.
     ScanAllowRevoke,
-    /// Protocol v4.
+    /// Protocol v5.
     ScanPathAdd,
-    /// Protocol v4.
+    /// Protocol v5.
     ScanPathRemove,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 14] = [
+    pub const ALL: [ActionKind; 16] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -50,6 +54,8 @@ impl ActionKind {
         ActionKind::DriftAck,
         ActionKind::ConnectionNotify,
         ActionKind::DestinationAck,
+        ActionKind::AurApprove,
+        ActionKind::AurReject,
         ActionKind::QuarantineRestore,
         ActionKind::QuarantineMove,
         ActionKind::ScanAllowRevoke,
@@ -61,11 +67,12 @@ impl ActionKind {
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
+            ActionKind::AurApprove | ActionKind::AurReject => 4,
             ActionKind::QuarantineRestore
             | ActionKind::QuarantineMove
             | ActionKind::ScanAllowRevoke
             | ActionKind::ScanPathAdd
-            | ActionKind::ScanPathRemove => 4,
+            | ActionKind::ScanPathRemove => 5,
             ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
             _ => 2,
         }
@@ -121,25 +128,37 @@ pub enum Action {
         app: String,
         keys: Option<Vec<String>>,
     },
-    /// Protocol v4: `id` is `q-NNNNNN`; `allow` also exempts the file's hash and signature.
+    /// Protocol v4: records the approval a terminal review would write for the pending package
+    /// base; `typed` must equal `pkgbase` when the report has a serious warning.
+    AurApprove {
+        pkgbase: String,
+        content_hash: String,
+        typed: Option<String>,
+    },
+    /// Protocol v4: drops the pending review; the package stays unapproved.
+    AurReject {
+        pkgbase: String,
+        content_hash: String,
+    },
+    /// Protocol v5: `id` is `q-NNNNNN`; `allow` also exempts the file's hash and signature.
     QuarantineRestore {
         id: String,
         allow: bool,
     },
-    /// Protocol v4: moves a `held` item into quarantine.
+    /// Protocol v5: moves a `held` item into quarantine.
     QuarantineMove {
         id: String,
     },
-    /// Protocol v4: `sha256` is 64 lowercase hex digits.
+    /// Protocol v5: `sha256` is 64 lowercase hex digits.
     ScanAllowRevoke {
         sha256: String,
         signature: String,
     },
-    /// Protocol v4: a directory under the home.
+    /// Protocol v5: a directory under the home.
     ScanPathAdd {
         path: String,
     },
-    /// Protocol v4.
+    /// Protocol v5.
     ScanPathRemove {
         path: String,
     },
@@ -158,6 +177,8 @@ impl Action {
             Action::DriftAck { .. } => ActionKind::DriftAck,
             Action::ConnectionNotify { .. } => ActionKind::ConnectionNotify,
             Action::DestinationAck { .. } => ActionKind::DestinationAck,
+            Action::AurApprove { .. } => ActionKind::AurApprove,
+            Action::AurReject { .. } => ActionKind::AurReject,
             Action::QuarantineRestore { .. } => ActionKind::QuarantineRestore,
             Action::QuarantineMove { .. } => ActionKind::QuarantineMove,
             Action::ScanAllowRevoke { .. } => ActionKind::ScanAllowRevoke,
@@ -187,7 +208,13 @@ pub enum Reason {
     ChangedSince,
     Io,
     Bus,
-    /// Protocol v4: a scan is already queued or running.
+    /// Protocol v4: the package directory no longer hashes to the pending review's hash.
+    Changed,
+    /// Protocol v4: a serious report needs the package base typed.
+    TypedMismatch,
+    /// Protocol v4: no pending review for that package base.
+    NotPending,
+    /// Protocol v5: a scan is already queued or running.
     Busy,
 }
 
@@ -217,20 +244,31 @@ pub enum Effect {
     Drift {
         key: String,
     },
-    /// Protocol v4: a file moved into quarantine or back (`from` and `to` are paths).
+    /// Protocol v4: the approval record gains (approve) an entry for the package base.
+    AurApproval {
+        pkgbase: String,
+        version: String,
+        accepted: Vec<String>,
+        payload: Vec<String>,
+    },
+    /// Protocol v4: the pending review is dropped.
+    AurPending {
+        pkgbase: String,
+    },
+    /// Protocol v5: a file moved into quarantine or back (`from` and `to` are paths).
     Quarantine {
         id: String,
         from: String,
         to: String,
     },
-    /// Protocol v4: an exemption added (`before` null) or revoked (`after` null).
+    /// Protocol v5: an exemption added (`before` null) or revoked (`after` null).
     ScanAllow {
         sha256: String,
         signature: String,
         before: Option<AllowEntry>,
         after: Option<AllowEntry>,
     },
-    /// Protocol v4: a watched folder added or removed.
+    /// Protocol v5: a watched folder added or removed.
     ScanPath {
         path: String,
         before: bool,

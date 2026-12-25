@@ -1,4 +1,4 @@
-//! The `scans` and `quarantine` areas (protocol v4): the antivirus engine, scan history, quarantined files.
+//! The `scans` and `quarantine` areas (protocol v5): the antivirus engine, scan history, quarantined files.
 
 use serde::{Deserialize, Serialize};
 

@@ -7,13 +7,20 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use calisto_aur::{RpcError, content_hash, git_commit, hash_files, load_record, update_record};
+use calisto_aur::{
+    RpcError, content_hash, expire_pending, git_commit, hash_files, load_record, take_pending,
+    update_record, write_pending,
+};
 use calisto_core::aur::{
     Approval, LogEntry, LogEvent, MAX_PKGBUILD, MAX_SRCINFO, Record, RuleId, Severity, SrcInfo,
     changed_files, judge, parse_srcinfo,
 };
 use calisto_core::aur::{AurInfo, Facts, valid_pkgbase};
 use calisto_core::{read_capped, rfc3339};
+use calisto_proto::{
+    PendingHost, PendingKind, PendingReview, PendingSeverity, PendingWarning, bound_list,
+    bound_text,
+};
 
 use super::report::{self, Gathered};
 use crate::copy;
@@ -275,6 +282,64 @@ fn approval_of(g: &Gathered, dir: &Path, env: &Env) -> Approval {
     }
 }
 
+/// The review a window shows: the report the terminal would have printed, as wire types.
+fn pending_of(g: &Gathered, dir: &Path) -> PendingReview {
+    let known: BTreeSet<&String> = g.previous.iter().flat_map(|p| p.hosts.iter()).collect();
+    let (warnings, warnings_more) = bound_list(
+        g.warnings
+            .iter()
+            .map(|w| PendingWarning {
+                rule: w.rule.as_str().to_owned(),
+                severity: match w.severity {
+                    Severity::Serious => PendingSeverity::Serious,
+                    Severity::Mild => PendingSeverity::Mild,
+                },
+                file: w.file.as_deref().map(|f| bound_text(&report::clean(f))),
+                line: w.line,
+                text: bound_text(&report::clean(&w.evidence)),
+            })
+            .collect(),
+    );
+    let (hosts, hosts_more) = bound_list(
+        source_hosts(g)
+            .into_iter()
+            .map(|name| PendingHost {
+                new: !known.contains(&name),
+                name: bound_text(&report::clean(&name)),
+            })
+            .collect(),
+    );
+    PendingReview {
+        key: g.pkgbase.clone(),
+        pkgbase: g.pkgbase.clone(),
+        version: bound_text(&g.version),
+        kind: PendingKind::Gate,
+        dir: dir.to_string_lossy().into_owned(),
+        content_hash: g.content.clone(),
+        warnings,
+        warnings_more,
+        hosts,
+        hosts_more,
+        payload_kinds: Vec::new(),
+        maintainer: match &g.aur {
+            Some(aur) => aur.maintainer.clone(),
+            None => g.previous.as_ref().and_then(|p| p.maintainer.clone()),
+        }
+        .map(|m| bound_text(&report::clean(&m))),
+        created: rfc3339(g.now),
+    }
+}
+
+/// Without a terminal: leaves the review for a window and drops the ones that went stale.
+fn save_pending(g: &Gathered, env: &Env) -> io::Result<()> {
+    let state = env.record.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "record path has no directory")
+    })?;
+    let dir = std::fs::canonicalize(env.dir)?;
+    let _ = expire_pending(state, g.now);
+    write_pending(state, &pending_of(g, &dir))
+}
+
 fn record_decision(g: &Gathered, env: &Env, approved: bool) -> io::Result<()> {
     let entry = LogEntry {
         at: rfc3339(g.now),
@@ -293,7 +358,12 @@ fn record_decision(g: &Gathered, env: &Env, approved: bool) -> io::Result<()> {
             record.packages.insert(g.pkgbase.clone(), approval);
         }
         record.push_log(entry);
-    })
+    })?;
+    // The terminal answered: a review left earlier for a window is answered too.
+    if let Some(state) = env.record.parent() {
+        let _ = take_pending(state, &g.pkgbase);
+    }
+    Ok(())
 }
 
 /// The gate paru runs before a build. Exit codes: 0 approved, 1 declined, 2 error, 3 no terminal.
@@ -310,7 +380,17 @@ pub fn run_gate(env: &Env, terminal: Option<Terminal>) -> u8 {
         return EXIT_APPROVED;
     }
     let Some(mut terminal) = terminal else {
-        eprintln!("{}", copy::aur::gate_error(copy::aur::NO_TERMINAL));
+        complete(&mut g, env);
+        match save_pending(&g, env) {
+            Ok(()) => eprintln!("{}", copy::aur::pending_saved(&report::clean(&g.pkgbase))),
+            Err(e) => {
+                eprintln!("{}", copy::aur::gate_error(copy::aur::NO_TERMINAL));
+                eprintln!(
+                    "{}",
+                    copy::aur::gate_error(&format!("revisión pendiente: {e}"))
+                );
+            }
+        }
         return EXIT_NO_TERMINAL;
     };
     complete(&mut g, env);
@@ -558,11 +638,66 @@ mod tests {
     fn no_terminal_exits_3() {
         let f = fixture("noterm", CLEAN);
         let stop = AtomicBool::new(false);
-        let fetch = |_: &str, _: &[String]| -> Result<AurInfo, RpcError> {
-            panic!("no RPC without a terminal")
-        };
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
         assert_eq!(run_gate(&env(&f, &fetch, &stop), None), EXIT_NO_TERMINAL);
         assert!(!f.record.exists());
+    }
+
+    #[test]
+    fn gate_without_tty_writes_pending_and_exits_3() {
+        let f = fixture("pending", CURL);
+        let stop = AtomicBool::new(false);
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
+        assert_eq!(run_gate(&env(&f, &fetch, &stop), None), EXIT_NO_TERMINAL);
+        let state = f.record.parent().unwrap();
+        let review = calisto_aur::get_pending(state, "example-bin").unwrap();
+        assert_eq!(review.kind, PendingKind::Gate);
+        assert_eq!(review.version, "2.4.1-1");
+        assert_eq!(review.maintainer.as_deref(), Some("alice"));
+        assert_eq!(
+            review.dir,
+            std::fs::canonicalize(&f.dir).unwrap().to_string_lossy()
+        );
+        assert_eq!(review.hosts.len(), 1);
+        assert!(review.hosts[0].new);
+        assert_eq!(review.hosts[0].name, "downloads.example.net");
+        assert!(
+            review
+                .warnings
+                .iter()
+                .any(|w| w.rule == "network_after_fetch" && w.severity == PendingSeverity::Serious)
+        );
+        // The hash is the one a later approval recomputes.
+        let files = hash_files(&f.dir, &stop).unwrap();
+        assert_eq!(review.content_hash, content_hash(&files, &stop).unwrap());
+        // Nothing is approved; a second run replaces the review.
+        assert!(!f.record.exists());
+        assert_eq!(run_gate(&env(&f, &fetch, &stop), None), EXIT_NO_TERMINAL);
+        assert_eq!(calisto_aur::list_pending(state).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_answer_drops_the_pending_review() {
+        let f = fixture("pending-answered", CURL);
+        let stop = AtomicBool::new(false);
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
+        assert_eq!(run_gate(&env(&f, &fetch, &stop), None), EXIT_NO_TERMINAL);
+        let (t, _) = terminal("example-bin\n");
+        assert_eq!(run_gate(&env(&f, &fetch, &stop), Some(t)), EXIT_APPROVED);
+        let state = f.record.parent().unwrap();
+        assert!(calisto_aur::get_pending(state, "example-bin").is_none());
+    }
+
+    #[test]
+    fn gate_with_tty_unchanged() {
+        let f = fixture("tty-writes-no-pending", CURL);
+        let stop = AtomicBool::new(false);
+        let fetch = |_: &str, _: &[String]| Ok(info("alice"));
+        let (t, _) = terminal("\n");
+        assert_eq!(run_gate(&env(&f, &fetch, &stop), Some(t)), EXIT_DECLINED);
+        let state = f.record.parent().unwrap();
+        assert!(calisto_aur::list_pending(state).unwrap().is_empty());
+        assert!(!calisto_aur::pending_dir(state).exists());
     }
 
     #[test]

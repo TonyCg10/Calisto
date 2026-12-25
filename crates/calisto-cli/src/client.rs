@@ -254,7 +254,7 @@ mod tests {
             panic!("not a hello")
         };
         assert_eq!(hello.calisto_version, "0.2.0");
-        assert_eq!(old_service.join().unwrap(), [4, 1]);
+        assert_eq!(old_service.join().unwrap(), [5, 1]);
     }
 
     #[test]
@@ -273,7 +273,7 @@ mod tests {
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
             panic!("not a hello")
         };
-        assert_eq!(hello.areas.len(), 14);
+        assert_eq!(hello.areas.len(), 15);
         assert_eq!(hello.mode, calisto_proto::Mode::Observe);
         let Message::Error(error) = request(
             &socket,

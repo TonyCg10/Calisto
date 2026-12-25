@@ -33,13 +33,13 @@ pub enum Request {
     Undo {
         id: String,
     },
-    /// Protocol v4: queue a scan; `path` only with `what: path`.
+    /// Protocol v5: queue a scan; `path` only with `what: path`.
     Scan {
         what: ScanWhat,
         #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
-    /// Protocol v4: stop the running job.
+    /// Protocol v5: stop the running job.
     ScanStop,
 }
 
@@ -143,7 +143,7 @@ fn check_path(path: &str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-fn check_v4_action(action: &Action) -> Result<(), ProtocolError> {
+fn check_v5_action(action: &Action) -> Result<(), ProtocolError> {
     match action {
         Action::QuarantineRestore { id, .. } | Action::QuarantineMove { id } => {
             if !is_quarantine_id(id) {
@@ -179,7 +179,7 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
         {
             return Err(invalid("destination_ack takes one to 64 keys"));
         }
-        check_v4_action(action)?;
+        check_v5_action(action)?;
     }
     Ok(())
 }
@@ -246,8 +246,8 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             Request::Undo { id }
         }
         RawRequest::Scan { what, path } => {
-            if version < 4 {
-                return Err(invalid("scan needs protocol version 4"));
+            if version < 5 {
+                return Err(invalid("scan needs protocol version 5"));
             }
             match (what, &path) {
                 (ScanWhat::Path, Some(p)) => check_path(p)?,
@@ -258,8 +258,8 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             Request::Scan { what, path }
         }
         RawRequest::ScanStop {} => {
-            if version < 4 {
-                return Err(invalid("scan_stop needs protocol version 4"));
+            if version < 5 {
+                return Err(invalid("scan_stop needs protocol version 5"));
             }
             Request::ScanStop
         }
@@ -287,7 +287,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4, 5]);
     }
 
     #[test]

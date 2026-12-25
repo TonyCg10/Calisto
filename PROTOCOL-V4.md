@@ -1,111 +1,70 @@
 # Calisto local protocol v4
 
-**Status: draft.** Version 4 extends [PROTOCOL-V3.md](PROTOCOL-V3.md) and repeats none of it: transport,
-envelope, state messages, errors, actions and the v1 to v3 areas are as there. A service that speaks 4 also
-answers 1, 2 and 3 unchanged; `PROTOCOL.md`, `PROTOCOL-V2.md`, `PROTOCOL-V3.md` and `proto/fixtures/v1/` to
-`v3/` do not change a byte. This file freezes when the author freezes it.
+**Status: draft.** Version 4 extends [PROTOCOL-V3.md](PROTOCOL-V3.md) and repeats none of it: transport, envelope,
+state messages, errors, actions and the v1 to v3 areas are as there. A service that speaks 4 also answers 1, 2 and 3
+unchanged (`calistod` speaks 3 only); `PROTOCOL.md`, `PROTOCOL-V2.md`, `PROTOCOL-V3.md` and `proto/fixtures/v1`,
+`v2` and `v3` do not change a byte. This file freezes when the author freezes it.
+
+Version 4 serves one feature: approving an AUR package in a window, without a terminal (design:
+`docs/superpowers/specs/2026-12-25-aur-window-approval-design.md`).
 
 ## 1. Negotiation
 
 - A client sends `"version":4` on every request. `hello.supported_versions` of `calisto-session` is `[1,2,3,4]`.
-  `calistod` is unchanged (`[3]`).
-- A peer at 1 to 3 never sees a v4 addition: its `hello` lists no v4 area and no v4 action kind; `get` or
-  `subscribe` on `scans` or `quarantine`, `scan`, `scan_stop` and the five v4 kinds are `invalid_request`. Its
-  `overview` has no `antivirus` field.
+- A peer at 1 to 3 never sees a v4 addition: its `hello` lists no v4 area and no v4 action kind; `aur_pending` and the
+  two actions are `invalid_request` at those versions.
 
 | Addition | Shape |
 |---|---|
-| Area `scans` | The engine item and the scan history (section 2) |
-| Area `quarantine` | Quarantined files and exemptions (section 3) |
-| Requests | `scan`, `scan_stop` (section 4) |
-| Actions | `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove` (section 5) |
-| `result` | Reason `busy`; effect targets `quarantine`, `scan_allow`, `scan_path` (section 5) |
-| `overview` | `antivirus`: `{"state":"idle","quarantined":n,"old":bool,"late":bool}`, `null` when not ready |
+| Area `aur_pending` (`calisto-session` only) | One item per package base whose review waits for the person (section 2) |
+| Actions | `aur_approve`, `aur_reject` (section 3) |
+| Result `reason` | `changed`, `typed_mismatch`, `not_pending` |
+| Result `effects` | `aur_approval`, `aur_pending` |
 
-`hello` at v4 lists both areas and the five kinds.
+## 2. Area `aur_pending`
 
-## 2. Area `scans`
-
-Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are history entries, the newest 64.
+Written by `calisto aur gate` and the build wrapper when they would ask on a terminal and have none
+(`$XDG_STATE_HOME/calisto/aur/pending/<pkgbase>.json`, mode 0600, one per package base, a newer run replaces it,
+older than 7 days dropped). Key = the package base.
 
 ```json
-{"key":"engine","state":"idle","clamav":"1.4.3",
- "signatures":{"built":"2026-12-24T06:26:00Z","fetched":"2026-12-24T18:01:12Z","count":3643000,"daily":28221},
- "old":false,
- "watched":[{"path":"/home/u/Downloads","kind":"default","exists":true,"files":412}],
- "job":{"kind":"quick","done":120,"total":812,"current":"/home/u/.local/bin/tool","paused":false},
- "daily":{"last":"2026-12-24T22:10:03Z","late":false}}
-{"key":"s-000412","at":"2026-12-24T22:10:03Z","kind":"daily","scope":"watched","files":3620,"found":1,
- "allowed":0,"errors":0,"seconds":214,"stopped":false}
+{"key":"example-bin","pkgbase":"example-bin","version":"2.4.1-1","kind":"gate","dir":"/home/u/.cache/paru/clone/example-bin",
+ "content_hash":"3f78…","warnings":[{"rule":"network_after_fetch","severity":"serious","file":"PKGBUILD","line":31,"text":"curl -fsSL https://…"}],
+ "hosts":[{"name":"downloads.example.net","new":true}],"payload_kinds":[],"maintainer":"alice","created":"2026-12-25T10:02:11Z"}
 ```
 
-- `state`: `idle`, `running`, `unavailable`, `missing` (`clamd` or signatures not installed) or `off`.
-- `reason` (optional, absent when none): with `unavailable`, the last stderr line of `clamd`, at most 512 bytes.
-- `clamav`: engine version, `null` when unknown. `signatures.built`, `fetched` and `daily` are `null` when no
-  database is present; `count` is then 0. `old`: signatures older than the configured days.
-- `watched[].kind`: `default` or `added`. `files` counts regular files under the folder; `exists` false means the
-  folder is not there (files 0).
-- `job` is `null` when idle. `job.kind`: `arrival`, `daily`, `quick` or `path`. `total` is `null` while files are
-  still being counted; `current` is `null` between files.
-- `daily.late`: no complete pass for the configured days.
-- `unwatched`: folders left without a watch past the 8192-watch cap; the daily pass still covers them. Absent when 0.
-- History `kind`: as `job.kind`. `scope` is a path or a word (`watched`, `quick`). `stopped`: a person or a
-  condition ended the job; what was scanned counts.
+- `kind`: `gate` (the review before the build) or `payload` (a privileged payload kind new for the package, found after
+  the build; `payload_kinds` lists them and `warnings` is empty).
+- `content_hash` is the SHA-256 of DESIGN section 6.1 over the package directory at the time of the run; `dir` is that directory.
+- `warnings` holds at most 32 entries and `hosts` at most 32; `warnings_more` and `hosts_more` (absent when 0) count the rest.
+- `severity` is `serious` or `mild`; `file` and `line` are `null` when the rule has no place.
+- The area is `unavailable` when the pending directory cannot be read; an empty directory is an empty list.
 
-## 3. Area `quarantine`
-
-```json
-{"key":"q-000007","name":"invoice.exe","from":"/home/u/Downloads/invoice.exe","size":183296,
- "sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
- "signature":"Win.Trojan.Agent-123","how":"arrival","at":"2026-12-24T20:15:00Z","state":"quarantined"}
-{"key":"allow:<sha256>:Win.Trojan.Agent-123","name":"tool.exe","from":"/home/u/src/tools/tool.exe","at":"2026-12-23T18:00:00Z"}
-```
-
-- `how`: `arrival`, `daily`, `quick` or `path`.
-- `state`: `quarantined`; `held` (detected in a running program's file, not moved; `quarantine_move` moves it);
-  `gone` (`data` was removed by hand).
-- `reason` (optional, absent when none): why a detection was not moved.
-- Items `allow:<sha256>:<signature>` are the exemptions: a detection with that hash and signature is recorded
-  as allowed and not moved.
-
-## 4. Requests
-
-```json
-{"version":4,"request":{"type":"scan","what":"quick"}}
-{"version":4,"request":{"type":"scan","what":"path","path":"/home/u/Downloads/archive.zip"}}
-{"version":4,"request":{"type":"scan_stop"}}
-```
-
-- `scan` answers `result`: `applied` (queued) or `refused` with `busy` (a job runs or is queued), `disabled` or
-  `invalid_target`.
-- `what` is `quick`, `daily` or `path`. `path` is required with `path` and refused with the others; it is 1 to
-  4096 bytes with no NUL. Any other combination is `invalid_request`.
-- `scan_stop` stops the running job; it answers `result` `applied` (also when none runs) and has no fields.
-- Both are `invalid_request` below v4.
-
-## 5. Actions and results
+## 3. Actions
 
 | `kind` | Fields | Effect |
 |---|---|---|
-| `quarantine_restore` | `id`: `q-NNNNNN`; `allow`: bool | Moves the file back; with `allow`, adds the exemption in the same record |
-| `quarantine_move` | `id`: `q-NNNNNN` of a `held` item | Moves the file into quarantine |
-| `scan_allow_revoke` | `sha256`: 64 lowercase hex; `signature`: 1 to 512 bytes | Removes the exemption |
-| `scan_path_add` | `path`: 1 to 4096 bytes, no NUL | Adds a watched folder |
-| `scan_path_remove` | `path`: as above | Removes an added folder |
+| `aur_approve` | `pkgbase`; `content_hash`; `typed`: string or `null` | Writes the approval record a terminal review writes (rules accepted, hosts, maintainer, version; `network_in_build` is not touched); for `payload`, adds the kinds to the approval; removes the pending review |
+| `aur_reject` | `pkgbase`; `content_hash` | Removes the pending review; the package stays unapproved |
 
-An `id` that is not `q-` and six digits, or any bound broken, is `invalid_request`. The service checks the rest
-(`invalid_target`, `changed_since`, `disabled`). Each action is journalled and undoable.
+- Calisto recomputes the content hash of the pending review's `dir`. It refuses with `reason: "changed"` when the request's
+  `content_hash`, the stored one or the recomputed one differ.
+- A report with a serious warning needs `typed == pkgbase`; otherwise `typed_mismatch`. Mild reports and `payload` reviews need no typed name.
+- No pending review for `pkgbase`: `not_pending`.
+- `dry_run` returns the effects without writing anything.
+- Both actions go to the journal; undo of an approval restores the previous approval (or none) and the pending review.
+- The origin of the change is `ventana` in the approval log (`calisto aur log`).
+- Effects: `{"target":"aur_approval","pkgbase","version","accepted":[rule ids],"payload":[kinds]}` and `{"target":"aur_pending","pkgbase"}`. An approval returns both (the record written, then the review dropped); a rejection returns the second only.
+- A payload review can only add kinds to an approval of the same content; with no approval, or one of other content, it is `changed`.
+- Once paru has listed the built packages the approval record changes (its package list), so undo then refuses with `changed_since`.
+- A review whose `hosts_more` is above 0 cannot be approved from a client (`invalid_target`): the approval would hold fewer hosts than a terminal's.
+- A rejection is journaled and can be undone: undo puts the review back.
 
-`result.reason` gains `busy`. `effects` gain three targets; `before` and `after` are whole values, `null` = absent:
+## 4. Gate exit code
 
-```json
-{"target":"quarantine","id":"q-000007","from":"<quarantine>/q-000007/data","to":"/home/u/Downloads/invoice (devuelto).exe"}
-{"target":"scan_allow","sha256":"…","signature":"…","before":null,"after":{"name":"…","from":"…","at":"…"}}
-{"target":"scan_path","path":"/home/u/src/tools","before":false,"after":true}
-```
+When `calisto aur gate` or the build wrapper wrote a pending review it exits `3` (the code it already used for "no terminal"); paru
+reports a failed `PreBuildCommand` or build. After the approval paru is run again and passes silently.
 
-## 6. Fixtures
+## 5. Fixtures
 
-`proto/fixtures/v4/` holds `hello`, `scans`, `quarantine`, `scan`, `act`, `overview` and `errors`, one JSON
-message or request per line, in the same format as earlier fixtures. Tests parse every line and serialise it
-back to the same value.
+`proto/fixtures/v4/` holds `hello`, `aur_pending`, `act`, `result` and `errors`, in the same format as the earlier ones.
