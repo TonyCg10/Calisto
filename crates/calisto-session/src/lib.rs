@@ -55,6 +55,10 @@ pub struct Context {
 pub trait Source {
     fn area(&self) -> Area;
     fn spawn(self: Box<Self>, ctx: Context) -> JoinHandle<()>;
+    /// The handle the socket routes `scan` and `scan_stop` to; only the `scans` source has one.
+    fn scan_jobs(&self) -> Option<scan::jobs::Jobs> {
+        None
+    }
 }
 
 fn xdg_dir(variable: &str, home_suffix: &str) -> Option<PathBuf> {
@@ -134,8 +138,10 @@ impl Service {
         actions::spawn(job_rx, backend, publisher.clone());
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut covered = Vec::new();
+        let mut scans = None;
         for source in sources {
             covered.push(source.area());
+            scans = scans.or_else(|| source.scan_jobs());
             // Sources end with the process; the shutdown flag is their cue, not a join.
             drop(source.spawn(Context {
                 config: config.clone(),
@@ -152,7 +158,7 @@ impl Service {
             .name("calisto-accept".to_owned())
             .spawn({
                 let (tx, running) = (tx.clone(), Arc::clone(&running));
-                move || socket::accept_loop(&listener, &tx, &jobs, &running)
+                move || socket::accept_loop(&listener, &tx, &jobs, scans.as_ref(), &running)
             });
         Ok(Service {
             path: path.to_owned(),

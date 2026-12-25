@@ -210,15 +210,25 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
     app.filter(|_| area == Area::Destinations)
 }
 
-/// Takes from a v3 message what a peer at `version` must not see: the overview's `connections`.
+/// Takes from an overview what a peer at `version` must not see: `connections` below v3,
+/// `antivirus` below v4.
+fn strip_overview_item(version: u32, item: &mut Value) {
+    if let Some(object) = item.as_object_mut() {
+        if version < 3 {
+            object.remove("connections");
+        }
+        if version < 4 {
+            object.remove("antivirus");
+        }
+    }
+}
+
 fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    if version >= 3 || area != Area::Overview {
+    if version >= 4 || area != Area::Overview {
         return;
     }
     for item in items {
-        if let Some(object) = item.as_object_mut() {
-            object.remove("connections");
-        }
+        strip_overview_item(version, item);
     }
 }
 
@@ -273,12 +283,10 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            if version < 3 && *area == Area::Overview {
+            if version < 4 && *area == Area::Overview {
                 for change in &mut changes {
-                    if let Change::Upsert { item, .. } = change
-                        && let Some(object) = item.as_object_mut()
-                    {
-                        object.remove("connections");
+                    if let Change::Upsert { item, .. } = change {
+                        strip_overview_item(version, item);
                     }
                 }
             }
@@ -1042,5 +1050,33 @@ mod tests {
             received += 1;
         }
         assert!(received <= super::TAP_QUEUE, "{received}");
+    }
+
+    #[test]
+    fn the_overview_loses_what_the_peer_cannot_know() {
+        let item = serde_json::json!({"key": "overview", "connections": null, "antivirus": null, "drift": 1});
+        let snapshot = Message::Snapshot {
+            area: Area::Overview,
+            revision: 1,
+            truncated: false,
+            items: vec![item.clone()],
+        };
+        let keys = |version: u32| -> Vec<String> {
+            let Message::Snapshot { items, .. } = super::adapt_for_tests(&snapshot, version, None)
+            else {
+                panic!("a snapshot")
+            };
+            let mut keys: Vec<String> = items[0]
+                .as_object()
+                .expect("object")
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(2), ["drift", "key"]);
+        assert_eq!(keys(3), ["connections", "drift", "key"]);
+        assert_eq!(keys(4), ["antivirus", "connections", "drift", "key"]);
     }
 }

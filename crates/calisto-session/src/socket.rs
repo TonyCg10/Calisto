@@ -15,13 +15,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calisto_proto::{
-    ErrorCode, MAX_REQUEST_BYTES, Message, PROTOCOL_VERSION, ProtocolError, Request,
-    decode_request, encode_message,
+    ActionResult, ErrorCode, MAX_REQUEST_BYTES, Message, PROTOCOL_VERSION, ProtocolError, Reason,
+    Request, ResultStatus, decode_request, encode_message,
 };
 
 use crate::actions::Job;
 use crate::broker::{Command, Line};
 use crate::log;
+use crate::scan::jobs::{Jobs, Refusal};
 
 pub const SOCKET_ENV: &str = "CALISTO_SOCKET";
 const DEFAULT_SOCKET_NAME: &str = "calisto.sock";
@@ -196,6 +197,7 @@ pub(crate) fn accept_loop(
     listener: &UnixListener,
     tx: &Sender<Command>,
     jobs: &Sender<Job>,
+    scans: Option<&Jobs>,
     running: &std::sync::atomic::AtomicBool,
 ) {
     let live = Arc::new(AtomicUsize::new(0));
@@ -208,10 +210,10 @@ pub(crate) fn accept_loop(
                 }
                 live.fetch_add(1, Ordering::AcqRel);
                 let guard = LiveGuard(Arc::clone(&live));
-                let (tx, jobs) = (tx.clone(), jobs.clone());
+                let (tx, jobs, scans) = (tx.clone(), jobs.clone(), scans.cloned());
                 let spawned = thread::Builder::new()
                     .name("calisto-conn".to_owned())
-                    .spawn(move || serve(&stream, &tx, &jobs, &guard));
+                    .spawn(move || serve(&stream, &tx, &jobs, scans.as_ref(), &guard));
                 if let Err(e) = spawned {
                     log::warn(&format!("cannot start a connection thread: {e}"));
                 }
@@ -288,7 +290,13 @@ fn ask<T>(tx: &Sender<Command>, command: impl FnOnce(Sender<T>) -> Command) -> O
     wait.recv_timeout(REPLY_TIMEOUT).ok()
 }
 
-fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: &LiveGuard) {
+fn serve(
+    stream: &UnixStream,
+    tx: &Sender<Command>,
+    jobs: &Sender<Job>,
+    scans: Option<&Jobs>,
+    _guard: &LiveGuard,
+) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let request = read_request(stream).and_then(|line| decode_request(&line));
     let request = match request {
@@ -317,8 +325,21 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
                 .ok()
                 .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
         }
-        // C4 routes these to the scan jobs.
-        Request::Scan { .. } | Request::ScanStop => None,
+        Request::Scan { what, path } => Some(Message::Result(match scans {
+            None => refused(Reason::Disabled),
+            Some(scans) => match scans.request(what, path.as_deref()) {
+                Ok(()) => applied(),
+                Err(Refusal::Busy) => refused(Reason::Busy),
+                Err(Refusal::Disabled) => refused(Reason::Disabled),
+                Err(Refusal::InvalidTarget) => refused(Reason::InvalidTarget),
+            },
+        })),
+        Request::ScanStop => {
+            if let Some(scans) = scans {
+                scans.stop();
+            }
+            Some(Message::Result(applied()))
+        }
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(
@@ -328,6 +349,21 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
     });
     let _ = write_message(stream, version, &message);
     let _ = stream.shutdown(Shutdown::Both);
+}
+
+fn applied() -> ActionResult {
+    ActionResult {
+        status: ResultStatus::Applied,
+        dry_run: false,
+        undo_id: None,
+        reason: None,
+        warnings: Vec::new(),
+        effects: Vec::new(),
+    }
+}
+
+fn refused(reason: Reason) -> ActionResult {
+    ActionResult::failure(ResultStatus::Refused, reason, false)
 }
 
 static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(1);

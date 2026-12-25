@@ -2,3 +2,12 @@
 
 pub mod clamd_conf;
 pub mod engine;
+pub mod jobs;
+pub mod places;
+pub mod quiet;
+pub mod sigs;
+pub mod state;
+pub mod watch;
+
+#[cfg(test)]
+pub(crate) mod fake;

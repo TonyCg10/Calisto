@@ -22,6 +22,18 @@ pub(crate) fn drift_body(kind: DriftKind, subject: &str) -> String {
     }
 }
 
+/// The notice that the daily pass is late (preview section 4, «Aviso de repaso atrasado»).
+pub(crate) const LATE_BODY: &str =
+    "No has estado enchufado y sin usar el equipo a la vez. Puedes lanzarlo desde Barita.";
+
+pub(crate) fn late_summary(days: u64) -> String {
+    if days == 1 {
+        "El repaso diario lleva 1 día sin hacerse".to_owned()
+    } else {
+        format!("El repaso diario lleva {days} días sin hacerse")
+    }
+}
+
 pub(crate) fn collapsed_body(more: u32) -> String {
     format!("{more} cambios más")
 }

@@ -18,6 +18,7 @@ pub mod listeners;
 pub mod overview;
 pub mod portal;
 pub mod reviews;
+pub mod scans;
 pub mod sensors;
 pub mod units;
 
@@ -36,7 +37,7 @@ impl std::error::Error for SourceError {}
 /// Sources for this configuration. Each area chunk adds its line below; an area with no
 /// source is reported `unavailable` rather than left `starting`.
 #[must_use]
-pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
+pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
     let link = calistod::Link::new(calistod::socket_path(), calistod::Backoff::default());
     // permissions: flatpak (installed apps, overrides) and portal (permission store)
     // sensors:     PipeWire clients, v4l2 devices
@@ -46,6 +47,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // drift:       baseline and setuid scan
     // reviews:     foreign packages against the AUR approval record
     // connections, destinations: calistod's raw destinations, named and marked
+    // scans:       the antivirus engine, watched folders, jobs and history
     // overview:    folds the others; added last
     vec![
         Box::new(flatpak::PermissionsSource),
@@ -62,6 +64,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(connections::DestinationsSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
+        Box::new(scans::ScansSource::system(config)),
         Box::new(overview::OverviewSource),
     ]
 }
