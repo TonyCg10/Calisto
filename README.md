@@ -46,9 +46,10 @@ out again.
 `calisto perfil crear <name>` gives an application a profile: its own empty
 home, no network, no GPU, no sound, and only the portals you allow.
 `scripts/install.sh` installs `calisto-run`; the menu entry Calisto writes runs
-it. `calisto perfil` lists, shows, edits and removes profiles, and `calisto
-panic` makes every launcher start its application without a profile until
-`calisto panic --off`. Both work with the services stopped.
+it. `calisto perfil` lists, shows, edits and removes profiles through
+`calisto-session`. `calisto panic` makes every launcher start its application
+without a profile until `calisto panic --off`, and works with the services
+stopped.
 
 ## What it covers
 
