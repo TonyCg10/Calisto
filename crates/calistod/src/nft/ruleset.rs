@@ -108,7 +108,11 @@ impl Mirror {
         Ok((batch, next))
     }
 
-    fn rule_lines(app: AppChain, rules: &[ChainRule], ids: &BTreeMap<(RuleId, bool), u32>) -> Batch {
+    fn rule_lines(
+        app: AppChain,
+        rules: &[ChainRule],
+        ids: &BTreeMap<(RuleId, bool), u32>,
+    ) -> Batch {
         let chain = app.name();
         let mut batch = Batch::new();
         let ordered = rules
@@ -163,7 +167,11 @@ impl Mirror {
     ///
     /// # Errors
     /// No table, or a rule id appears twice.
-    pub fn plan_app(&self, app: AppChain, rules: &[ChainRule]) -> Result<(Batch, Mirror), NftError> {
+    pub fn plan_app(
+        &self,
+        app: AppChain,
+        rules: &[ChainRule],
+    ) -> Result<(Batch, Mirror), NftError> {
         if !self.created {
             return Err(NftError {
                 op: "add_app",
@@ -194,7 +202,10 @@ impl Mirror {
                 msg::new_counter(TABLE, &counter_name(rule.id)),
             ));
             if rule.dest == ChainDest::Names {
-                for (v6, kind) in [(false, SetKind::Addr4Timeout), (true, SetKind::Addr6Timeout)] {
+                for (v6, kind) in [
+                    (false, SetKind::Addr4Timeout),
+                    (true, SetKind::Addr6Timeout),
+                ] {
                     let id = next.id();
                     ids.insert((rule.id, v6), id);
                     batch.push((
@@ -240,7 +251,12 @@ impl Mirror {
 
     /// # Errors
     /// No table, a level out of range, or no chain for `app`.
-    pub fn plan_cgroup(&self, level: u8, cgroup: u64, app: AppChain) -> Result<(Batch, Mirror), NftError> {
+    pub fn plan_cgroup(
+        &self,
+        level: u8,
+        cgroup: u64,
+        app: AppChain,
+    ) -> Result<(Batch, Mirror), NftError> {
         if !self.created || !self.apps.contains_key(&app) {
             return Err(NftError {
                 op: "add_cgroup",
@@ -294,7 +310,11 @@ impl Mirror {
 
     /// # Errors
     /// The rule has no name sets.
-    pub fn plan_addrs(&self, rule: RuleId, addrs: &[(IpAddr, Duration)]) -> Result<Batch, NftError> {
+    pub fn plan_addrs(
+        &self,
+        rule: RuleId,
+        addrs: &[(IpAddr, Duration)],
+    ) -> Result<Batch, NftError> {
         let named = self
             .apps
             .values()
@@ -392,9 +412,11 @@ impl NetlinkRuleset {
             });
         }
         let kernel = SocketAddrNetlink::new(0, 0);
-        rustix::net::sendto(&self.sock, &wire, SendFlags::empty(), &kernel).map_err(|e| NftError {
-            op: "send",
-            errno: e.raw_os_error(),
+        rustix::net::sendto(&self.sock, &wire, SendFlags::empty(), &kernel).map_err(|e| {
+            NftError {
+                op: "send",
+                errno: e.raw_os_error(),
+            }
         })?;
         let deadline = Instant::now() + REPLY_DEADLINE;
         let mut first_error = None;
@@ -432,9 +454,11 @@ impl NetlinkRuleset {
         let seq = self.next_seq();
         let wire = msg::get_counters(TABLE).finish(seq);
         let kernel = SocketAddrNetlink::new(0, 0);
-        rustix::net::sendto(&self.sock, &wire, SendFlags::empty(), &kernel).map_err(|e| NftError {
-            op: "send",
-            errno: e.raw_os_error(),
+        rustix::net::sendto(&self.sock, &wire, SendFlags::empty(), &kernel).map_err(|e| {
+            NftError {
+                op: "send",
+                errno: e.raw_os_error(),
+            }
         })?;
         let deadline = Instant::now() + REPLY_DEADLINE;
         let mut out = Vec::new();
@@ -583,9 +607,9 @@ fn parse_dump(buf: &[u8], seq: u32, out: &mut Vec<(RuleId, u64)>, seen: &mut usi
         match ty {
             msg::NLMSG_DONE => return Dump::Done,
             msg::NLMSG_ERROR => {
-                let errno = body
-                    .get(0..4)
-                    .map_or(0, |c| i32::from_ne_bytes([c[0], c[1], c[2], c[3]]).saturating_neg());
+                let errno = body.get(0..4).map_or(0, |c| {
+                    i32::from_ne_bytes([c[0], c[1], c[2], c[3]]).saturating_neg()
+                });
                 if errno != 0 {
                     return Dump::Error(errno);
                 }

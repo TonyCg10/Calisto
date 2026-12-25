@@ -1,4 +1,12 @@
-//! Wire records of the eBPF programs (connection event, task record, socket record), decoded from bytes.
+//! Wire records of the eBPF programs (connection event, task record, socket record, new cgroup), decoded
+//! from bytes.
+//!
+//! | Record | Size | Where |
+//! |---|---|---|
+//! | connection event | 312 | ring buffer `events` |
+//! | task record | 272 | iterator `exe_by_task` |
+//! | socket record | 32 | iterator `socks_by_task` |
+//! | cgroup event: `cgroup` u64, `level` u32, pad u32, `name` 64 bytes NUL-terminated | 80 | ring buffer `cgroups` |
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -7,6 +15,8 @@ use calisto_proto::Proto;
 pub const EVENT_SIZE: usize = 312;
 pub const TASK_SIZE: usize = 272;
 pub const SOCK_SIZE: usize = 32;
+pub const CGROUP_EVENT_SIZE: usize = 80;
+const CGROUP_NAME_AT: usize = 16;
 
 const PARTS: usize = 8;
 const PART_LEN: usize = 32;
@@ -88,6 +98,34 @@ fn protocol(byte: u8) -> Option<Proto> {
 fn cstr(field: &[u8]) -> String {
     let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
     String::from_utf8_lossy(field.get(..end).unwrap_or_default()).into_owned()
+}
+
+/// A cgroup the kernel just made (tracepoint `cgroup_mkdir`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CgroupEvent {
+    /// The cgroup id: the inode of its directory under the cgroup2 mount.
+    pub cgroup: u64,
+    pub level: u32,
+    /// The last path component, as systemd wrote it (still escaped).
+    pub name: String,
+}
+
+/// `None` for a record of the wrong size, an empty name or one that is not UTF-8.
+#[must_use]
+pub fn decode_cgroup_event(bytes: &[u8]) -> Option<CgroupEvent> {
+    if bytes.len() != CGROUP_EVENT_SIZE {
+        return None;
+    }
+    let cgroup = u64::from_ne_bytes(bytes.get(0..8)?.try_into().ok()?);
+    let level = u32::from_ne_bytes(bytes.get(8..12)?.try_into().ok()?);
+    let raw = bytes.get(CGROUP_NAME_AT..)?;
+    let end = raw.iter().position(|b| *b == 0)?;
+    let name = std::str::from_utf8(&raw[..end]).ok()?;
+    (!name.is_empty()).then(|| CgroupEvent {
+        cgroup,
+        level,
+        name: name.to_owned(),
+    })
 }
 
 /// `None` unless `bytes` is exactly one record with a known family and protocol and `parts` of 0 to 8.
@@ -346,5 +384,31 @@ mod tests {
         );
         assert_eq!(s[1].proto, Proto::Udp);
         assert!(s[1].addr.is_unspecified());
+    }
+
+    #[test]
+    fn cgroup_record_decodes_and_short_records_are_counted() {
+        let mut rec = vec![0u8; CGROUP_EVENT_SIZE];
+        rec[0..8].copy_from_slice(&0x19a97u64.to_ne_bytes());
+        rec[8..12].copy_from_slice(&5u32.to_ne_bytes());
+        rec[16..16 + 21].copy_from_slice(b"app-firefox-42.scope\0");
+        assert_eq!(
+            decode_cgroup_event(&rec),
+            Some(CgroupEvent {
+                cgroup: 0x19a97,
+                level: 5,
+                name: "app-firefox-42.scope".into()
+            })
+        );
+        assert_eq!(decode_cgroup_event(&rec[..79]), None);
+        let mut unterminated = rec.clone();
+        unterminated[16..].fill(b'a');
+        assert_eq!(decode_cgroup_event(&unterminated), None);
+        let mut empty = rec.clone();
+        empty[16] = 0;
+        assert_eq!(decode_cgroup_event(&empty), None);
+        let mut bad = rec;
+        bad[16] = 0xff;
+        assert_eq!(decode_cgroup_event(&bad), None);
     }
 }

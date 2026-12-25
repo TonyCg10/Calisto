@@ -151,7 +151,8 @@ impl Msg {
     pub fn begin(&mut self, ty: u16) -> &mut Self {
         self.nests.push(self.buf.len());
         self.buf.extend_from_slice(&[0, 0]);
-        self.buf.extend_from_slice(&(ty | NLA_F_NESTED).to_ne_bytes());
+        self.buf
+            .extend_from_slice(&(ty | NLA_F_NESTED).to_ne_bytes());
         self
     }
 
@@ -420,7 +421,13 @@ fn elems_head(kind: Kind, flags: u16, table: &str, set: &str, id: Option<u32>) -
 }
 
 fn anon_elems(table: &str, id: u32, keys: &[&[u8]]) -> Msg {
-    let mut m = elems_head(Kind::NewSetElem, NLM_F_CREATE | NLM_F_ACK, table, "__set%d", Some(id));
+    let mut m = elems_head(
+        Kind::NewSetElem,
+        NLM_F_CREATE | NLM_F_ACK,
+        table,
+        "__set%d",
+        Some(id),
+    );
     for (n, key) in keys.iter().enumerate() {
         m.begin(u16::try_from(n + 1).unwrap_or(1))
             .data_value(1, key)

@@ -2,11 +2,13 @@
 
 use std::io;
 
-use calisto_core::net::{RawEvent, SockRecord, TaskRecord};
+use calisto_core::net::{CgroupEvent, RawEvent, SockRecord, TaskRecord};
 
 pub trait Kernel: Send {
     /// Connection events waiting in the ring buffer, decoded.
     fn events(&mut self) -> Vec<RawEvent>;
+    /// New cgroups waiting in their ring buffer, decoded (F7 tracker).
+    fn cgroup_events(&mut self) -> Vec<CgroupEvent>;
     /// # Errors
     /// The task iterator is not loaded or its run failed.
     fn tasks(&mut self) -> io::Result<Vec<TaskRecord>>;
@@ -31,10 +33,11 @@ mod aya_kernel {
     use std::io::{self, Read};
 
     use aya::maps::{Array, HashMap as BpfHashMap, MapData, RingBuf};
-    use aya::programs::{FEntry, Iter};
+    use aya::programs::{BtfTracePoint, FEntry, Iter};
     use aya::{Btf, Ebpf};
     use calisto_core::net::{
-        RawEvent, SockRecord, TaskRecord, decode_event, decode_socks, decode_tasks,
+        CgroupEvent, RawEvent, SockRecord, TaskRecord, decode_cgroup_event, decode_event,
+        decode_socks, decode_tasks,
     };
 
     use super::Kernel;
@@ -54,6 +57,7 @@ mod aya_kernel {
         // The programs and their links live as long as this value.
         ebpf: Ebpf,
         ring: Option<RingBuf<MapData>>,
+        cgroup_ring: Option<RingBuf<MapData>>,
         loopback: Option<BpfHashMap<MapData, u64, u64>>,
         dropped: Option<Array<MapData, u64>>,
         attached: Vec<&'static str>,
@@ -94,10 +98,17 @@ mod aya_kernel {
                     Err(e) => log::warn(&format!("{function}: {}", tail(&e))),
                 }
             }
+            match load_tracepoint(&mut ebpf, "on_cgroup_mkdir", "cgroup_mkdir", &btf) {
+                Ok(()) => attached.push("cgroup_mkdir"),
+                Err(e) => log::warn(&format!("cgroup_mkdir: {}", tail(&e))),
+            }
             let tasks_ready = load_iter(&mut ebpf, "exe_by_task", "task", &btf);
             let socks_ready = load_iter(&mut ebpf, "socks_by_task", "task_file", &btf);
             let ring = ebpf
                 .take_map("events")
+                .and_then(|m| RingBuf::try_from(m).ok());
+            let cgroup_ring = ebpf
+                .take_map("cgroups")
                 .and_then(|m| RingBuf::try_from(m).ok());
             let loopback = ebpf
                 .take_map("loopback")
@@ -108,6 +119,7 @@ mod aya_kernel {
             Ok(AyaKernel {
                 ebpf,
                 ring,
+                cgroup_ring,
                 loopback,
                 dropped,
                 attached,
@@ -138,6 +150,23 @@ mod aya_kernel {
         }
     }
 
+    fn load_tracepoint(
+        ebpf: &mut Ebpf,
+        program: &str,
+        tracepoint: &str,
+        btf: &Btf,
+    ) -> Result<(), String> {
+        let prog: &mut BtfTracePoint = ebpf
+            .program_mut(program)
+            .ok_or("program missing from the object")?
+            .try_into()
+            .map_err(|e| format!("{e:?}"))?;
+        prog.load(tracepoint, btf)
+            .map_err(|e| format!("load: {e:?}"))?;
+        prog.attach().map_err(|e| format!("attach: {e:?}"))?;
+        Ok(())
+    }
+
     fn load_iter(ebpf: &mut Ebpf, program: &str, target: &str, btf: &Btf) -> bool {
         let result = (|| -> Result<(), String> {
             let prog: &mut Iter = ebpf
@@ -162,6 +191,21 @@ mod aya_kernel {
             while out.len() < MAX_EVENTS_PER_CALL {
                 let Some(item) = ring.next() else { break };
                 match decode_event(&item) {
+                    Some(event) => out.push(event),
+                    None => self.malformed += 1,
+                }
+            }
+            out
+        }
+
+        fn cgroup_events(&mut self) -> Vec<CgroupEvent> {
+            let Some(ring) = self.cgroup_ring.as_mut() else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            while out.len() < MAX_EVENTS_PER_CALL {
+                let Some(item) = ring.next() else { break };
+                match decode_cgroup_event(&item) {
                     Some(event) => out.push(event),
                     None => self.malformed += 1,
                 }
@@ -222,6 +266,7 @@ mod aya_kernel {
 #[derive(Default)]
 pub struct FakeKernel {
     pub event_queue: Vec<RawEvent>,
+    pub cgroup_queue: Vec<CgroupEvent>,
     pub task_list: Vec<TaskRecord>,
     pub sock_list: Vec<SockRecord>,
     pub loopback_counts: Vec<(u64, u64)>,
@@ -234,6 +279,9 @@ pub struct FakeKernel {
 impl Kernel for FakeKernel {
     fn events(&mut self) -> Vec<RawEvent> {
         std::mem::take(&mut self.event_queue)
+    }
+    fn cgroup_events(&mut self) -> Vec<CgroupEvent> {
+        std::mem::take(&mut self.cgroup_queue)
     }
     fn tasks(&mut self) -> io::Result<Vec<TaskRecord>> {
         self.task_runs += 1;

@@ -1,4 +1,5 @@
-/* Calisto F4 kernel programs: three fentry hooks that observe connections, two iterators for executables and sockets. Observation only. */
+/* Calisto kernel programs: three fentry hooks that observe connections, two iterators for executables and sockets,
+ * and a cgroup_mkdir hook that reports new cgroups (F7). Observation only. */
 #include "vmlinux_min.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
@@ -46,6 +47,15 @@ struct sock_record {
 	__u8 addr[16]; /* local address */
 };
 
+/* A new cgroup: its id (the kernfs node id), level and last path component. */
+#define CGROUP_NAME_LEN 64
+struct cgroup_event {
+	__u64 cgroup;
+	__u32 level;
+	__u32 pad;
+	char name[CGROUP_NAME_LEN];
+};
+
 struct seen_key {
 	__u64 cgroup;
 	__u8 addr[16];
@@ -71,6 +81,12 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 20);
 } events SEC(".maps");
+
+/* New cgroups go to a buffer of their own, so the connection records keep their F4 layout. */
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 16);
+} cgroups SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -253,6 +269,22 @@ SEC("fentry/udpv6_sendmsg")
 int BPF_PROG(on_udpv6_sendmsg, struct sock *sk, struct msghdr *msg)
 {
 	return from_msg(sk, msg);
+}
+
+SEC("tp_btf/cgroup_mkdir")
+int BPF_PROG(on_cgroup_mkdir, struct cgroup *cgrp, const char *path)
+{
+	struct cgroup_event *e = bpf_ringbuf_reserve(&cgroups, sizeof(*e), 0);
+	if (!e) {
+		count_dropped();
+		return 0;
+	}
+	__builtin_memset(e, 0, sizeof(*e));
+	e->cgroup = BPF_CORE_READ(cgrp, kn, id);
+	e->level = BPF_CORE_READ(cgrp, level);
+	bpf_probe_read_kernel_str(e->name, CGROUP_NAME_LEN, BPF_CORE_READ(cgrp, kn, name));
+	bpf_ringbuf_submit(e, 0);
+	return 0;
 }
 
 SEC("iter/task")
