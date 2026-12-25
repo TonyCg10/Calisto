@@ -125,7 +125,7 @@ pub fn diff(old: &Baseline, new: &Baseline, now: &str) -> Vec<DriftItem> {
     added(
         &mut out,
         PART_LISTENERS,
-        &old.listeners,
+        &same_port_view(&old.listeners, &new.listeners),
         &new.listeners,
         rec,
         (DriftKind::ListenerAdded, "listener_added", "new open port"),
@@ -312,6 +312,29 @@ pub fn listener_key(item: &ListenerItem, ephemeral: (u16, u16)) -> Option<String
     Some(format!("{proto}:{}:{app}", item.port))
 }
 
+/// The old listener keys plus every new key that only gained or lost its attribution: the same
+/// `<proto>:<port>` with `-` (unknown) on one side. Naming the owner of a known port is not a new port.
+fn same_port_view(old: &BTreeSet<String>, new: &BTreeSet<String>) -> BTreeSet<String> {
+    fn split(key: &str) -> (&str, &str) {
+        let mut cut = key.match_indices(':').map(|(i, _)| i);
+        match (cut.next(), cut.next()) {
+            (Some(_), Some(second)) => (&key[..second], &key[second + 1..]),
+            _ => (key, ""),
+        }
+    }
+    let mut view = old.clone();
+    for key in new {
+        let (port, app) = split(key);
+        if old.iter().any(|other| {
+            let (other_port, other_app) = split(other);
+            other_port == port && (app == "-" || other_app == "-")
+        }) {
+            view.insert(key.clone());
+        }
+    }
+    view
+}
+
 /// Result of reading a state file.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stored<T> {
@@ -452,6 +475,26 @@ mod tests {
         let (next, items) = advance(&base, &seen, NOW);
         assert!(items.is_empty());
         assert!(next.units.is_empty());
+    }
+
+    #[test]
+    fn naming_the_owner_of_a_known_port_is_not_a_new_port() {
+        let old = set(&["tcp:22:-", "udp:53:resolved"]);
+        let new = set(&[
+            "tcp:22:sshd.service",
+            "udp:53:-",
+            "tcp:80:nginx",
+            "udp:53:other",
+        ]);
+        let view = same_port_view(&old, &new);
+        assert!(view.contains("tcp:22:sshd.service"));
+        assert!(view.contains("udp:53:-"));
+        assert!(
+            !view.contains("udp:53:other"),
+            "another named owner is a change"
+        );
+        assert!(!view.contains("tcp:80:nginx"));
+        assert!(!same_port_view(&set(&["tcp:22:a"]), &set(&["tcp:22:b"])).contains("tcp:22:b"));
     }
 
     #[test]
