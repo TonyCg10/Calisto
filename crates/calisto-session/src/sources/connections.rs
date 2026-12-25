@@ -805,7 +805,17 @@ mod tests {
     #[test]
     fn calistod_absent_leaves_both_areas_unavailable_and_listeners_on_their_own() {
         let rig = rig(None, &config(7, true), false);
-        let reason = |area| unavailable_reason(get(&rig, area, None));
+        // The relay says "connecting" until its first attempt fails; under load that takes a while.
+        let reason = |area| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let text = unavailable_reason(get(&rig, area, None));
+                if text != "connecting to calistod" || Instant::now() >= deadline {
+                    return text;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+        };
         assert_eq!(reason(Area::Connections), "calistod is not running");
         assert_eq!(reason(Area::Destinations), "calistod is not running");
         let Message::Hello(hello) = ask_at(&rig.service, 3, Request::Hello) else {
