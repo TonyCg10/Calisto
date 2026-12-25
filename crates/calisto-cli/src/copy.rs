@@ -22,6 +22,9 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   flatpak                permisos de Flatpak por aplicación, con tus cambios
   journal                cambios hechos por Calisto, para deshacerlos
   undo ID | undo --all   deshace un cambio del diario, o todos
+  net                    bloqueos de red; net block APP [DESTINO] [--subdomains],
+                         net unblock ID, net revert, net resume, net protected
+  panic                  quita todos los bloqueos: para calistod y lo desactiva (root)
   watch [ÁREA…]          sigue los cambios de una o varias áreas
   check-config           comprueba el archivo de configuración
   aur gate               revisa el paquete AUR del directorio actual (lo llama paru)
@@ -37,6 +40,7 @@ Opciones:
   --all                  muestra también lo que no es amplio ni arranca al inicio
   --app CLAVE|NOMBRE     todos los destinos de una aplicación (solo connections)
   --new                  solo los destinos nuevos (solo connections)
+  --subdomains           el bloqueo cubre también los subdominios (solo net block)
   --json                 imprime cada mensaje del servicio tal como llegó
   --config RUTA          archivo de configuración (solo check-config)";
 
@@ -808,3 +812,225 @@ pub fn flatpak_state(item: &calisto_proto::FlatpakItem) -> &'static str {
         "sobrante"
     }
 }
+
+// ---- network rules: `calisto net`, `block`, `panic` ----
+
+pub const LABEL_BLOCKS: &str = "Bloqueos";
+pub const NET_DOWN: &str =
+    "calistod no está en marcha: no hay ningún bloqueo activo. Tus reglas vuelven cuando arranque.";
+pub const NET_NEED_SESSION: &str =
+    "calisto-session no está en marcha: no puedo saber qué bloqueos hay. Arráncalo con:";
+pub const NET_OLD_SERVICE: &str = "El servicio no conoce los bloqueos de red (protocolo 4).";
+pub const NET_DISABLED: &str = "Calisto está desactivado: no hay ningún bloqueo activo. Para volver a activarlo, borra este archivo y reinicia el servicio:";
+pub const NET_PAUSED: &str = "Los bloqueos están en pausa: calistod no arrancó bien varias veces seguidas y no aplica ninguna regla. Para volver a aplicarlas:\n\n  calisto net resume";
+pub const NET_BAD_FILE: &str =
+    "El archivo de reglas no se pudo leer: no hay bloqueos activos hasta que se arregle.";
+pub const NET_REMOVE_DISABLED: &str =
+    "sudo rm /etc/calisto/disabled && sudo systemctl restart calistod";
+pub const NET_NONE: &str = "No hay ningún bloqueo.";
+pub const NET_NEVER: &str = "Nunca se bloquean: lo que no sale del equipo, el DNS, el DHCP y {n} servicios protegidos (calisto net protected).";
+pub const NET_IF_WRONG: &str =
+    "Si algo va mal: sudo systemctl stop calistod quita todos los bloqueos al momento.";
+pub const NET_PENDING_MARK: &str = "sin confirmar";
+pub const NET_HITS_HEADER: &str = "intentos hoy";
+pub const NET_UNDONE_HEADER: &str = "Deshechos hace poco:";
+pub const NET_WHOLE_NETWORK: &str = "toda su red";
+pub const NET_KEEP_ELSEWHERE: &str = "Un bloqueo solo se mantiene desde donde se hizo: responde «s» a la pregunta de «calisto net block», o pulsa Mantener en Barita o en el aviso «Bloqueo sin confirmar». «calisto net revert» sí lo deshace desde aquí.";
+pub const NET_NOTHING_PENDING: &str = "No hay ningún bloqueo esperando confirmación.";
+pub const NET_BAD_RULE_ID: &str =
+    "el id de una regla es una n y un número (n1, n2…); míralo con «calisto net»";
+pub const NET_WINDOW_ENDED: &str = "El plazo ya había terminado: el bloqueo se deshizo solo.";
+pub const NET_NEEDS_SERVICE: &str =
+    "las órdenes de bloqueo necesitan calisto-session y calistod en marcha";
+pub const NET_PROTECTED_HEAD: &str = "Calisto nunca bloquea la red de estos servicios (el sistema se quedaría sin red, sin sesión o sin forma de deshacerlo):";
+pub const NET_PROTECTED_TAIL: &str = "Tampoco bloquea, para ninguna aplicación: el propio equipo (loopback), el DNS (puertos 53 y 853) ni el DHCP (67, 68, 546 y 547). La red local sí se puede bloquear.\nTampoco bloquea el programa desde el que lanzas la orden.";
+
+/// Units no rule may name, as `calisto net protected` lists them (DESIGN §8 plus the link daemons).
+pub const PROTECTED_UNITS: [(&str, &str); 19] = [
+    ("greetd.service", "pantalla de inicio de sesión"),
+    ("systemd-logind.service", "sesiones"),
+    ("dbus.service", "bus del sistema"),
+    ("dbus-broker.service", "bus del sistema"),
+    ("polkit.service", "permisos de administración"),
+    ("NetworkManager.service", "red"),
+    ("systemd-resolved.service", "DNS"),
+    ("systemd-journald.service", "registro del sistema"),
+    ("niri.service", "escritorio"),
+    ("celestina.service", "Celestina"),
+    ("calistod.service", "Calisto"),
+    ("calisto-session.service", "Calisto"),
+    ("wpa_supplicant.service", "Wi-Fi"),
+    ("iwd.service", "Wi-Fi"),
+    ("systemd-networkd.service", "red"),
+    ("systemd-timesyncd.service", "hora"),
+    ("chronyd.service", "hora"),
+    ("dhcpcd.service", "DHCP"),
+    ("ModemManager.service", "módem"),
+];
+
+pub fn net_never() -> String {
+    NET_NEVER.replace("{n}", &(PROTECTED_UNITS.len() + 1).to_string())
+}
+
+pub fn net_blocks_header(count: usize) -> String {
+    format!("{LABEL_BLOCKS} ({count})")
+}
+
+pub fn net_dest(dest: Option<&calisto_proto::RuleDest>) -> String {
+    use calisto_proto::RuleDest;
+    match dest {
+        None => NET_WHOLE_NETWORK.to_owned(),
+        Some(RuleDest::Name(d)) if d.subdomains => format!("{} y subdominios", d.name),
+        Some(RuleDest::Name(d)) => d.name.clone(),
+        Some(RuleDest::Addr(d)) => d.addr.clone(),
+    }
+}
+
+pub fn net_undone_row(name: &str, dest: &str, why: calisto_proto::RevertWhy) -> String {
+    let why = match why {
+        calisto_proto::RevertWhy::Timeout => "no lo mantuviste",
+        calisto_proto::RevertWhy::Reverted => "lo deshiciste",
+    };
+    format!("  {name} · {dest} ({why})")
+}
+
+pub fn net_down_reason(reason: &str) -> String {
+    format!("Los bloqueos no están disponibles: {reason}")
+}
+
+pub fn status_blocks(rules: usize, pending: bool) -> String {
+    let base = match rules {
+        0 => "ninguno".to_owned(),
+        1 => "1 regla".to_owned(),
+        n => format!("{n} reglas"),
+    };
+    if pending {
+        format!("{base} · hay un cambio sin confirmar")
+    } else {
+        base
+    }
+}
+
+pub const STATUS_BLOCKS_DOWN: &str = "sin bloqueos activos (calistod parado)";
+pub const STATUS_BLOCKS_PAUSED: &str = "en pausa (calisto net resume)";
+pub const STATUS_BLOCKS_OLD: &str = "no disponible con este servicio";
+
+pub const MARK_BLOCKED: &str = "bloqueado";
+pub const MARK_NO_NETWORK: &str = "sin red";
+
+/// What the person is told a rule will cut.
+pub fn block_will_cut(name: &str, dest: Option<&calisto_proto::RuleDest>) -> String {
+    match dest {
+        None => format!("{name} no podrá conectarse a nada fuera de este equipo."),
+        Some(_) => format!("{name} no podrá conectarse a {}.", net_dest(dest)),
+    }
+}
+
+pub fn block_applied(secs: u64) -> String {
+    format!("Aplicado. Se deshace solo en {secs} s si no lo mantienes.")
+}
+
+pub fn block_resolved(addresses: u32) -> String {
+    match addresses {
+        0 => "Por nombre; hoy no resuelve a ninguna dirección.".to_owned(),
+        1 => "Por nombre; hoy 1 dirección.".to_owned(),
+        n => format!("Por nombre; hoy {n} direcciones."),
+    }
+}
+
+pub fn keep_prompt(secs: u64) -> String {
+    format!("¿Mantenerlo? [s/N] ({secs} s) ")
+}
+
+pub fn block_kept(rule: &str) -> String {
+    format!("Mantenido: regla {rule}.")
+}
+
+pub fn block_undone(name: &str, dest: Option<&calisto_proto::RuleDest>, window: u64) -> String {
+    let back = match dest {
+        None => format!("{name} vuelve a tener red."),
+        Some(_) => format!("{name} vuelve a conectarse a {}.", net_dest(dest)),
+    };
+    format!("Deshecho: no lo mantuviste en {window} s. {back}")
+}
+
+pub fn rule_removed(id: &str) -> String {
+    format!("Quitado: regla {id}.")
+}
+
+pub fn pending_reverted(id: &str) -> String {
+    format!("Deshecho: regla {id} quitada.")
+}
+
+pub fn resumed(change: Option<&str>) -> String {
+    match change {
+        Some(_) => "Bloqueos reanudados. Se deshacen solos en 60 s si no los mantienes; confírmalos en Barita o en el aviso.".to_owned(),
+        None => "Bloqueos reanudados.".to_owned(),
+    }
+}
+
+/// Spanish text of a `refused` reason; `None` for a reason this version does not know.
+pub fn refusal(reason: &str, name: &str, dest: &str) -> Option<String> {
+    Some(match reason {
+        "protected" => {
+            format!("{name} está protegido: sin él te quedarías sin red. Calisto nunca lo bloquea.")
+        }
+        "self" => format!(
+            "{name} es el programa desde el que lanzas esta orden: bloquearlo te dejaría sin forma de deshacerlo."
+        ),
+        "unblockable_kind" => format!(
+            "{name} no se puede bloquear: comparte su grupo con otros programas. Ábrela desde el lanzador de Celestina."
+        ),
+        "never_destination" => format!(
+            "{dest} no se bloquea: es el propio equipo, el DNS o el DHCP, y sin ellos nada funcionaría."
+        ),
+        "bad_name" => {
+            format!("«{dest}» no es un nombre ni una dirección que Calisto pueda bloquear.")
+        }
+        "limit" => {
+            "Ya hay demasiadas reglas: quita alguna con «calisto net unblock ID».".to_owned()
+        }
+        "duplicate" => format!("Esa regla ya existe para {name}: míralo con «calisto net»."),
+        _ => return None,
+    })
+}
+
+pub fn not_blockable(why: Option<calisto_proto::BlockWhy>, name: &str) -> String {
+    match why {
+        Some(calisto_proto::BlockWhy::Protected) => refusal("protected", name, ""),
+        _ => refusal("unblockable_kind", name, ""),
+    }
+    .unwrap_or_default()
+}
+
+pub const NET_BUSY: &str = "Hay otro cambio esperando confirmación: mantenlo o deshazlo (calisto net revert) y vuelve a intentarlo.";
+pub const NET_UNAUTHORIZED: &str = "No se autorizó el cambio: la contraseña no se dio, no hay agente de polkit o la orden no es de esta conexión.";
+pub const NET_CALISTOD_DOWN: &str =
+    "calistod no está en marcha: no se puede cambiar ningún bloqueo.";
+
+pub fn net_failed(why: &str) -> String {
+    format!("el cambio de red falló: {why}")
+}
+
+// ---- panic ----
+
+pub const PANIC_NEEDS_ROOT: &str =
+    "calisto panic necesita ser root para parar calistod. Corre estas dos órdenes:";
+pub const PANIC_CMD_STOP: &str = "sudo systemctl stop calistod";
+pub const PANIC_CMD_DISABLE: &str = "sudo touch /etc/calisto/disabled";
+pub const PANIC_ALL: &str = "O, en una sola orden: sudo calisto panic";
+pub const PANIC_STOPPED: &str =
+    "calistod parado: la tabla de bloqueos murió con él y no queda ningún bloqueo.";
+pub const PANIC_MARKED: &str =
+    "Escrito /etc/calisto/disabled: calistod no aplicará reglas al arrancar.";
+pub const PANIC_UNDO: &str =
+    "Para volver: sudo rm /etc/calisto/disabled && sudo systemctl enable --now calistod";
+
+pub fn panic_mark_failed(why: &str) -> String {
+    format!("no se pudo escribir /etc/calisto/disabled: {why}")
+}
+
+pub fn panic_stop_failed(why: &str) -> String {
+    format!("no se pudo parar calistod ({why}); prueba: {PANIC_CMD_STOP}")
+}
+pub const PANIC_PARTIAL: &str = "panic no terminó: repite las órdenes que fallaron";

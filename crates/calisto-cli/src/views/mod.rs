@@ -5,6 +5,7 @@ mod drift;
 mod flatpak;
 mod journal;
 mod listeners;
+pub mod net;
 mod permissions;
 mod reviews;
 mod sensors;

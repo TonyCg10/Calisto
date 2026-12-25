@@ -48,6 +48,11 @@ fn version_of(request: &Request) -> u32 {
         Request::Hello => return LATEST_VERSION,
         Request::Get { area, .. } => std::slice::from_ref(area),
         Request::Subscribe { areas, .. } => areas,
+        Request::NetRuleAdd { .. }
+        | Request::NetRuleRemove { .. }
+        | Request::NetKeep { .. }
+        | Request::NetRevert { .. }
+        | Request::NetResume => return LATEST_VERSION,
         _ => &[],
     };
     areas
@@ -141,6 +146,38 @@ pub fn request_at(socket: &Path, request: &Request, version: u32) -> Result<Mess
 /// As [`request_line`], plus a reply that is not a message.
 pub fn request(socket: &Path, request: &Request) -> Result<Message, ClientError> {
     decode(&request_line(socket, request)?)
+}
+
+/// A password prompt (polkit, up to 120 s inside `calistod`) sits behind a net request.
+const NET_REPLY_TIMEOUT: Duration = Duration::from_secs(130);
+
+/// One connection that carries several net requests: the session lets only the connection that
+/// got a change id keep or revert it (B14).
+pub struct NetConn {
+    reader: BufReader<UnixStream>,
+}
+
+impl NetConn {
+    /// # Errors
+    /// `NotRunning` when nothing listens; otherwise I/O.
+    pub fn open(socket: &Path) -> Result<NetConn, ClientError> {
+        let stream = connect(socket)?;
+        stream
+            .set_read_timeout(Some(NET_REPLY_TIMEOUT))
+            .map_err(ClientError::Io)?;
+        Ok(NetConn {
+            reader: BufReader::new(stream),
+        })
+    }
+
+    /// One net request and its decoded reply; an `error` message is returned, not raised.
+    ///
+    /// # Errors
+    /// I/O, framing, or a service that closed the connection.
+    pub fn ask(&mut self, request: &Request) -> Result<Message, ClientError> {
+        send(self.reader.get_mut(), request)?;
+        decode(&read_line(&mut self.reader)?)
+    }
 }
 
 /// Subscribes and hands each message line, as it arrived, to `on` until it returns false.
@@ -254,7 +291,7 @@ mod tests {
             panic!("not a hello")
         };
         assert_eq!(hello.calisto_version, "0.2.0");
-        assert_eq!(old_service.join().unwrap(), [3, 1]);
+        assert_eq!(old_service.join().unwrap(), [4, 1]);
     }
 
     #[test]
@@ -273,7 +310,7 @@ mod tests {
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
             panic!("not a hello")
         };
-        assert_eq!(hello.areas.len(), 12);
+        assert_eq!(hello.areas.len(), 13);
         assert_eq!(hello.mode, calisto_proto::Mode::Observe);
         let Message::Error(error) = request(
             &socket,

@@ -305,7 +305,20 @@ fn row(d: &DestinationItem, options: &RenderOptions) -> String {
         line.push_str("  ");
         line.push_str(copy::NEW_MARK);
     }
+    if d.blocked.is_some() {
+        line.push_str("  ");
+        line.push_str(copy::MARK_BLOCKED);
+    }
     line
+}
+
+/// An application whose whole network a rule cuts says so on its heading.
+fn with_cut(head: String, item: &ConnectionItem) -> String {
+    if item.cut.is_some() {
+        format!("{head}  {}", copy::MARK_NO_NETWORK)
+    } else {
+        head
+    }
 }
 
 fn learning_until(items: &[ConnectionItem]) -> Option<String> {
@@ -350,7 +363,10 @@ pub fn render(
     };
     let mut out = vec![header, String::new()];
     for item in apps {
-        out.push(copy::app_group(&app_name(&item.app), rule(item)));
+        out.push(with_cut(
+            copy::app_group(&app_name(&item.app), rule(item)),
+            item,
+        ));
         let mine = busiest(destinations, &item.key, new_only);
         for d in mine.iter().take(TOP_DESTINATIONS) {
             out.push(row(d, options));
@@ -376,10 +392,13 @@ pub fn render_app(
     options: &RenderOptions,
 ) -> String {
     let mine = busiest(destinations, &item.key, new_only);
-    let head = copy::app_group_total(
-        &app_name(&item.app),
-        rule(item),
-        u64::from(item.destinations),
+    let head = with_cut(
+        copy::app_group_total(
+            &app_name(&item.app),
+            rule(item),
+            u64::from(item.destinations),
+        ),
+        item,
     );
     if mine.is_empty() {
         let body = if new_only {
@@ -395,7 +414,7 @@ pub fn render_app(
 }
 
 /// Names and addresses come from other programs: no control byte reaches the terminal.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect()

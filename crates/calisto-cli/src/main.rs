@@ -5,6 +5,7 @@ mod aur;
 mod client;
 mod copy;
 mod offline;
+mod panic;
 mod views;
 
 use std::collections::BTreeMap;
@@ -21,7 +22,7 @@ use calisto_proto::{
 };
 use serde_json::Value;
 
-use args::{Args, Command, parse_args};
+use args::{Args, Command, NetCommand, parse_args};
 use calisto_proto::ResultStatus;
 use client::{ClientError, request, request_at, request_line, subscribe, subscribe_lines};
 use views::{RenderOptions, StatusParts};
@@ -146,6 +147,18 @@ fn overview_of(socket: &Path, hello: &calisto_proto::Hello) -> Vec<Value> {
     items_of(socket, Area::Overview)
 }
 
+/// The `net_rules` items when the service reads them; `None` while calistod is down or old.
+fn net_rules_of(
+    socket: &Path,
+    hello: &calisto_proto::Hello,
+) -> Option<Vec<calisto_proto::NetRulesEntry>> {
+    let ready = hello
+        .areas
+        .get(&Area::NetRules)
+        .is_some_and(|status| status.state == calisto_proto::AreaState::Ready);
+    ready.then(|| views::decode(&items_of(socket, Area::NetRules)))
+}
+
 fn empty_overview() -> OverviewItem {
     OverviewItem {
         connections: None,
@@ -192,6 +205,7 @@ fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientE
         listeners: views::decode(&items_of(socket, Area::Listeners)),
         drift: views::decode(&items_of(socket, Area::Drift)),
         reviews: views::decode(&items_of(socket, Area::Reviews)),
+        net_rules: net_rules_of(socket, &hello),
     };
     Ok(views::render_status(&overview, &hello, &parts, options))
 }
@@ -390,9 +404,97 @@ fn talk(args: &Args) -> Result<(), Failure> {
             | Command::Version
             | Command::Help
             | Command::Aur(_)
+            | Command::Net(_)
+            | Command::Panic
             | Command::Undo(_),
             _,
         ) => Ok(()),
+    }
+}
+
+/// `calisto net ...`: the list, `block` with its keep question, and the one-shot requests.
+fn net_command(command: &NetCommand, args: &Args) -> ExitCode {
+    use views::net::{self, Live, TerminalConfirm};
+    match command {
+        NetCommand::Protected => {
+            println!("{}", net::protected_text());
+            return ExitCode::SUCCESS;
+        }
+        NetCommand::Keep => return fail(copy::NET_KEEP_ELSEWHERE),
+        _ => {}
+    }
+    let Ok(socket) = calisto_session::socket_path() else {
+        return fail(&ClientError::NoSocket.to_string());
+    };
+    if args.json && *command == NetCommand::List {
+        return match request_line(
+            &socket,
+            &Request::Get {
+                area: Area::NetRules,
+                app: None,
+            },
+        ) {
+            Ok(line) => {
+                print_line(&line);
+                ExitCode::SUCCESS
+            }
+            Err(e) if not_running(&e) => fail(copy::JSON_NEEDS_SERVICE),
+            Err(e) => fail(&e.to_string()),
+        };
+    }
+    let mut live = Live::new(socket);
+    let outcome = match command {
+        NetCommand::List => match net::run_list(&mut live, &render_options(args)) {
+            Ok(text) => Ok(text),
+            Err(e) if not_running(&e) => Ok(format!(
+                "{}\n\n{}\n\n  {}",
+                copy::SERVICE_STOPPED_NOTE,
+                copy::NET_NEED_SESSION,
+                copy::START_SESSION
+            )),
+            Err(e) => Err(e.to_string()),
+        },
+        NetCommand::Block {
+            app,
+            dest,
+            subdomains,
+        } => {
+            let mut confirm = TerminalConfirm {
+                tty: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+            };
+            net::run_block(
+                &mut live,
+                &mut confirm,
+                &mut |line| println!("{line}"),
+                app,
+                dest.as_deref(),
+                *subdomains,
+                SystemTime::now(),
+            )
+            .map(|()| String::new())
+        }
+        NetCommand::Unblock(id) => net::run_unblock(&mut live, id),
+        NetCommand::Revert => net::run_revert(&mut live),
+        NetCommand::Resume => net::run_resume(&mut live),
+        NetCommand::Keep | NetCommand::Protected => Ok(String::new()),
+    };
+    match outcome {
+        Ok(text) => {
+            if !text.is_empty() {
+                println!("{text}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+fn panic_command() -> ExitCode {
+    match panic::run(panic::effective_uid(), &mut panic::System, &mut |line| {
+        println!("{line}");
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => fail(&why),
     }
 }
 
@@ -420,6 +522,8 @@ fn main() -> ExitCode {
         }
         Command::CheckConfig => check_config(args.config.as_deref()),
         Command::Undo(ref target) => undo_command(target.as_deref()),
+        Command::Net(ref command) => net_command(command, &args),
+        Command::Panic => panic_command(),
         Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,

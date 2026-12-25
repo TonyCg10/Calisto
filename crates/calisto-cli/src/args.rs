@@ -21,6 +21,9 @@ pub enum Command {
     /// `calisto undo ID`; `None` is `undo --all`.
     Undo(Option<String>),
     Aur(AurCommand),
+    Net(NetCommand),
+    /// `calisto panic`: stop `calistod` and write the kill switch.
+    Panic,
     Version,
     Help,
 }
@@ -38,6 +41,23 @@ pub enum AurCommand {
         pkgbase: String,
         revoke: bool,
     },
+}
+
+/// What `calisto net` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetCommand {
+    List,
+    /// `dest` is the word as typed: a name, an address or a CIDR; `None` is the whole network.
+    Block {
+        app: String,
+        dest: Option<String>,
+        subdomains: bool,
+    },
+    Unblock(String),
+    Keep,
+    Revert,
+    Resume,
+    Protected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +115,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     let mut setup_flags: Vec<String> = Vec::new();
     let mut app: Option<String> = None;
     let mut new_only = false;
+    let mut subdomains = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -103,6 +124,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
             "--new" => new_only = true,
+            "--subdomains" => subdomains = true,
             "--app" => app = Some(args.next().ok_or(ArgsError::MissingValue("--app"))?),
             flag if flag.starts_with("--app=") => app = Some(flag["--app=".len()..].to_owned()),
             "--write" | "--remove" | "--revoke" => setup_flags.push(arg),
@@ -129,6 +151,16 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     };
     let command = match command {
         Command::Connections { .. } => Command::Connections { app, new_only },
+        Command::Net(NetCommand::Block {
+            app: target,
+            dest: Some(dest),
+            ..
+        }) if app.is_none() && !new_only => Command::Net(NetCommand::Block {
+            app: target,
+            dest: Some(dest),
+            subdomains,
+        }),
+        _ if subdomains => return Err(ArgsError::UnexpectedArgument("--subdomains".to_owned())),
         _ if app.is_some() => return Err(ArgsError::UnexpectedArgument("--app".to_owned())),
         _ if new_only => return Err(ArgsError::UnexpectedArgument("--new".to_owned())),
         Command::Undo(Some(_)) if all => {
@@ -204,6 +236,43 @@ fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError>
     Ok(Command::Aur(command))
 }
 
+fn net_of(rest: &[String]) -> Result<Command, ArgsError> {
+    let Some((sub, rest)) = rest.split_first() else {
+        return Ok(Command::Net(NetCommand::List));
+    };
+    let stray = |rest: &[String]| rest.first().cloned().map(ArgsError::UnexpectedArgument);
+    let command = match (sub.as_str(), rest) {
+        ("block", []) => return Err(ArgsError::MissingValue("block")),
+        ("block", [app]) => NetCommand::Block {
+            app: app.clone(),
+            dest: None,
+            subdomains: false,
+        },
+        ("block", [app, dest]) => NetCommand::Block {
+            app: app.clone(),
+            dest: Some(dest.clone()),
+            subdomains: false,
+        },
+        ("block", [_, _, extra, ..]) => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+        ("unblock", []) => return Err(ArgsError::MissingValue("unblock")),
+        ("unblock", [id]) => NetCommand::Unblock(id.clone()),
+        ("unblock", [_, extra, ..]) => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+        ("keep", _) | ("revert", _) | ("resume", _) | ("protected", _) => {
+            if let Some(e) = stray(rest) {
+                return Err(e);
+            }
+            match sub.as_str() {
+                "keep" => NetCommand::Keep,
+                "revert" => NetCommand::Revert,
+                "resume" => NetCommand::Resume,
+                _ => NetCommand::Protected,
+            }
+        }
+        _ => return Err(ArgsError::UnknownCommand(format!("net {sub}"))),
+    };
+    Ok(Command::Net(command))
+}
+
 fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsError> {
     let Some((first, rest)) = words.split_first() else {
         return match setup_flags.first() {
@@ -216,6 +285,9 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
     }
     if let Some(flag) = setup_flags.first() {
         return Err(ArgsError::UnexpectedArgument(flag.clone()));
+    }
+    if first == "net" {
+        return net_of(rest);
     }
     if first == "undo" {
         return match rest {
@@ -244,6 +316,7 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
         },
         "status" | "overview" => Command::Status,
         "check-config" => Command::CheckConfig,
+        "panic" => Command::Panic,
         "version" => Command::Version,
         "help" => Command::Help,
         other => match area_word(other) {
@@ -449,6 +522,42 @@ mod tests {
             parse("--app x"),
             Err(ArgsError::UnexpectedArgument("--app".to_owned()))
         );
+    }
+
+    #[test]
+    fn net_commands_parse() {
+        let net = |line: &str| parse(line).map(|a| a.command);
+        assert_eq!(net("net"), Ok(Command::Net(NetCommand::List)));
+        assert_eq!(
+            net("net block Floorp mozilla.com --subdomains"),
+            Ok(Command::Net(NetCommand::Block {
+                app: "Floorp".to_owned(),
+                dest: Some("mozilla.com".to_owned()),
+                subdomains: true
+            }))
+        );
+        assert_eq!(
+            net("net block Floorp"),
+            Ok(Command::Net(NetCommand::Block {
+                app: "Floorp".to_owned(),
+                dest: None,
+                subdomains: false
+            }))
+        );
+        assert_eq!(
+            net("net unblock n2"),
+            Ok(Command::Net(NetCommand::Unblock("n2".to_owned())))
+        );
+        assert_eq!(
+            net("net protected"),
+            Ok(Command::Net(NetCommand::Protected))
+        );
+        assert_eq!(net("panic"), Ok(Command::Panic));
+        assert!(parse("net block").is_err());
+        assert!(parse("net block Floorp --subdomains").is_err());
+        assert!(parse("net keep now").is_err());
+        assert!(parse("net frob").is_err());
+        assert!(parse("status --subdomains").is_err());
     }
 
     #[test]
