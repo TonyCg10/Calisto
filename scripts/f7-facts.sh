@@ -19,6 +19,7 @@
 #   5. One resolved monitor message with answers, to see whether records carry a TTL.
 #
 # Output: docs/evidence/f7-facts-out/report.txt (also printed) and the golden files, owned by the sudo user.
+# `sudo scripts/f7-facts.sh owner` runs fact 2 only, into report-owner.txt.
 
 set -u
 
@@ -35,7 +36,9 @@ ns=calistofacts-$$
 cg1=/sys/fs/cgroup/calistofacts-$$
 cg2=/sys/fs/cgroup/calistofacts-leak-$$
 holder_pid=""
-report=$out/report.txt
+only=${1:-}
+case "$only" in "" | owner) ;; *) echo "f7-facts: usage: f7-facts.sh [owner]" >&2; exit 2 ;; esac
+report=$out/report${only:+-$only}.txt
 
 cleanup() {
     [ -z "$holder_pid" ] || kill -9 "$holder_pid" 2>/dev/null
@@ -100,6 +103,8 @@ except OSError as e:
 print(" %.1fms" % ((time.monotonic() - start) * 1000))
 EOF
 
+form=""
+if [ -z "$only" ]; then
 # ---------------------------------------------------------------- fact 1
 say ""
 say "== fact 1: the spec section 5 ruleset"
@@ -196,11 +201,13 @@ else
     in_ns nft delete table inet facts
 fi
 
+fi
 # ---------------------------------------------------------------- fact 2
 say ""
 say "== fact 2: flags owner"
 mkfifo "$work/holder.in"
-in_ns nft -i < "$work/holder.in" > "$work/holder.out" 2>&1 &
+# Not through in_ns: $! must be the pid of nft itself (nsenter execs it), not of a subshell.
+nsenter --net="/run/netns/$ns" nft -i < "$work/holder.in" > "$work/holder.out" 2>&1 &
 holder_pid=$!
 exec 3> "$work/holder.in"
 echo 'add table inet calisto { flags owner; }' >&3
@@ -215,6 +222,7 @@ if in_ns nft list table inet calisto > "$out/fact2-owned.txt" 2>&1; then
     in_ns nft add chain inet calisto intruder 2>"$work/chain.err" \
         && say "FAIL: a non-owner added a chain" \
         || say "non-owner add chain refused: $(tr '\n' ' ' < "$work/chain.err")"
+    say "holder pid $holder_pid runs: $(cat "/proc/$holder_pid/comm" 2>/dev/null)"
     kill -9 "$holder_pid"
     holder_pid=""
     gone=$(python3 - "$ns" <<'EOF'
@@ -237,6 +245,7 @@ fi
 exec 3>&-
 [ -z "$holder_pid" ] || { kill -9 "$holder_pid" 2>/dev/null; holder_pid=""; }
 
+if [ -z "$only" ]; then
 # ---------------------------------------------------------------- fact 3
 say ""
 say "== fact 3: leak window (polling stand-in for the cgroup_mkdir tracepoint)"
@@ -412,5 +421,6 @@ while time.monotonic() < end:
 print("  no message with answers in 5 s")
 EOF
 
+fi
 say ""
 say "done; the namespace, the test cgroups and $work are removed on exit"

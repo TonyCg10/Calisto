@@ -1,0 +1,66 @@
+{
+ "parameters": {
+  "state": "success",
+  "question": [
+   {
+    "class": 1,
+    "type": 1,
+    "name": "http-intake.logs.us5.datadoghq.com"
+   },
+   {
+    "class": 1,
+    "type": 28,
+    "name": "http-intake.logs.us5.datadoghq.com"
+   }
+  ],
+  "answer": [
+   {
+    "rr": {
+     "key": {
+      "class": 1,
+      "type": 28,
+      "name": "http-intake.logs.us5.datadoghq.com"
+     },
+     "address": [
+      38,
+      0,
+      25,
+      1,
+      0,
+      0,
+      158,
+      35,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "raw": "C2h0dHAtaW50YWtlBGxvZ3MDdXM1CWRhdGFkb2docQNjb20AABwAAQAAAPsAECYAGQEAAJ4jAAAAAAAAAAA=",
+    "ifindex": 5
+   },
+   {
+    "rr": {
+     "key": {
+      "class": 1,
+      "type": 1,
+      "name": "http-intake.logs.us5.datadoghq.com"
+     },
+     "address": [
+      34,
+      149,
+      66,
+      165
+     ]
+    },
+    "raw": "C2h0dHAtaW50YWtlBGxvZ3MDdXM1CWRhdGFkb2docQNjb20AAAEAAQAAARQABCKVQqU=",
+    "ifindex": 5
+   }
+  ]
+ },
+ "continues": true
+}

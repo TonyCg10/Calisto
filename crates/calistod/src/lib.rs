@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod exes;
 pub mod loader;
 pub(crate) mod log;
+pub mod nft;
 pub mod polkit;
 pub mod resolved;
 pub mod service;

@@ -1,0 +1,50 @@
+table inet facts {
+	counter r1 {
+		packets 0 bytes 0
+	}
+
+	counter r2 {
+		packets 0 bytes 0
+	}
+
+	map apps_l1 {
+		typeof socket cgroupv2 level 0 : verdict
+		elements = { "calistofacts-3459830" : jump app_2 }
+	}
+
+	set r1_4 {
+		type ipv4_addr
+		flags timeout
+	}
+
+	set r1_6 {
+		type ipv6_addr
+		flags timeout
+	}
+
+	set r3_4 {
+		type ipv4_addr
+		flags interval
+	}
+
+	chain app_1 {
+		ip daddr @r1_4 counter name "r1" goto rej
+		ip6 daddr @r1_6 counter name "r1" goto rej
+	}
+
+	chain app_2 {
+		counter name "r2" goto rej
+	}
+
+	chain rej {
+		meta l4proto tcp reject with tcp reset
+		reject with icmpx admin-prohibited
+	}
+
+	chain out {
+		type filter hook output priority filter; policy accept;
+		oif "lo" accept
+		meta l4proto { tcp, udp } th dport { 53, 67, 68, 546, 547, 853 } accept
+		socket cgroupv2 level 1 vmap @apps_l1
+	}
+}
