@@ -1625,7 +1625,7 @@ impl<'a> Planner<'a> {
             Action::ScanPathAdd { path } => {
                 self.scan_ready(None)?;
                 let path = PathBuf::from(path);
-                if !valid_watch(&path, &self.roots.scan.home) {
+                if !valid_watch(&path, &self.roots.scan.home, &self.roots.scan.quarantine) {
                     return Err(refused(Reason::InvalidTarget));
                 }
                 let sim = self.path_sim();

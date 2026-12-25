@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use calisto_core::scan::{DirEntry, Kind, Meta, Place, Process, Target, TargetFs};
 
-pub use calisto_core::scan::paths::{MAX_ADDED, load_added, save_added, valid_watch};
+pub use calisto_core::scan::paths::{KeepOut, MAX_ADDED, load_added, save_added, valid_watch};
 
 use super::engine::open_target;
 
@@ -36,6 +36,8 @@ pub struct Places {
     pub appimages: PathBuf,
     /// `$XDG_STATE_HOME/calisto/scan`.
     pub scan_dir: PathBuf,
+    /// `$XDG_DATA_HOME/calisto/quarantine`: never walked nor watched.
+    pub quarantine: PathBuf,
 }
 
 impl Places {
@@ -59,10 +61,12 @@ impl Places {
                 .or_else(|| parse_user_dir(&user_dirs, variable, &home))
                 .unwrap_or_else(|| home.join(fallback))
         };
+        let data = crate::xdg_dir("XDG_DATA_HOME", ".local/share")?;
         Some(Places {
             download: named("XDG_DOWNLOAD_DIR", "Downloads"),
             documents: named("XDG_DOCUMENTS_DIR", "Documents"),
-            appimages: crate::xdg_dir("XDG_DATA_HOME", ".local/share")?.join("calisto/appimages"),
+            appimages: data.join("calisto/appimages"),
+            quarantine: data.join("calisto/quarantine"),
             scan_dir: state_dir.join("scan"),
             uid: rustix::process::getuid().as_raw(),
             home,
@@ -77,6 +81,11 @@ impl Places {
             self.documents.clone(),
             self.appimages.clone(),
         ]
+    }
+
+    #[must_use]
+    pub fn keep_out(&self) -> KeepOut {
+        KeepOut::new(&self.quarantine)
     }
 
     #[must_use]
@@ -122,26 +131,36 @@ struct Frame {
 }
 
 /// Regular files under a root in the order of their paths, so a cursor can resume after one. No
-/// symlink is followed; a directory holding `CACHEDIR.TAG` is skipped whole.
+/// symlink is followed; a directory holding `CACHEDIR.TAG` is skipped whole, and so is `keep_out`.
 pub struct Walk {
     stack: Vec<Frame>,
     first: Option<PathBuf>,
     resume: Option<PathBuf>,
     files_left: usize,
     entries_left: usize,
+    keep_out: KeepOut,
 }
 
 impl Walk {
     /// `resume_after`: the last path of an earlier walk; the first path yielded is the next one.
     #[must_use]
-    pub fn new(root: &Path, resume_after: Option<&Path>, max_files: usize) -> Walk {
+    pub fn new(
+        root: &Path,
+        resume_after: Option<&Path>,
+        max_files: usize,
+        keep_out: &KeepOut,
+    ) -> Walk {
         let mut walk = Walk {
             stack: Vec::new(),
             first: None,
             resume: resume_after.map(Path::to_path_buf),
             files_left: max_files,
             entries_left: max_files.saturating_mul(4),
+            keep_out: keep_out.clone(),
         };
+        if keep_out.covers(root) {
+            return walk;
+        }
         match fs::symlink_metadata(root) {
             Ok(m) if m.file_type().is_file() => walk.first = Some(root.to_path_buf()),
             Ok(m) if m.file_type().is_dir() => walk.push_dir(root.to_path_buf(), 0),
@@ -219,7 +238,7 @@ impl Iterator for Walk {
             let depth = frame.depth;
             match kind {
                 Kind::Dir if depth < MAX_DEPTH => {
-                    if !self.before_resume(&path) {
+                    if !self.before_resume(&path) && !self.keep_out.covers(&path) {
                         self.push_dir(path, depth + 1);
                     }
                 }
@@ -235,9 +254,15 @@ impl Iterator for Walk {
 
 /// How many files `Walk` yields, stopping at `max` or `deadline`.
 #[must_use]
-pub fn count_files(root: &Path, resume_after: Option<&Path>, max: usize, deadline: Instant) -> u64 {
+pub fn count_files(
+    root: &Path,
+    resume_after: Option<&Path>,
+    max: usize,
+    deadline: Instant,
+    keep_out: &KeepOut,
+) -> u64 {
     let mut count = 0_u64;
-    for _ in Walk::new(root, resume_after, max) {
+    for _ in Walk::new(root, resume_after, max, keep_out) {
         count += 1;
         if count % 256 == 0 && Instant::now() >= deadline {
             break;
@@ -319,6 +344,10 @@ impl TargetFs for RealFs {
     /// Systemd is not asked: a user unit starts with the session when the symlink that enables it
     /// sits in a `*.target.wants` directory of `~/.config/systemd/user`; its `ExecStart=` lines come
     /// from the unit file there, or from the file the link names when that is under the home.
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::read_link(path)
+    }
+
     fn session_exec_starts(&self) -> Vec<String> {
         let base = self.home.join(".config/systemd/user");
         let Ok(read) = fs::read_dir(&base) else {
@@ -425,13 +454,26 @@ mod tests {
         fs::create_dir_all(&outside).expect("outside");
         std::os::unix::fs::symlink(&outside, home.join("link")).expect("link");
         std::os::unix::fs::symlink(&outside, dir.join("via")).expect("link");
-        assert!(valid_watch(&dir, &home));
-        assert!(!valid_watch(&home, &home), "the home itself");
-        assert!(!valid_watch(&home.join("link"), &home), "a symlink");
-        assert!(!valid_watch(&dir.join("via"), &home), "a symlink inside");
-        assert!(!valid_watch(&outside, &home), "outside the home");
-        assert!(!valid_watch(&home.join("absent"), &home));
-        assert!(!valid_watch(Path::new("rel"), &home));
+        let q = home.join(".local/share/calisto/quarantine");
+        assert!(valid_watch(&dir, &home, &q));
+        assert!(!valid_watch(&home, &home, &q), "the home itself");
+        assert!(!valid_watch(&home.join("link"), &home, &q), "a symlink");
+        assert!(
+            !valid_watch(&dir.join("via"), &home, &q),
+            "a symlink inside"
+        );
+        assert!(!valid_watch(&outside, &home, &q), "outside the home");
+        assert!(!valid_watch(&home.join("absent"), &home, &q));
+        assert!(!valid_watch(Path::new("rel"), &home, &q));
+        fs::create_dir_all(q.join("q-000001")).expect("quarantine");
+        assert!(
+            !valid_watch(&home.join(".local/share"), &home, &q),
+            "a folder holding the quarantine"
+        );
+        assert!(!valid_watch(&q.join("q-000001"), &home, &q), "inside it");
+        let appimages = home.join(".local/share/calisto/appimages");
+        fs::create_dir_all(&appimages).expect("appimages");
+        assert!(valid_watch(&appimages, &home, &q), "a sibling of it");
     }
 
     #[test]
@@ -442,7 +484,7 @@ mod tests {
             touch(&root.join(name));
         }
         std::os::unix::fs::symlink(tmp.path(), root.join("loop")).expect("link");
-        let all: Vec<PathBuf> = Walk::new(&root, None, 100).collect();
+        let all: Vec<PathBuf> = Walk::new(&root, None, 100, &KeepOut::default()).collect();
         let names: Vec<String> = all
             .iter()
             .map(|p| {
@@ -453,21 +495,59 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["a/1", "a/b/3", "a.x", "b/2"]);
-        assert_eq!(Walk::new(&root, None, 2).count(), 2);
+        assert_eq!(Walk::new(&root, None, 2, &KeepOut::default()).count(), 2);
         let after = root.join("a/1");
-        let rest: Vec<PathBuf> = Walk::new(&root, Some(&after), 100).collect();
+        let rest: Vec<PathBuf> = Walk::new(&root, Some(&after), 100, &KeepOut::default()).collect();
         assert_eq!(rest, all[1..], "resumes right after the cursor");
         let gone = root.join("a/1-deleted");
-        let rest: Vec<PathBuf> = Walk::new(&root, Some(&gone), 100).collect();
+        let rest: Vec<PathBuf> = Walk::new(&root, Some(&gone), 100, &KeepOut::default()).collect();
         assert_eq!(
             rest,
             all[1..],
             "a cursor whose file is gone still resumes in order"
         );
         assert_eq!(
-            Walk::new(&all[0], None, 100).count(),
+            Walk::new(&all[0], None, 100, &KeepOut::default()).count(),
             1,
             "a file is a walk of one"
+        );
+    }
+
+    #[test]
+    fn the_walk_never_enters_the_quarantine() {
+        let tmp = TempDir::new("places-keep-out");
+        let home = tmp.path().join("home");
+        let q = home.join(".local/share/calisto/quarantine");
+        touch(&q.join("q-000001/data"));
+        touch(&home.join(".local/share/calisto/appimages/a.AppImage"));
+        touch(&home.join("notes"));
+        let keep_out = KeepOut::new(&q);
+        let found: Vec<PathBuf> = Walk::new(&home, None, 100, &keep_out).collect();
+        assert_eq!(
+            found,
+            [
+                home.join(".local/share/calisto/appimages/a.AppImage"),
+                home.join("notes")
+            ]
+        );
+        assert_eq!(Walk::new(&q, None, 100, &keep_out).count(), 0);
+        assert_eq!(
+            Walk::new(&q.join("q-000001/data"), None, 100, &keep_out).count(),
+            0
+        );
+        // Reached through a link to the home, the resolved form still matches.
+        let via = tmp.path().join("via");
+        std::os::unix::fs::symlink(&home, &via).expect("link");
+        let resolved = fs::canonicalize(&via).expect("real");
+        assert_eq!(
+            Walk::new(
+                &resolved.join(".local/share"),
+                None,
+                100,
+                &KeepOut::new(&via.join(".local/share/calisto/quarantine"))
+            )
+            .count(),
+            1
         );
     }
 
@@ -480,7 +560,8 @@ mod tests {
         }
         touch(&deep.join("too-deep"));
         touch(&tmp.path().join("r/top"));
-        let found: Vec<PathBuf> = Walk::new(&tmp.path().join("r"), None, 100).collect();
+        let found: Vec<PathBuf> =
+            Walk::new(&tmp.path().join("r"), None, 100, &KeepOut::default()).collect();
         assert_eq!(found, [tmp.path().join("r/top")]);
     }
 

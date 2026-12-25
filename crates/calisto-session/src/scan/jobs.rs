@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use calisto_core::scan::{QuietInputs, Target, TargetFs, Verdict, quick_targets, quiet_ok};
+use calisto_core::qstore::{EngineInfo, HeldKind};
+use calisto_core::scan::{
+    Place, QuietInputs, Target, TargetFs, Verdict, held_targets, quick_targets, quiet_ok,
+};
 use calisto_core::{AvConfig, rfc3339};
 use calisto_proto::{
     EngineState, ScanDaily, ScanEngineItem, ScanHistoryItem, ScanJob, ScanKind, ScanWhat,
@@ -16,7 +19,9 @@ use calisto_proto::{
 };
 
 use super::engine::{Engine, EngineError, newest_signatures, open_target};
-use super::places::{MAX_FILES, Places, Walk, count_files, load_added, open_quick, valid_watch};
+use super::places::{
+    KeepOut, MAX_FILES, Places, Walk, count_files, load_added, open_quick, valid_watch,
+};
 use super::quiet::{QuietReading, QuietSource};
 use super::sigs::{Sigs, clamav_version, read_signatures};
 use super::state::{Cursor, Finished, History, PassFile, load_pass, save_pass};
@@ -25,6 +30,9 @@ use crate::log::warn;
 
 /// Arrivals waiting for the engine; past this the oldest is dropped and counted.
 pub const MAX_ARRIVALS: usize = 4096;
+/// Files one job may move on its own; past it every detection of the job is held (a wrong signature
+/// update must not empty the home into the quarantine).
+pub const MAX_AUTO_MOVES_PER_JOB: usize = 20;
 /// A complete pass this recently makes the next one wait (spec 5.2).
 const PASS_INTERVAL_SECONDS: u64 = 20 * 3600;
 const DAY_SECONDS: u64 = 86_400;
@@ -275,8 +283,11 @@ pub struct Detection {
     pub shown: PathBuf,
     pub signature: String,
     pub how: ScanKind,
-    /// The place is a running program or one that starts with the session (A13): report, do not move.
-    pub held: bool,
+    /// Report, do not move: a running program or one that starts with the session (A13), or a job
+    /// past `MAX_AUTO_MOVES_PER_JOB`.
+    pub held: Option<HeldKind>,
+    /// The `ClamAV` and daily database versions that made the detection.
+    pub engine: Option<EngineInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,6 +396,7 @@ impl PassPlace {
 }
 
 struct PassFeed {
+    keep_out: KeepOut,
     places: Vec<PassPlace>,
     at: usize,
     resume: Option<String>,
@@ -425,6 +437,10 @@ struct Active {
     /// A person asked for it: the quiet conditions do not apply.
     forced: bool,
     cursor_saved_at: u64,
+    /// Files this job moved into quarantine on its own.
+    moved: usize,
+    /// What runs now and what starts with the session, read at the job's first detection.
+    programs: Option<HashMap<PathBuf, HeldKind>>,
 }
 
 impl Active {
@@ -443,6 +459,8 @@ impl Active {
             started: Instant::now(),
             forced,
             cursor_saved_at: 0,
+            moved: 0,
+            programs: None,
         }
     }
 }
@@ -512,6 +530,7 @@ impl Worker {
             .then(|| {
                 Watcher::new(
                     &env.places.home,
+                    &env.places.quarantine,
                     env.settings.watch_cap,
                     env.settings.settle,
                 )
@@ -788,11 +807,18 @@ impl Worker {
                 self.job = Some(job);
             }
             Manual::Path(path) => {
-                let total = count_files(&path, None, MAX_FILES, Instant::now() + COUNT_DEADLINE);
+                let keep_out = self.env.places.keep_out();
+                let total = count_files(
+                    &path,
+                    None,
+                    MAX_FILES,
+                    Instant::now() + COUNT_DEADLINE,
+                    &keep_out,
+                );
                 let mut job = Active::new(
                     ScanKind::Path,
                     &path.to_string_lossy(),
-                    Feed::Walk(Walk::new(&path, None, MAX_FILES)),
+                    Feed::Walk(Walk::new(&path, None, MAX_FILES, &keep_out)),
                     true,
                 );
                 job.total = Some(total);
@@ -808,7 +834,9 @@ impl Worker {
         let mut places: Vec<PassPlace> = self
             .roots
             .iter()
-            .filter(|(path, _)| valid_watch(path, &self.env.places.home))
+            .filter(|(path, _)| {
+                valid_watch(path, &self.env.places.home, &self.env.places.quarantine)
+            })
             .map(|(path, _)| PassPlace::Dir(path.clone()))
             .collect();
         places.push(PassPlace::Quick);
@@ -821,6 +849,7 @@ impl Worker {
             None => (0, None),
         };
         let mut feed = PassFeed {
+            keep_out: self.env.places.keep_out(),
             at: start,
             resume,
             places,
@@ -850,7 +879,7 @@ impl Worker {
                     let resume = (index == feed.at)
                         .then(|| feed.resume.as_deref().map(Path::new))
                         .flatten();
-                    total += count_files(dir, resume, MAX_FILES, deadline);
+                    total += count_files(dir, resume, MAX_FILES, deadline, &feed.keep_out);
                 }
                 PassPlace::Quick => {
                     let skip = if index == feed.at {
@@ -890,7 +919,7 @@ impl Worker {
         match self.env.engine.scan(&file) {
             Ok(Verdict::Clean) => {}
             Ok(Verdict::Found(signature)) => {
-                let held = item.target.as_ref().is_some_and(|t| t.place.is_held());
+                let held = self.hold(job, &item);
                 let outcome = self.env.found.found(Detection {
                     file,
                     path: item.path,
@@ -898,6 +927,7 @@ impl Worker {
                     signature,
                     how: job.kind,
                     held,
+                    engine: self.engine_info(),
                 });
                 match outcome {
                     FoundOutcome::Allowed => job.allowed += 1,
@@ -905,7 +935,11 @@ impl Worker {
                         warn(&format!("a detection could not be moved: {why}"));
                         job.found += 1;
                     }
-                    FoundOutcome::Quarantined | FoundOutcome::Held => job.found += 1,
+                    FoundOutcome::Quarantined => {
+                        job.moved += 1;
+                        job.found += 1;
+                    }
+                    FoundOutcome::Held => job.found += 1,
                 }
             }
             Ok(Verdict::NotFullyScanned(_) | Verdict::Error(_)) => job.errors += 1,
@@ -921,6 +955,48 @@ impl Worker {
         self.status = Status::Ready;
         self.note_cursor(job, item.cursor);
         Step::File
+    }
+
+    /// Why a detection is reported and not moved, if it is. A file that runs or starts with the
+    /// session is held however it was found (an arrival, a path scan, the pass).
+    fn hold(&self, job: &mut Active, item: &Item) -> Option<HeldKind> {
+        if let Some(target) = &item.target {
+            match target.place {
+                Place::Running => return Some(HeldKind::Running),
+                Place::Startup => return Some(HeldKind::Startup),
+                Place::LocalBin | Place::AppImage | Place::Temp => {}
+            }
+        }
+        let env = &self.env;
+        let programs = job.programs.get_or_insert_with(|| {
+            held_targets(env.fs.as_ref(), &env.places.home, env.places.uid)
+                .into_iter()
+                .map(|t| {
+                    let kind = if t.place == Place::Running {
+                        HeldKind::Running
+                    } else {
+                        HeldKind::Startup
+                    };
+                    (t.shown, kind)
+                })
+                .collect()
+        });
+        let real = std::fs::canonicalize(&item.shown).ok();
+        if let Some(kind) = programs
+            .get(&item.shown)
+            .or_else(|| real.and_then(|r| programs.get(&r)))
+        {
+            return Some(*kind);
+        }
+        (job.moved >= MAX_AUTO_MOVES_PER_JOB).then_some(HeldKind::Burst)
+    }
+
+    fn engine_info(&self) -> Option<EngineInfo> {
+        let daily = self.sigs.as_ref().and_then(|s| s.daily);
+        (self.clamav.is_some() || daily.is_some()).then(|| EngineInfo {
+            clamav: self.clamav.clone(),
+            daily,
+        })
     }
 
     /// Remembers where a pass is, and writes it down every few files.
@@ -1076,7 +1152,13 @@ impl Worker {
             self.dirty = true;
         }
         if let Some(root) = self.count_queue.pop_front() {
-            let n = count_files(&root, None, MAX_FILES, Instant::now() + COUNT_DEADLINE);
+            let n = count_files(
+                &root,
+                None,
+                MAX_FILES,
+                Instant::now() + COUNT_DEADLINE,
+                &self.env.places.keep_out(),
+            );
             if self.counts.insert(root, n) != Some(n) {
                 self.dirty = true;
             }
@@ -1181,6 +1263,10 @@ impl Worker {
                     .watcher
                     .as_ref()
                     .map_or(0, |w| u64::try_from(w.refused()).unwrap_or(u64::MAX)),
+                dropped: self
+                    .jobs
+                    .dropped()
+                    .saturating_add(self.watcher.as_ref().map_or(0, Watcher::dropped)),
                 job,
                 daily: ScanDaily {
                     last: self.pass.last_complete.map(|t| rfc3339(at(t))),
@@ -1277,6 +1363,7 @@ fn next_pass_item(pass: &mut PassFeed, uid: u32) -> Option<Item> {
                     dir,
                     resume.as_deref().map(Path::new),
                     pass.files_left,
+                    &pass.keep_out,
                 ));
             }
             PassPlace::Quick => {

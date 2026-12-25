@@ -8,7 +8,7 @@ answers 1 to 4 unchanged; `PROTOCOL.md`, `PROTOCOL-V2.md`, `PROTOCOL-V3.md`, `PR
 
 Added by v5 (F8, antivirus): areas `scans` and `quarantine`; requests `scan` and `scan_stop`; actions
 `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove`; reason `busy`;
-effect targets `quarantine`, `scan_allow`, `scan_path`; `overview.antivirus`; `unwatched` on the engine item.
+effect targets `quarantine`, `scan_allow`, `scan_path`; `overview.antivirus`; `unwatched` and `dropped` on the engine item.
 
 ## 1. Negotiation
 
@@ -16,7 +16,9 @@ effect targets `quarantine`, `scan_allow`, `scan_path`; `overview.antivirus`; `u
   `calistod` is unchanged (`[3]`).
 - A peer at 1 to 4 never sees a v5 addition: its `hello` lists no v5 area and no v5 action kind; `get` or
   `subscribe` on `scans` or `quarantine`, `scan`, `scan_stop` and the five v5 kinds are `invalid_request`. Its
-  `overview` has no `antivirus` field.
+  `overview` has no `antivirus` field. One exception, as with v4's kinds before it: the `journal` area is not
+  filtered, so a v2 to v4 peer can see a record whose `summary` kind is a v5 kind (an automatic quarantine writes
+  one) and an `undo` of it returns `quarantine` effects. Clients ignore unknown kinds and effects.
 
 | Addition | Shape |
 |---|---|
@@ -54,6 +56,8 @@ Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are his
   still being counted; `current` is `null` between files.
 - `daily.late`: no complete pass for the configured days.
 - `unwatched`: folders left without a watch past the 8192-watch cap; the daily pass still covers them. Absent when 0.
+- `dropped`: arrivals dropped from a full queue since the service started; the daily pass still covers them.
+  Absent when 0.
 - History `kind`: as `job.kind`. `scope` is a path or a word (`watched`, `quick`). `stopped`: a person or a
   condition ended the job; what was scanned counts.
 
@@ -69,7 +73,8 @@ Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are his
 - `how`: `arrival`, `daily`, `quick` or `path`.
 - `state`: `quarantined`; `held` (detected in a running program's file, not moved; `quarantine_move` moves it);
   `gone` (`data` was removed by hand).
-- `reason` (optional, absent when none): why a detection was not moved.
+- `reason` (optional, absent when none): a short English diagnostic: why a detection was not moved, or, on a
+  `quarantined` item, a fact about the move (other hard links still name the file).
 - Items `allow:<sha256>:<signature>` are the exemptions: a detection with that hash and signature is recorded
   as allowed and not moved.
 

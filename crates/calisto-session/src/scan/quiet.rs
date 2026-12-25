@@ -17,6 +17,11 @@ const DISPLAY_DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const DEVICE: &str = "org.freedesktop.UPower.Device";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// What the bus answers when `UPower` is not installed or not running: a machine with no battery.
+const SERVICE_ABSENT: [&str; 2] = [
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.NameHasNoOwner",
+];
 
 /// What the bus said at one moment. Times are Unix seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +56,22 @@ fn system_bus() -> Result<Connection, String> {
         .map_err(|e| format!("system bus: {e}"))
 }
 
+/// A property read that failed: `absent` when the service is not on the bus at all.
+struct GetError {
+    absent: bool,
+    text: String,
+}
+
+impl From<GetError> for String {
+    fn from(error: GetError) -> String {
+        error.text
+    }
+}
+
+fn service_absent(error_name: &str) -> bool {
+    SERVICE_ABSENT.contains(&error_name)
+}
+
 fn property<T: TryFrom<OwnedValue>>(
     connection: &Connection,
     destination: &str,
@@ -58,6 +79,16 @@ fn property<T: TryFrom<OwnedValue>>(
     interface: &str,
     name: &str,
 ) -> Result<T, String> {
+    get(connection, destination, path, interface, name).map_err(String::from)
+}
+
+fn get<T: TryFrom<OwnedValue>>(
+    connection: &Connection,
+    destination: &str,
+    path: &str,
+    interface: &str,
+    name: &str,
+) -> Result<T, GetError> {
     let reply = connection
         .call_method(
             Some(destination),
@@ -66,12 +97,32 @@ fn property<T: TryFrom<OwnedValue>>(
             "Get",
             &(interface, name),
         )
-        .map_err(|e| format!("{interface}.{name}: {e}"))?;
+        .map_err(|e| GetError {
+            absent: matches!(&e, zbus::Error::MethodError(error, _, _) if service_absent(error.as_str())),
+            text: format!("{interface}.{name}: {e}"),
+        })?;
+    let failed = |text: String| GetError {
+        absent: false,
+        text,
+    };
     let value: OwnedValue = reply
         .body()
         .deserialize()
-        .map_err(|e| format!("{interface}.{name}: {e}"))?;
-    T::try_from(value).map_err(|_| format!("{interface}.{name}: unexpected type"))
+        .map_err(|e| failed(format!("{interface}.{name}: {e}")))?;
+    T::try_from(value).map_err(|_| failed(format!("{interface}.{name}: unexpected type")))
+}
+
+/// Mains and battery from `UPower`'s answer. No `UPower` on the bus is a machine without a battery,
+/// on mains (spec 5.2); any other failure leaves the answer unknown.
+fn power(
+    on_battery: Result<bool, GetError>,
+    battery: impl FnOnce() -> Result<Option<u8>, String>,
+) -> Result<(bool, Option<u8>), String> {
+    match on_battery {
+        Ok(on_battery) => Ok((on_battery, battery()?)),
+        Err(e) if e.absent => Ok((false, None)),
+        Err(e) => Err(e.text),
+    }
 }
 
 /// A percentage the bus sends as NaN or out of range counts as the lowest, not the highest.
@@ -107,14 +158,18 @@ impl DbusQuiet {
         let locked = get_session("LockedHint")?;
         // Microseconds since the Unix epoch (realtime clock); 0 when never set.
         let since: u64 = property(connection, LOGIND, SESSION_AUTO, SESSION, "IdleSinceHint")?;
-        let on_battery: bool = property(connection, UPOWER, UPOWER_PATH, UPOWER, "OnBattery")?;
-        let present: bool = property(connection, UPOWER, DISPLAY_DEVICE, DEVICE, "IsPresent")?;
-        let battery_pct = if present {
-            let pct: f64 = property(connection, UPOWER, DISPLAY_DEVICE, DEVICE, "Percentage")?;
-            Some(percent(pct))
-        } else {
-            None
-        };
+        let (on_battery, battery_pct) = power(
+            get(connection, UPOWER, UPOWER_PATH, UPOWER, "OnBattery"),
+            || {
+                let present: bool =
+                    property(connection, UPOWER, DISPLAY_DEVICE, DEVICE, "IsPresent")?;
+                if !present {
+                    return Ok(None);
+                }
+                let pct: f64 = property(connection, UPOWER, DISPLAY_DEVICE, DEVICE, "Percentage")?;
+                Ok(Some(percent(pct)))
+            },
+        )?;
         Ok(QuietReading {
             on_battery,
             battery_pct,
@@ -168,6 +223,45 @@ fn changed_rule() -> Result<zbus::MatchRule<'static>, zbus::Error> {
         .interface(PROPERTIES)?
         .member("PropertiesChanged")?
         .build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_upower_on_the_bus_is_mains_without_a_battery() {
+        let absent = |name: &str| GetError {
+            absent: service_absent(name),
+            text: name.to_owned(),
+        };
+        let never =
+            || -> Result<Option<u8>, String> { panic!("no battery is read without UPower") };
+        assert_eq!(
+            power(
+                Err(absent("org.freedesktop.DBus.Error.ServiceUnknown")),
+                never
+            ),
+            Ok((false, None))
+        );
+        assert_eq!(
+            power(
+                Err(absent("org.freedesktop.DBus.Error.NameHasNoOwner")),
+                never
+            ),
+            Ok((false, None))
+        );
+        assert_eq!(
+            power(Err(absent("org.freedesktop.DBus.Error.NoReply")), never),
+            Err("org.freedesktop.DBus.Error.NoReply".to_owned()),
+            "a bus that does not answer is unknown, not mains"
+        );
+        assert_eq!(power(Ok(true), || Ok(Some(40))), Ok((true, Some(40))));
+        assert_eq!(
+            power(Ok(false), || Err("Percentage: x".to_owned())),
+            Err("Percentage: x".to_owned())
+        );
+    }
 }
 
 /// A source the tests drive: the reading is whatever it was last set to.

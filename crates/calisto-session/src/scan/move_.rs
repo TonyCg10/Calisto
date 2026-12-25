@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use calisto_core::qstore::{self, Found, Intake};
+use calisto_core::qstore::{self, Found, HeldKind, Intake};
 use calisto_core::{Roots, rfc3339};
 
 use super::jobs::{Detection, FoundOutcome, OnFound};
@@ -74,7 +74,7 @@ pub fn quarantine_file(roots: &Roots, detection: &Detection, now: &str) -> Intak
             signature: &detection.signature,
             how: detection.how,
             held: detection.held,
-            engine: None,
+            engine: detection.engine.clone(),
         },
         now,
     )
@@ -87,6 +87,8 @@ pub struct Quarantiner {
     notices: bool,
     notifier: Box<dyn Notifier>,
     limiter: Limiter,
+    /// When the grouped notice for detections held past a job's move cap was sent.
+    burst_told: Option<Instant>,
     /// Bumped after every filed detection; the `quarantine` area re-reads when it moves.
     changed: Arc<AtomicU64>,
 }
@@ -107,6 +109,7 @@ impl Quarantiner {
             notices,
             notifier,
             limiter: Limiter::new(),
+            burst_told: None,
             changed,
         }
     }
@@ -165,6 +168,25 @@ impl OnFound for Quarantiner {
                     copy::quarantined_body(signature, &folder),
                 ));
                 FoundOutcome::Quarantined
+            }
+            Intake::Held {
+                kind: HeldKind::Burst,
+                fresh,
+                ..
+            } => {
+                let now = Instant::now();
+                if fresh
+                    && self
+                        .burst_told
+                        .is_none_or(|t| now.duration_since(t) >= WINDOW)
+                {
+                    self.burst_told = Some(now);
+                    self.tell(&notice(
+                        copy::BURST_SUMMARY.to_owned(),
+                        copy::BURST_BODY.to_owned(),
+                    ));
+                }
+                FoundOutcome::Held
             }
             Intake::Held { kind, fresh, .. } => {
                 if fresh {
@@ -279,7 +301,8 @@ mod tests {
             shown: path.to_owned(),
             signature: "Eicar-Test-Signature".to_owned(),
             how: ScanKind::Arrival,
-            held,
+            held: held.then_some(HeldKind::Startup),
+            engine: None,
         }
     }
 
@@ -320,6 +343,7 @@ mod tests {
         let path = arrival(&tmp.path().join("home/.local/bin"), "daemon");
         let mut proc = detection(&path, true);
         proc.path = PathBuf::from("/proc/4242/exe");
+        proc.held = Some(HeldKind::Running);
         assert_eq!(q.found(proc), FoundOutcome::Held);
         assert_eq!(q.found(detection(&path, true)), FoundOutcome::Held);
         assert!(path.exists());
@@ -398,6 +422,48 @@ mod tests {
     }
 
     #[test]
+    fn detections_held_past_the_move_cap_share_one_notice_and_record_the_engine() {
+        let tmp = TempDir::new("move");
+        let roots = roots(&tmp);
+        let (mut q, told, _) = quarantiner(&roots, &tmp.path().join("kill"), true);
+        let dir = tmp.path().join("home/Descargas");
+        for n in 0..3 {
+            let path = arrival(&dir, &format!("f{n}.exe"));
+            let mut burst = detection(&path, false);
+            burst.held = Some(HeldKind::Burst);
+            burst.engine = Some(calisto_core::qstore::EngineInfo {
+                clamav: Some("1.4.3".to_owned()),
+                daily: Some(28_221),
+            });
+            assert_eq!(q.found(burst), FoundOutcome::Held);
+            assert!(path.exists());
+        }
+        let told = told.all();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(
+            (told[0].summary.as_str(), told[0].body.as_str()),
+            (copy::BURST_SUMMARY, copy::BURST_BODY)
+        );
+        let (shown, _) = items(&roots);
+        assert_eq!(shown.len(), 3);
+        assert_eq!(
+            shown[0].reason.as_deref(),
+            Some("too many detections in one job")
+        );
+        let record = std::fs::read_to_string(
+            roots
+                .scan
+                .quarantine
+                .join(&shown[0].key)
+                .join("record.json"),
+        )
+        .expect("record");
+        let json: serde_json::Value = serde_json::from_str(&record).expect("json");
+        assert_eq!(json["engine"]["clamav"], "1.4.3");
+        assert_eq!(json["engine"]["daily"], 28_221);
+    }
+
+    #[test]
     fn an_allowed_detection_is_not_moved_nor_announced() {
         let tmp = TempDir::new("move");
         let roots = roots(&tmp);
@@ -431,6 +497,7 @@ mod tests {
             download: home.join("Descargas"),
             documents: home.join("Documentos"),
             appimages: home.join(".local/share/calisto/appimages"),
+            quarantine: roots.scan.quarantine.clone(),
             scan_dir: tmp.path().join("state/scan"),
             uid: rustix::process::getuid().as_raw(),
             home: home.clone(),

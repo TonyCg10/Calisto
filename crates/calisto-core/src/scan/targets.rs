@@ -67,6 +67,13 @@ pub trait TargetFs {
     /// Raw `ExecStart=` values of the user units that start with the session; the service decides
     /// which units those are (it needs systemd for that).
     fn session_exec_starts(&self) -> Vec<String>;
+    /// What a symlink names, unresolved. A view without links says none.
+    ///
+    /// # Errors
+    /// Not a link, or it cannot be read.
+    fn read_link(&self, _path: &Path) -> io::Result<PathBuf> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,33 +109,7 @@ pub fn quick_targets(fs: &dyn TargetFs, home: &Path, uid: u32) -> Vec<Target> {
         seen: HashSet::new(),
         list: Vec::new(),
     };
-
-    for p in fs.processes() {
-        let Some(exe) = p.exe else { continue };
-        if p.uid != uid || exe.starts_with("/usr") || !exe.is_absolute() {
-            continue;
-        }
-        out.push(
-            PathBuf::from(format!("/proc/{}/exe", p.pid)),
-            exe,
-            Place::Running,
-        );
-    }
-
-    let mut startup = fs.session_exec_starts();
-    for entry in desktop_files(fs, &home.join(".config/autostart")) {
-        if let Some(exec) = desktop_exec(fs, &entry) {
-            startup.push(exec);
-        }
-    }
-    for raw in &startup {
-        if let Some(path) = exec_path(raw)
-            && !path.starts_with("/usr")
-            && is_regular(fs, &path)
-        {
-            out.push(path.clone(), path, Place::Startup);
-        }
-    }
+    held_places(fs, home, uid, &mut out);
 
     local_bin(fs, home, &mut out);
 
@@ -161,6 +142,66 @@ pub fn quick_targets(fs: &dyn TargetFs, home: &Path, uid: u32) -> Vec<Target> {
         }
     }
     out.list
+}
+
+/// Items 1 and 2 of spec 5.4: what runs now and what starts with the session (A13: held, not moved).
+#[must_use]
+pub fn held_targets(fs: &dyn TargetFs, home: &Path, uid: u32) -> Vec<Target> {
+    let mut out = Targets {
+        seen: HashSet::new(),
+        list: Vec::new(),
+    };
+    held_places(fs, home, uid, &mut out);
+    out.list
+}
+
+fn held_places(fs: &dyn TargetFs, home: &Path, uid: u32, out: &mut Targets) {
+    for p in fs.processes() {
+        let Some(exe) = p.exe else { continue };
+        if p.uid != uid || exe.starts_with("/usr") || !exe.is_absolute() {
+            continue;
+        }
+        out.push(
+            PathBuf::from(format!("/proc/{}/exe", p.pid)),
+            exe,
+            Place::Running,
+        );
+    }
+
+    let mut startup = fs.session_exec_starts();
+    for entry in desktop_files(fs, &home.join(".config/autostart")) {
+        if let Some(exec) = desktop_exec(fs, &entry) {
+            startup.push(exec);
+        }
+    }
+    for raw in &startup {
+        if let Some(path) = exec_path(raw, home)
+            .and_then(|path| program_file(fs, path, home))
+            .filter(|path| !path.starts_with("/usr"))
+        {
+            out.push(path.clone(), path, Place::Startup);
+        }
+    }
+}
+
+/// The regular file a program path names: the path itself, or the target of one symlink when that
+/// target lies under the home (`~/.local/bin/x` linked to a build in `~/src`).
+fn program_file(fs: &dyn TargetFs, path: PathBuf, home: &Path) -> Option<PathBuf> {
+    match fs.lstat(&path).ok()?.kind {
+        Kind::File => Some(path),
+        Kind::Symlink => {
+            let target = fs.read_link(&path).ok()?;
+            let target = match path.parent() {
+                Some(dir) if target.is_relative() => dir.join(target),
+                _ => target,
+            };
+            (target.starts_with(home)
+                && !target.components().any(|c| c == Component::ParentDir)
+                && is_regular(fs, &target))
+            .then_some(target)
+        }
+        Kind::Dir | Kind::Other => None,
+    }
 }
 
 struct Targets {
@@ -205,7 +246,7 @@ fn local_bin(fs: &dyn TargetFs, home: &Path, out: &mut Targets) {
     }
     for entry in desktop_files(fs, &home.join(".local/share/applications")) {
         if let Some(exec) = desktop_exec(fs, &entry)
-            && let Some(path) = exec_path(&exec)
+            && let Some(path) = exec_path(&exec, home)
             && path.starts_with(home)
             && is_regular(fs, &path)
         {
@@ -249,8 +290,10 @@ fn desktop_exec(fs: &dyn TargetFs, path: &Path) -> Option<String> {
 }
 
 /// First word of an `Exec=`/`ExecStart=` value as an absolute path without `..`. Systemd's leading
-/// `@ - : + !` modifiers are dropped. A bare command name is not looked up in `PATH`.
-fn exec_path(raw: &str) -> Option<PathBuf> {
+/// `@ - : + !` modifiers are dropped and its `%h` (the home) and `%%` expanded; a word with any other
+/// specifier is none. A bare command name is looked for in `~/.local/bin` only: a program elsewhere in
+/// `PATH` is a system one.
+fn exec_path(raw: &str, home: &Path) -> Option<PathBuf> {
     let raw = raw
         .trim_start_matches(['@', '-', ':', '+', '!'])
         .trim_start();
@@ -259,8 +302,30 @@ fn exec_path(raw: &str) -> Option<PathBuf> {
     } else {
         raw.split_whitespace().next()?
     };
-    let path = PathBuf::from(word);
+    let word = expand_specifiers(word, home)?;
+    let path = if word.contains('/') {
+        PathBuf::from(word)
+    } else {
+        home.join(".local/bin").join(word)
+    };
     (path.is_absolute() && !path.components().any(|c| c == Component::ParentDir)).then_some(path)
+}
+
+fn expand_specifiers(word: &str, home: &Path) -> Option<String> {
+    let mut out = String::with_capacity(word.len());
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            '%' => out.push('%'),
+            'h' => out.push_str(home.to_str()?),
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Depth-first, sorted, files only. A directory holding `CACHEDIR.TAG` is skipped whole. `depth` 0 is
@@ -320,6 +385,7 @@ mod tests {
         },
         Dir,
         Link,
+        LinkTo(PathBuf),
     }
 
     #[derive(Default)]
@@ -376,7 +442,7 @@ mod tests {
                     kind: match n {
                         Node::File { .. } => Kind::File,
                         Node::Dir => Kind::Dir,
-                        Node::Link => Kind::Symlink,
+                        Node::Link | Node::LinkTo(_) => Kind::Symlink,
                     },
                 })
                 .collect())
@@ -393,7 +459,7 @@ mod tests {
                     uid: UID,
                     mode: 0o755,
                 }),
-                Some(Node::Link) => Ok(Meta {
+                Some(Node::Link | Node::LinkTo(_)) => Ok(Meta {
                     kind: Kind::Symlink,
                     uid: UID,
                     mode: 0o777,
@@ -418,6 +484,12 @@ mod tests {
         }
         fn session_exec_starts(&self) -> Vec<String> {
             self.units.clone()
+        }
+        fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+            match self.nodes.get(path) {
+                Some(Node::LinkTo(target)) => Ok(target.clone()),
+                _ => Err(io::ErrorKind::InvalidInput.into()),
+            }
         }
     }
 
@@ -490,6 +562,63 @@ mod tests {
                 ("/home/u/bin/syncer".to_owned(), Place::Startup),
                 ("/home/u/bin/other".to_owned(), Place::Startup),
             ]
+        );
+    }
+
+    #[test]
+    fn startup_programs_expand_specifiers_find_bare_names_and_follow_one_link() {
+        let mut fs = Fake::default();
+        fs.file("/home/u/.local/bin/x", 0o755, b"")
+            .file("/home/u/.local/bin/bare", 0o755, b"")
+            .file("/home/u/src/build/tool", 0o755, b"")
+            .file("/home/u/100%/p", 0o755, b"")
+            .file("/opt/elsewhere", 0o755, b"")
+            .add(
+                "/home/u/.local/bin/linked",
+                Node::LinkTo("../../src/build/tool".into()),
+            )
+            .add("/home/u/.local/bin/rel", Node::LinkTo("x".into()))
+            .add(
+                "/home/u/.local/bin/out",
+                Node::LinkTo("/opt/elsewhere".into()),
+            );
+        fs.units = vec![
+            "%h/.local/bin/x --flag".into(),
+            "bare".into(),
+            "/home/u/100%%/p".into(),
+            "%t/socket".into(),
+            "/home/u/.local/bin/linked".into(),
+            "/home/u/.local/bin/rel".into(),
+            "/home/u/.local/bin/out".into(),
+        ];
+        let held: Vec<(String, Place)> = held_targets(&fs, Path::new(HOME), UID)
+            .into_iter()
+            .map(|t| (t.shown.display().to_string(), t.place))
+            .collect();
+        assert_eq!(
+            held,
+            vec![
+                ("/home/u/.local/bin/x".to_owned(), Place::Startup),
+                ("/home/u/.local/bin/bare".to_owned(), Place::Startup),
+                ("/home/u/100%/p".to_owned(), Place::Startup),
+            ],
+            "a link out of the home or with `..` is not followed, `%t` is unknown"
+        );
+        fs.add(
+            "/home/u/.local/bin/linked",
+            Node::LinkTo("/home/u/src/build/tool".into()),
+        );
+        let shown: Vec<PathBuf> = held_targets(&fs, Path::new(HOME), UID)
+            .into_iter()
+            .map(|t| t.shown)
+            .collect();
+        assert!(
+            shown.contains(&PathBuf::from("/home/u/src/build/tool")),
+            "{shown:?}"
+        );
+        assert!(
+            shown.contains(&PathBuf::from("/home/u/.local/bin/x")),
+            "the relative link names x"
         );
     }
 

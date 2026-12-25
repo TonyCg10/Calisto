@@ -539,7 +539,7 @@ mod tests {
             shown: &path,
             signature: SIG,
             how: ScanKind::Arrival,
-            held: false,
+            held: None,
             engine: None,
         };
         assert!(matches!(intake(roots, &found, NOW), Intake::Quarantined(_)));

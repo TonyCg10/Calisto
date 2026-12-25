@@ -45,7 +45,7 @@ impl TargetFs for TestFs {
     }
 }
 
-type Seen = Arc<Mutex<Vec<(PathBuf, String, ScanKind, bool)>>>;
+type Seen = Arc<Mutex<Vec<(PathBuf, String, ScanKind, Option<HeldKind>)>>>;
 
 struct Record {
     seen: Seen,
@@ -136,6 +136,7 @@ impl Rig {
             download: home.join("Downloads"),
             documents: home.join("Documents"),
             appimages: home.join(".local/share/calisto/appimages"),
+            quarantine: home.join(".local/share/calisto/quarantine"),
             scan_dir: tmp.path().join("state/scan"),
             uid: rustix::process::getuid().as_raw(),
             home,
@@ -606,11 +607,14 @@ fn a_quick_scan_checks_its_places_and_reports_what_it_holds() {
             .all(|d| d.1 == "Test.Sig" && d.2 == ScanKind::Quick)
     );
     assert_eq!(
-        seen.iter().filter(|d| d.3).count(),
+        seen.iter().filter(|d| d.3.is_some()).count(),
         1,
         "only the program that starts with the session is held"
     );
-    assert!(seen.iter().any(|d| d.0 == prog && d.3));
+    assert!(
+        seen.iter()
+            .any(|d| d.0 == prog && d.3 == Some(HeldKind::Startup))
+    );
 }
 
 #[test]
@@ -822,7 +826,7 @@ fn a_watched_arrival_goes_through_the_whole_chain() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, r.places.download.join("eicar.com"));
     assert_eq!(seen[0].2, ScanKind::Arrival);
-    assert!(!seen[0].3);
+    assert!(seen[0].3.is_none());
 }
 
 /// Starts a service over this rig's environment, as `main` does with the system's.
@@ -937,7 +941,8 @@ fn the_8193rd_watch_is_the_one_refused() {
     for n in 0..MAX_WATCHES {
         std::fs::create_dir(r.places.download.join(format!("d{n:04}"))).expect("dir");
     }
-    let mut watcher = Watcher::new(&r.places.home, MAX_WATCHES, SETTLE).expect("inotify");
+    let mut watcher =
+        Watcher::new(&r.places.home, &r.places.quarantine, MAX_WATCHES, SETTLE).expect("inotify");
     watcher.set_roots(&[(r.places.download.clone(), WatchKind::Default)]);
     assert_eq!(watcher.watch_count(), MAX_WATCHES);
     assert_eq!(
@@ -945,4 +950,93 @@ fn the_8193rd_watch_is_the_one_refused() {
         1,
         "the root and 8191 folders fit; the last one did not"
     );
+}
+
+fn path_scan(r: &mut Rig, path: &Path) -> Vec<(PathBuf, String, ScanKind, Option<HeldKind>)> {
+    r.quiet.set(user_back());
+    r.start();
+    r.jobs
+        .request(ScanWhat::Path, path.to_str())
+        .expect("queued");
+    wait_for("the path scan", || {
+        r.history().iter().any(|h| h.kind == ScanKind::Path)
+    });
+    r.seen.lock().expect("lock").clone()
+}
+
+#[test]
+fn a_job_moves_at_most_its_cap_and_holds_the_rest() {
+    let mut r = Rig::new();
+    r.outcome = FoundOutcome::Quarantined;
+    let dir = r.places.home.join("src");
+    write_files(&dir, "virus", MAX_AUTO_MOVES_PER_JOB + 5);
+    let seen = path_scan(&mut r, &dir);
+    assert_eq!(seen.len(), MAX_AUTO_MOVES_PER_JOB + 5);
+    assert!(seen[..MAX_AUTO_MOVES_PER_JOB].iter().all(|d| d.3.is_none()));
+    assert!(
+        seen[MAX_AUTO_MOVES_PER_JOB..]
+            .iter()
+            .all(|d| d.3 == Some(HeldKind::Burst))
+    );
+}
+
+#[test]
+fn a_scan_of_the_home_never_enters_the_quarantine() {
+    let mut r = Rig::new();
+    let data = r.places.quarantine.join("q-000001/data");
+    std::fs::create_dir_all(data.parent().expect("parent")).expect("dir");
+    std::fs::write(&data, "virus-quarantined").expect("data");
+    write_files(&r.places.home.join("src"), "virus", 1);
+    let home = r.places.home.clone();
+    let seen = path_scan(&mut r, &home);
+    assert_eq!(
+        seen.iter().map(|d| d.0.clone()).collect::<Vec<_>>(),
+        [home.join("src/virus000")]
+    );
+    assert!(!r.scanned().iter().any(|c| c == "virus-quarantined"));
+}
+
+#[test]
+fn a_program_that_starts_with_the_session_is_held_however_it_is_found() {
+    let mut r = Rig::new();
+    r.outcome = FoundOutcome::Quarantined;
+    let home = r.places.home.clone();
+    let bin = home.join(".local/bin");
+    write_files(&bin, "virus", 2);
+    let units = home.join(".config/systemd/user");
+    std::fs::create_dir_all(units.join("default.target.wants")).expect("units");
+    std::fs::write(
+        units.join("d.service"),
+        "[Service]\nExecStart=%h/.local/bin/virus000 --daemon\n",
+    )
+    .expect("unit");
+    std::os::unix::fs::symlink(
+        units.join("d.service"),
+        units.join("default.target.wants/d.service"),
+    )
+    .expect("enable");
+    let seen = path_scan(&mut r, &bin);
+    let held: Vec<(PathBuf, Option<HeldKind>)> = seen.into_iter().map(|d| (d.0, d.3)).collect();
+    assert_eq!(
+        held,
+        [
+            (bin.join("virus000"), Some(HeldKind::Startup)),
+            (bin.join("virus001"), None)
+        ]
+    );
+}
+
+#[test]
+fn dropped_arrivals_are_published() {
+    let mut r = Rig::new();
+    r.quiet.set(user_back());
+    for n in 0..MAX_ARRIVALS + 3 {
+        r.jobs
+            .submit(Job::Arrival(r.tmp.path().join(format!("gone/{n}"))))
+            .expect("queue");
+    }
+    r.start();
+    wait_for("the dropped count", || {
+        r.snap().is_some_and(|s| s.engine.dropped == 3)
+    });
 }

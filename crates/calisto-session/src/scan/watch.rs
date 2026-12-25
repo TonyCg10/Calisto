@@ -14,7 +14,7 @@ use calisto_core::scan::is_partial;
 use calisto_proto::WatchKind;
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
-use super::places::{MAX_DEPTH, valid_watch};
+use super::places::{KeepOut, MAX_DEPTH, valid_watch};
 
 /// Watches the session holds at most (spec 5.1); past it, files wait for the daily pass.
 pub const MAX_WATCHES: usize = 8192;
@@ -44,6 +44,9 @@ struct Root {
 pub struct Watcher {
     fd: OwnedFd,
     home: PathBuf,
+    /// The quarantine: no root may hold it and no watch goes into it.
+    quarantine: PathBuf,
+    keep_out: KeepOut,
     roots: Vec<Root>,
     dirs: HashMap<i32, PathBuf>,
     wds: HashMap<PathBuf, i32>,
@@ -53,6 +56,8 @@ pub struct Watcher {
     /// Folders that did not get a watch because of `cap`.
     refused: HashSet<PathBuf>,
     lost_events: bool,
+    /// Files that did not wait because `MAX_PENDING` were waiting already.
+    dropped: u64,
 }
 
 fn flags() -> WatchFlags {
@@ -68,11 +73,18 @@ fn flags() -> WatchFlags {
 impl Watcher {
     /// # Errors
     /// The inotify instance cannot be made (the per-user instance limit).
-    pub fn new(home: &Path, cap: usize, settle: Duration) -> io::Result<Watcher> {
+    pub fn new(
+        home: &Path,
+        quarantine: &Path,
+        cap: usize,
+        settle: Duration,
+    ) -> io::Result<Watcher> {
         let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
         Ok(Watcher {
             fd,
             home: home.to_owned(),
+            quarantine: quarantine.to_owned(),
+            keep_out: KeepOut::new(quarantine),
             roots: Vec::new(),
             dirs: HashMap::new(),
             wds: HashMap::new(),
@@ -81,6 +93,7 @@ impl Watcher {
             settle,
             refused: HashSet::new(),
             lost_events: false,
+            dropped: 0,
         })
     }
 
@@ -115,7 +128,7 @@ impl Watcher {
     pub fn refresh(&mut self) {
         let paths: Vec<PathBuf> = self.roots.iter().map(|r| r.path.clone()).collect();
         for path in paths {
-            let valid = valid_watch(&path, &self.home);
+            let valid = valid_watch(&path, &self.home, &self.quarantine);
             if !valid {
                 self.drop_under(&path);
             } else if !self.wds.contains_key(&path) {
@@ -151,6 +164,12 @@ impl Watcher {
     #[must_use]
     pub fn refused(&self) -> usize {
         self.refused.len()
+    }
+
+    /// Arrivals dropped because too many files were waiting to settle, since the start.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.dropped
     }
 
     /// Whether the kernel dropped events (its queue overflowed) since the last call.
@@ -227,8 +246,11 @@ impl Watcher {
     }
 
     fn note(&mut self, path: PathBuf, now: Instant) {
-        let waits = path.file_name().is_some_and(is_partial);
-        if waits || (self.pending.len() >= MAX_PENDING && !self.pending.contains_key(&path)) {
+        if path.file_name().is_some_and(is_partial) {
+            return;
+        }
+        if self.pending.len() >= MAX_PENDING && !self.pending.contains_key(&path) {
+            self.dropped += 1;
             return;
         }
         self.pending.insert(path, now);
@@ -240,7 +262,7 @@ impl Watcher {
         let mut stack = vec![(top.to_path_buf(), 0_usize)];
         let mut queued = 0;
         while let Some((dir, depth)) = stack.pop() {
-            if self.wds.contains_key(&dir) {
+            if self.wds.contains_key(&dir) || self.keep_out.covers(&dir) {
                 continue;
             }
             if self.dirs.len() >= self.cap {
@@ -252,7 +274,11 @@ impl Watcher {
             let Ok(wd) = inotify::add_watch(&self.fd, &dir, flags()) else {
                 continue;
             };
-            self.dirs.insert(wd, dir.clone());
+            // A folder renamed under a watched one keeps its inode, so the kernel hands back its wd:
+            // the name it had is stale.
+            if let Some(old) = self.dirs.insert(wd, dir.clone()) {
+                self.wds.remove(&old);
+            }
             self.wds.insert(dir.clone(), wd);
             let Ok(read) = fs::read_dir(&dir) else {
                 continue;
@@ -337,7 +363,13 @@ mod tests {
     }
 
     fn watcher(h: &Home, cap: usize, settle: Duration) -> Watcher {
-        let mut w = Watcher::new(&h.home, cap, settle).expect("inotify");
+        let mut w = Watcher::new(
+            &h.home,
+            &h.home.join(".local/share/calisto/quarantine"),
+            cap,
+            settle,
+        )
+        .expect("inotify");
         w.set_roots(&[(h.downloads.clone(), WatchKind::Default)]);
         w
     }
@@ -459,6 +491,62 @@ mod tests {
         let _ = collect(&mut w, Duration::from_millis(200));
         fs::write(away.join("f"), b"x").expect("write");
         assert!(collect(&mut w, Duration::from_millis(300)).is_empty());
+    }
+
+    #[test]
+    fn a_renamed_folder_leaves_no_stale_name_behind() {
+        let h = home();
+        let sub = h.downloads.join("sub");
+        fs::create_dir_all(sub.join("inner")).expect("dirs");
+        let mut w = watcher(&h, MAX_WATCHES, FAST);
+        fs::rename(&sub, h.downloads.join("sub2")).expect("rename");
+        let _ = collect(&mut w, Duration::from_millis(200));
+        assert!(!w.wds.contains_key(&sub), "{:?}", w.wds.keys());
+        assert!(!w.wds.contains_key(&sub.join("inner")));
+        // A new folder under the old name is watched again.
+        fs::create_dir_all(&sub).expect("again");
+        let _ = collect(&mut w, Duration::from_millis(200));
+        let file = sub.join("fresh");
+        fs::write(&file, b"x").expect("write");
+        assert!(collect(&mut w, Duration::from_millis(400)).contains(&file));
+    }
+
+    #[test]
+    fn the_quarantine_is_never_watched() {
+        let h = home();
+        let q = h.home.join(".local/share/calisto/quarantine");
+        fs::create_dir_all(q.join("q-000001")).expect("quarantine");
+        let share = h.home.join(".local/share");
+        let mut w = Watcher::new(&h.home, &q, MAX_WATCHES, FAST).expect("inotify");
+        w.set_roots(&[
+            (share.clone(), WatchKind::Added),
+            (h.downloads.clone(), WatchKind::Default),
+        ]);
+        assert!(!w.roots()[0].exists, "a root holding the quarantine");
+        assert!(w.wds.keys().all(|dir| !dir.starts_with(&share)));
+        // A quarantine folder moved under a watched one is not watched either.
+        let inside = h.downloads.join("calisto");
+        let w2_q = inside.join("quarantine");
+        let mut w2 = Watcher::new(&h.home, &w2_q, MAX_WATCHES, FAST).expect("inotify");
+        w2.set_roots(&[(h.downloads.clone(), WatchKind::Default)]);
+        fs::create_dir_all(w2_q.join("q-000002")).expect("made later");
+        let _ = collect(&mut w2, Duration::from_millis(200));
+        fs::write(w2_q.join("q-000002/data"), b"x").expect("data");
+        assert!(collect(&mut w2, Duration::from_millis(300)).is_empty());
+        assert!(w2.wds.keys().all(|dir| !dir.starts_with(&w2_q)));
+    }
+
+    #[test]
+    fn arrivals_past_the_waiting_cap_are_counted() {
+        let h = home();
+        let mut w = watcher(&h, MAX_WATCHES, Duration::from_secs(60));
+        let now = Instant::now();
+        for n in 0..MAX_PENDING + 3 {
+            w.note(h.downloads.join(format!("f{n}")), now);
+        }
+        w.note(h.downloads.join("f0"), now);
+        w.note(h.downloads.join("x.part"), now);
+        assert_eq!(w.dropped(), 3);
     }
 
     #[test]

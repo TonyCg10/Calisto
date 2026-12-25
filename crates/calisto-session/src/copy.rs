@@ -91,6 +91,10 @@ pub(crate) fn held_body(signature: &str, kind: HeldKind) -> String {
         }
         HeldKind::ActionsOff => "Los cambios de Calisto están apagados y no lo ha movido.",
         HeldKind::Unsafe => "No es un archivo que Calisto mueva por su cuenta. Sigue donde estaba.",
+        // Not in the preview.
+        HeldKind::Burst => {
+            "Hay demasiadas detecciones en este análisis y Calisto ha dejado de moverlas por su cuenta. Puedes usar «Mover a cuarentena» en Barita."
+        }
     };
     format!("ClamAV reconoce en él «{signature}». {why}")
 }
@@ -109,3 +113,8 @@ pub(crate) fn failed_body(signature: &str, folder: &str) -> String {
 pub(crate) const MORE_DETECTIONS_SUMMARY: &str = "Más archivos detectados";
 pub(crate) const MORE_DETECTIONS_BODY: &str =
     "Calisto ha detectado más archivos. Míralos en Barita.";
+
+/// One notice for every detection a job holds past its move cap. Not in the preview.
+pub(crate) const BURST_SUMMARY: &str = "Demasiadas detecciones";
+pub(crate) const BURST_BODY: &str =
+    "Calisto ha dejado de mover archivos por su cuenta en este análisis. Míralos en Barita.";

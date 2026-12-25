@@ -302,6 +302,7 @@ mod tests {
             },
             old: false,
             unwatched: 0,
+            dropped: 0,
             watched: vec![
                 WatchedPath {
                     path: "/home/u/Descargas".to_owned(),

@@ -419,9 +419,10 @@ F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
 - **Engine.** A `clamd` of the user's own inside `calisto-session`'s reach,
   started on the first queued file and stopped after 60 s without one. It runs
   under `nice 19`, `ionice -c 3` and bubblewrap with every namespace unshared
-  (no network), no home, no session bus and no display socket; it sees `/usr`,
-  the signature database `/var/lib/clamav`, `/etc/clamav/certs` and its runtime
-  directory `$XDG_RUNTIME_DIR/calisto/clamd/` only. Calisto opens each file
+  (no network), nested user namespaces disabled, no home, no `/proc`, no
+  session bus and no display socket; it sees `/usr`, the signature database
+  `/var/lib/clamav`, `/etc/clamav/certs` and its runtime directory
+  `$XDG_RUNTIME_DIR/calisto/clamd/` only. Calisto opens each file
   itself (`O_NOFOLLOW`, regular files) and hands the descriptor over
   `SCM_RIGHTS` with `zFILDES`; `clamd` never receives a path. Reply 4 KiB,
   120 s per file. A dead engine restarts once per job; three failed starts make

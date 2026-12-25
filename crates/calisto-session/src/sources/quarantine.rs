@@ -159,7 +159,7 @@ mod tests {
                 shown: &path,
                 signature: "Test.Sig",
                 how: ScanKind::Arrival,
-                held: false,
+                held: None,
                 engine: None,
             },
             "2026-12-25T10:00:00Z",

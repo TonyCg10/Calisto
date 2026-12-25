@@ -87,6 +87,8 @@ pub fn bwrap_argv(spec: &EngineSpec) -> Vec<OsString> {
     out.extend(
         [
             "--unshare-all",
+            "--unshare-user",
+            "--disable-userns",
             "--die-with-parent",
             "--new-session",
             "--ro-bind",
@@ -120,7 +122,9 @@ pub fn bwrap_argv(spec: &EngineSpec) -> Vec<OsString> {
         out.push(path.into());
     };
     bind(&mut out, "--ro-bind", &spec.database);
-    out.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"].map(OsString::from));
+    // No `/proc`: through `/proc/self/fd` a compromised `clamd` could reopen a handed descriptor
+    // for writing. `--disable-userns` stops it from mounting a new `/proc` in a nested namespace.
+    out.extend(["--dev", "/dev", "--tmpfs", "/tmp"].map(OsString::from));
     // After `--tmpfs /tmp`, which would hide a runtime directory under `/tmp` (tests).
     bind(&mut out, "--bind", &spec.runtime_dir);
     out.extend(["--clearenv", "--setenv", "LC_ALL", "C"].map(OsString::from));
@@ -328,6 +332,8 @@ pub struct Engine {
     /// A job may restart a dead engine once; a second death makes the engine unavailable.
     restart_left: bool,
     started_in_job: bool,
+    /// The last stop was Calisto's own, of a live engine that missed its deadline: the restart is free.
+    free_restart: bool,
     retry: Duration,
     file_deadline: Duration,
 }
@@ -343,6 +349,7 @@ impl Engine {
             last_used: Instant::now(),
             restart_left: true,
             started_in_job: false,
+            free_restart: false,
             retry: START_RETRY,
             file_deadline: FILE_DEADLINE,
         }
@@ -388,7 +395,7 @@ impl Engine {
             self.discard();
         }
         if self.running.is_none() {
-            if self.started_in_job {
+            if self.started_in_job && !std::mem::take(&mut self.free_restart) {
                 if !self.restart_left {
                     return Err(EngineError::Unavailable(
                         "the engine stopped twice in one job".to_owned(),
@@ -404,10 +411,27 @@ impl Engine {
         match reply {
             Ok(bytes) => Ok(parse_reply(&bytes)),
             Err(e) => {
-                // A dead, hung or garbled engine: drop it; the next file restarts it once.
+                // A dead engine uses the job's one restart. A live one that missed its deadline
+                // fails this file only (spec 4): it is stopped and the next file restarts it for free.
+                let died = self.exits_soon();
                 self.stop();
+                self.free_restart = !died;
                 Ok(Verdict::Error(e.to_string()))
             }
+        }
+    }
+
+    /// A dropped connection can come a moment before the process is reaped.
+    fn exits_soon(&mut self) -> bool {
+        let until = Instant::now() + Duration::from_millis(500);
+        loop {
+            if self.running.as_mut().is_none_or(|r| r.has_exited()) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -508,7 +532,7 @@ impl Engine {
 
     fn send(&self, file: &File) -> io::Result<Vec<u8>> {
         let deadline = Instant::now() + self.file_deadline;
-        let mut stream = UnixStream::connect(self.spec.socket())?;
+        let mut stream = connect_own(&self.spec.socket())?;
         stream.set_write_timeout(Some(self.file_deadline))?;
         // The command, then the descriptor in a message of its own; on the command bytes
         // `clamd` 1.5.5 answers "ancillary data sent without FILDES" (C0).
@@ -596,8 +620,22 @@ fn wait_ready(socket: &Path, running: &mut dyn Running) -> bool {
     false
 }
 
+/// The engine writes into its runtime directory: refuse a socket it swapped for a link to another
+/// socket before handing it a descriptor.
+fn connect_own(socket: &Path) -> io::Result<UnixStream> {
+    use std::os::unix::fs::FileTypeExt;
+    let meta = std::fs::symlink_metadata(socket)?;
+    if !meta.file_type().is_socket() || meta.uid() != rustix::process::getuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "not the engine's socket",
+        ));
+    }
+    UnixStream::connect(socket)
+}
+
 fn ping(socket: &Path) -> io::Result<Vec<u8>> {
-    let mut stream = UnixStream::connect(socket)?;
+    let mut stream = connect_own(socket)?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     stream.write_all(b"zPING\0")?;
     read_reply(&mut stream, Instant::now() + Duration::from_secs(2))

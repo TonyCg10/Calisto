@@ -61,6 +61,8 @@ fn the_sandbox_argv_has_no_home_and_no_network() {
         "3",
         "/usr/bin/bwrap",
         "--unshare-all",
+        "--unshare-user",
+        "--disable-userns",
         "--die-with-parent",
         "--new-session",
         "--ro-bind",
@@ -87,8 +89,6 @@ fn the_sandbox_argv_has_no_home_and_no_network() {
         "--ro-bind",
         "/var/lib/clamav",
         "/var/lib/clamav",
-        "--proc",
-        "/proc",
         "--dev",
         "/dev",
         "--tmpfs",
@@ -163,6 +163,31 @@ fn a_hung_or_garbled_engine_fails_that_file_only() {
     s.engine.begin_job();
     assert!(matches!(s.engine.scan(&garbage), Ok(Verdict::Error(_))));
     assert_eq!(s.engine.scan(&clean), Ok(Verdict::Clean));
+}
+
+#[test]
+fn deadlines_fail_the_file_and_never_end_the_job() {
+    let mut s = setup();
+    s.engine.begin_job();
+    let hang = file(&s.tmp, "hang", "hang");
+    let clean = file(&s.tmp, "clean", "clean");
+    for _ in 0..3 {
+        assert!(matches!(s.engine.scan(&hang), Ok(Verdict::Error(_))));
+    }
+    assert_eq!(s.engine.scan(&clean), Ok(Verdict::Clean));
+}
+
+#[test]
+fn a_socket_swapped_for_a_link_is_refused() {
+    let mut s = setup();
+    s.engine.begin_job();
+    let clean = file(&s.tmp, "clean", "clean");
+    assert_eq!(s.engine.scan(&clean), Ok(Verdict::Clean));
+    let socket = s.engine.spec().socket();
+    let moved = s.tmp.path().join("real.sock");
+    std::fs::rename(&socket, &moved).expect("move");
+    std::os::unix::fs::symlink(&moved, &socket).expect("link");
+    assert!(matches!(s.engine.scan(&clean), Ok(Verdict::Error(_))));
 }
 
 #[test]

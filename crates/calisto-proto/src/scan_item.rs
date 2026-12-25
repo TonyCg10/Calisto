@@ -93,6 +93,10 @@ pub struct ScanEngineItem {
     /// Folders left unwatched past the 8192-watch cap; the daily pass still covers them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unwatched: u64,
+    /// Arrivals dropped because too many were waiting, since the service started; the daily pass
+    /// still covers them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dropped: u64,
     pub job: Option<ScanJob>,
     pub daily: ScanDaily,
 }

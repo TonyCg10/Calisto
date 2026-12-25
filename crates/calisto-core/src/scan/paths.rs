@@ -10,17 +10,63 @@ use crate::drift::{Stored, peek_state, read_state, write_state};
 /// Folders a person may add.
 pub const MAX_ADDED: usize = 256;
 
-/// A watched folder is a real directory under the home: not a symlink, and no link on the way out of it.
+/// A watched folder is a real directory under the home: not a symlink, no link on the way out of it,
+/// and neither inside the quarantine nor holding it (a watch there would quarantine the quarantine).
 #[must_use]
-pub fn valid_watch(path: &Path, home: &Path) -> bool {
+pub fn valid_watch(path: &Path, home: &Path, quarantine: &Path) -> bool {
     if !path.is_absolute() || !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
     {
         return false;
     }
     match (std::fs::canonicalize(path), std::fs::canonicalize(home)) {
-        (Ok(real), Ok(real_home)) => real != real_home && real.starts_with(real_home),
+        (Ok(real), Ok(real_home)) => {
+            real != real_home
+                && real.starts_with(real_home)
+                && !KeepOut::new(quarantine)
+                    .0
+                    .iter()
+                    .any(|q| q.starts_with(&real) || real.starts_with(q))
+        }
         _ => false,
     }
+}
+
+/// A folder no scan walks into and no watch covers: the quarantine, as given and as resolved (the
+/// part that exists is resolved, so a folder made later still matches).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeepOut(Vec<PathBuf>);
+
+impl KeepOut {
+    #[must_use]
+    pub fn new(dir: &Path) -> KeepOut {
+        let mut forms = vec![dir.to_path_buf()];
+        if let Some(real) = resolve_existing(dir)
+            && real != dir
+        {
+            forms.push(real);
+        }
+        KeepOut(forms)
+    }
+
+    /// `path` is the folder or lies under it.
+    #[must_use]
+    pub fn covers(&self, path: &Path) -> bool {
+        self.0.iter().any(|dir| path.starts_with(dir))
+    }
+}
+
+/// The longest existing ancestor resolved, with the rest of `dir` appended.
+fn resolve_existing(dir: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = dir;
+    for _ in 0..64 {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return Some(rest.iter().rev().fold(real, |p: PathBuf, c| p.join(c)));
+        }
+        rest.push(at.file_name()?);
+        at = at.parent()?;
+    }
+    None
 }
 
 #[derive(Default, Serialize, Deserialize)]

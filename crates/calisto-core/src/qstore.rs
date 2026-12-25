@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -17,6 +18,7 @@ use crate::fsutil::{create_dir_mode, read_capped, write_atomic_mode};
 use crate::journal::{self, Record};
 use crate::quarantine::{FileId, MovePlan, plan_move, restore_name};
 use crate::scan::allow::{Allow, AllowEntry};
+use crate::scan::paths::KeepOut;
 use crate::sha256::{Sha256, hash_file};
 use crate::time::parse_rfc3339;
 
@@ -28,11 +30,18 @@ pub const MAX_FILE_BYTES: u64 = 4 << 30;
 pub const GONE_KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
 const MAX_PATH_BYTES: usize = 4096;
+/// The bytes of a path that is not plain UTF-8 or is too long for `from`; as a JSON array this stays
+/// well inside the record cap.
+const MAX_RAW_PATH_BYTES: usize = 8192;
 const MAX_SIGNATURE_BYTES: usize = 512;
 const MAX_REASON_BYTES: usize = 512;
 const MAX_DIR_ENTRIES: usize = 100_000;
 const COPY_CHUNK: usize = 64 * 1024;
 const DATA: &str = "data";
+/// Where a file that was not scanned goes when the move caught it and it cannot be put back.
+const STRAY: &str = "stray";
+/// The note of a move whose file has other names.
+const LINKED: &str = "the file has other hard links; they still name it and keep its mode";
 const RECORD: &str = "record.json";
 const SEQ: &str = ".seq";
 const DATA_MODE: u32 = 0o400;
@@ -61,8 +70,11 @@ pub struct EngineInfo {
 /// `record.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QRecord {
-    /// The path the file came from (for a held program, the path shown by the scan).
+    /// The path the file came from (for a held program, the path shown by the scan). Lossy when the
+    /// path is not plain UTF-8 or is too long; `from_raw` then has the real bytes.
     pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_raw: Option<Vec<u8>>,
     pub size: u64,
     /// `st_mode & 0o7777` at detection.
     pub mode: u32,
@@ -99,6 +111,10 @@ pub(crate) fn plain_path(text: &str) -> bool {
 impl QRecord {
     fn valid(&self) -> bool {
         plain_path(&self.from)
+            && self
+                .from_raw
+                .as_ref()
+                .is_none_or(|raw| !raw.is_empty() && raw.len() <= MAX_RAW_PATH_BYTES)
             && is_hex64(&self.sha256)
             && (1..=MAX_SIGNATURE_BYTES).contains(&self.signature.len())
             && self.at.len() <= 64
@@ -107,6 +123,14 @@ impl QRecord {
                 .as_ref()
                 .is_none_or(|r| r.len() <= MAX_REASON_BYTES)
             && self.mtime_nsec < 1_000_000_000
+    }
+
+    /// The real path of the file, from `from_raw` when there is one.
+    fn source(&self) -> PathBuf {
+        self.from_raw.as_ref().map_or_else(
+            || PathBuf::from(&self.from),
+            |raw| PathBuf::from(std::ffi::OsStr::from_bytes(raw)),
+        )
     }
 
     fn name(&self) -> String {
@@ -211,17 +235,24 @@ pub struct Entry {
     pub data: bool,
 }
 
+fn entry(root: &Path, id: String) -> Option<Entry> {
+    let record = read_record(root, &id)?;
+    let data = is_regular(&data_of(root, &id));
+    Some(Entry { id, record, data })
+}
+
+/// The newest `MAX_ENTRIES` records that are not restored, oldest first.
 #[must_use]
 pub fn entries(root: &Path) -> Vec<Entry> {
-    ids(root)
+    let mut newest: Vec<Entry> = ids(root)
         .into_iter()
+        .rev()
+        .filter_map(|id| entry(root, id))
+        .filter(|e| e.record.state != RecState::Restored)
         .take(MAX_ENTRIES)
-        .filter_map(|id| {
-            let record = read_record(root, &id)?;
-            let data = is_regular(&data_of(root, &id));
-            Some(Entry { id, record, data })
-        })
-        .collect()
+        .collect();
+    newest.reverse();
+    newest
 }
 
 /// The items of area `quarantine`: quarantined, held and gone files, then the exemptions. A restored
@@ -235,8 +266,8 @@ pub fn items(roots: &Roots) -> (Vec<QuarantineItem>, Vec<AllowItem>) {
                 QuarantineState::Quarantined
             } else {
                 match e.record.state {
-                    RecState::Held => QuarantineState::Held,
-                    RecState::Quarantined => QuarantineState::Gone,
+                    RecState::Held if e.record.gone_at.is_none() => QuarantineState::Held,
+                    RecState::Held | RecState::Quarantined => QuarantineState::Gone,
                     RecState::Restored => return None,
                 }
             };
@@ -250,11 +281,7 @@ pub fn items(roots: &Roots) -> (Vec<QuarantineItem>, Vec<AllowItem>) {
                 how: e.record.how,
                 at: e.record.at,
                 state,
-                reason: if state == QuarantineState::Quarantined {
-                    None
-                } else {
-                    e.record.reason
-                },
+                reason: e.record.reason,
             })
         })
         .collect();
@@ -275,8 +302,10 @@ pub fn items(roots: &Roots) -> (Vec<QuarantineItem>, Vec<AllowItem>) {
     (quarantined, allowed)
 }
 
-/// Marks records whose `data` is gone and drops those that have been gone for 30 days. Only the record
-/// of a file that is no longer there is removed; nothing else in the quarantine is ever deleted.
+/// Marks records whose file is gone and drops those that have been gone for 30 days: a quarantined
+/// record without `data`, a held one whose file is no longer where it was detected, and a restored
+/// one (its undo lasts 30 days). Only the record of a file that is no longer there is removed;
+/// nothing else in the quarantine is ever deleted.
 pub fn sweep(roots: &Roots, now: &str) {
     let root = &roots.scan.quarantine;
     let Some(now_time) = parse_rfc3339(now) else {
@@ -286,12 +315,12 @@ pub fn sweep(roots: &Roots, now: &str) {
     let Ok(_lock) = journal::lock(roots) else {
         return;
     };
-    for entry in entries(root) {
-        if entry.record.state != RecState::Quarantined {
-            continue;
-        }
+    for entry in ids(root).into_iter().filter_map(|id| entry(root, id)) {
+        let present = entry.data
+            || (entry.record.state == RecState::Held
+                && std::fs::symlink_metadata(entry.record.source()).is_ok());
         let mut record = entry.record;
-        match (entry.data, record.gone_at.clone()) {
+        match (present, record.gone_at.clone()) {
             (true, Some(_)) => {
                 record.gone_at = None;
                 let _ = write_record(root, &entry.id, &record);
@@ -322,6 +351,9 @@ pub enum MoveError {
     Replaced,
     /// The bytes are not the ones that were recorded.
     Changed,
+    /// Another file took the path during the move and could not be put back: it is kept as `stray`
+    /// in the quarantine directory, never in `data`.
+    Stray,
     Io(io::Error),
 }
 
@@ -330,7 +362,7 @@ impl MoveError {
     pub fn reason(&self) -> Reason {
         match self {
             MoveError::Replaced | MoveError::Changed => Reason::ChangedSince,
-            MoveError::Io(_) => Reason::Io,
+            MoveError::Stray | MoveError::Io(_) => Reason::Io,
         }
     }
 }
@@ -340,6 +372,9 @@ impl std::fmt::Display for MoveError {
         match self {
             MoveError::Replaced => f.write_str("the path no longer names the scanned file"),
             MoveError::Changed => f.write_str("the file's bytes are not the recorded ones"),
+            MoveError::Stray => f.write_str(
+                "another file took the path during the move; it is kept as `stray` in this quarantine folder",
+            ),
             MoveError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -420,12 +455,64 @@ fn copy_new(src: &File, target: &Path, mode: u32, sha256: &str) -> Result<File, 
     }
 }
 
+/// Puts a file caught by a move back at `path`, or beside it as `name (devuelto).ext` when the name was
+/// taken in the meantime. Never over an existing file.
+fn put_back(from: &Path, path: &Path) -> io::Result<()> {
+    match rename_noreplace(from, path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let target =
+                restore_target(path).ok_or_else(|| io::Error::other("no name to restore"))?;
+            rename_noreplace(from, &target)
+        }
+        other => other,
+    }
+}
+
+/// Removes the scanned file from `path` after its copy is verified. The name is first renamed to a
+/// private one beside it, so the inode checked is the one removed; a file that is not the scanned one
+/// goes back. `tag` names the private name (`.calisto-q-NNNNNN`).
+fn take_source(path: &Path, scanned: FileId, tag: &str) -> io::Result<()> {
+    let private = path.with_file_name(format!(".calisto-{tag}"));
+    match rename_noreplace(path, &private) {
+        Ok(()) => {}
+        // Gone already: the scanned bytes are only in the quarantine now.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let same = std::fs::symlink_metadata(&private).is_ok_and(|meta| file_id(&meta) == scanned);
+    if !same {
+        // Someone else's file; it goes back, and the verified copy stays.
+        let _ = put_back(&private, path);
+        return Ok(());
+    }
+    std::fs::remove_file(&private).inspect_err(|_| {
+        let _ = put_back(&private, path);
+    })
+}
+
+/// How a move ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Entered {
+    /// The file has other names: they still point at it, and its mode was not changed.
+    linked: bool,
+}
+
+impl Entered {
+    fn note(self) -> Option<String> {
+        self.linked.then(|| LINKED.to_owned())
+    }
+}
+
 /// Moves the file at `path`, whose scanned descriptor is `src`, to `<qdir>/data`: the path must still
 /// name the scanned inode. The quarantine directory exists already. Idempotent: `data` there means done.
-fn enter(qdir: &Path, path: &Path, src: &File, sha256: &str) -> Result<(), MoveError> {
+fn enter(qdir: &Path, path: &Path, src: &File, sha256: &str) -> Result<Entered, MoveError> {
     let data = qdir.join(DATA);
+    let scanned = src.metadata()?;
+    let entered = Entered {
+        linked: scanned.nlink() > 1,
+    };
     if std::fs::symlink_metadata(&data).is_ok() {
-        return Ok(());
+        return Ok(entered);
     }
     let qmeta = std::fs::symlink_metadata(qdir)?;
     if !qmeta.file_type().is_dir() {
@@ -433,7 +520,6 @@ fn enter(qdir: &Path, path: &Path, src: &File, sha256: &str) -> Result<(), MoveE
             "not a quarantine directory",
         )));
     }
-    let scanned = src.metadata()?;
     let current = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_file() => meta,
         Ok(_) => return Err(MoveError::Replaced),
@@ -452,12 +538,18 @@ fn enter(qdir: &Path, path: &Path, src: &File, sha256: &str) -> Result<(), MoveE
                 let same = std::fs::symlink_metadata(&data)
                     .is_ok_and(|moved| file_id(&moved) == file_id(&scanned));
                 if !same {
-                    let _ = rename_noreplace(&data, path);
-                    return Err(MoveError::Replaced);
+                    if put_back(&data, path).is_ok() {
+                        return Err(MoveError::Replaced);
+                    }
+                    let _ = rename_noreplace(&data, &qdir.join(STRAY));
+                    return Err(MoveError::Stray);
                 }
-                // The file is in place; a mode that cannot be set does not undo the move.
-                let _ = src.set_permissions(std::fs::Permissions::from_mode(DATA_MODE));
-                return Ok(());
+                // The file is in place; a mode that cannot be set does not undo the move. Another
+                // name of the same inode would change mode too, so a linked file keeps its own.
+                if !entered.linked {
+                    let _ = src.set_permissions(std::fs::Permissions::from_mode(DATA_MODE));
+                }
+                return Ok(entered);
             }
             // A subvolume or a bind mount: the device ids matched and the kernel still says no.
             Err(e) if !is_cross_device(&e) => return Err(e.into()),
@@ -469,14 +561,14 @@ fn enter(qdir: &Path, path: &Path, src: &File, sha256: &str) -> Result<(), MoveE
         let _ = copy.set_modified(mtime);
     }
     drop(copy);
-    // Only the scanned inode is removed; a path that names something else is left alone.
-    if std::fs::symlink_metadata(path).is_ok_and(|meta| file_id(&meta) == file_id(&scanned)) {
-        if let Err(e) = std::fs::remove_file(path) {
-            let _ = std::fs::remove_file(&data);
-            return Err(e.into());
-        }
+    let tag = qdir
+        .file_name()
+        .map_or_else(|| "q".into(), |n| n.to_string_lossy().into_owned());
+    if let Err(e) = take_source(path, file_id(&scanned), &tag) {
+        let _ = std::fs::remove_file(&data);
+        return Err(e.into());
     }
-    Ok(())
+    Ok(entered)
 }
 
 /// What the way back needs from the record.
@@ -558,7 +650,9 @@ pub(crate) fn apply(
     let qdir = dir_of(root, id);
     let record = read_record(root, id);
     if into {
-        if !is_regular(&data_of(root, id)) {
+        if is_regular(&data_of(root, id)) {
+            set_state(root, id, RecState::Quarantined, None);
+        } else {
             let src = nofollow_open(path).map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
                     Reason::ChangedSince
@@ -570,9 +664,9 @@ pub(crate) fn apply(
             if digest != sha256 {
                 return Err(Reason::ChangedSince);
             }
-            enter(&qdir, path, &src, sha256).map_err(|e| e.reason())?;
+            let entered = enter(&qdir, path, &src, sha256).map_err(|e| e.reason())?;
+            set_state(root, id, RecState::Quarantined, entered.note());
         }
-        set_state(root, id, RecState::Quarantined, None);
     } else {
         leave(&qdir, path, sha256, &origin(record.as_ref())).map_err(|e| e.reason())?;
         set_state(root, id, out_state, None);
@@ -637,8 +731,8 @@ pub(crate) fn plan_restore(
     let root = &roots.scan.quarantine;
     let record = read_record(root, id).ok_or(refused(Reason::InvalidTarget))?;
     let data = data_of(root, id);
-    // A held or restored record, or one whose `data` was removed, has nothing to give back.
-    if record.state != RecState::Quarantined || !is_regular(&data) {
+    // The files decide, not the record's state: whatever `data` holds with the recorded hash goes back.
+    if !is_regular(&data) {
         return Err(refused(Reason::InvalidTarget));
     }
     let Ok((digest, _)) = nofollow_open(&data).and_then(|f| hash_file(&f, MAX_FILE_BYTES)) else {
@@ -670,7 +764,9 @@ pub(crate) fn plan_restore(
 pub(crate) fn plan_move_held(roots: &Roots, id: &str) -> Result<JEffect, Fail> {
     let root = &roots.scan.quarantine;
     let record = read_record(root, id).ok_or(refused(Reason::InvalidTarget))?;
-    if record.state != RecState::Held || is_regular(&data_of(root, id)) {
+    // A path kept as raw bytes cannot travel in the journal's text; that file is moved by hand.
+    if record.state != RecState::Held || record.from_raw.is_some() || is_regular(&data_of(root, id))
+    {
         return Err(refused(Reason::InvalidTarget));
     }
     let file = match nofollow_open(Path::new(&record.from)) {
@@ -705,6 +801,8 @@ pub enum HeldKind {
     ActionsOff,
     /// A file Calisto will not move on its own: another owner, a link, a name that is not UTF-8.
     Unsafe,
+    /// One job already moved as many files as it may on its own.
+    Burst,
 }
 
 /// A file the engine flagged, as the session hands it over.
@@ -717,7 +815,8 @@ pub struct Found<'a> {
     pub shown: &'a Path,
     pub signature: &'a str,
     pub how: ScanKind,
-    pub held: bool,
+    /// The caller's reason to report and not move (A13, or too many moves in one job).
+    pub held: Option<HeldKind>,
     pub engine: Option<EngineInfo>,
 }
 
@@ -756,6 +855,7 @@ fn existing_held(root: &Path, record: &QRecord) -> Option<String> {
         let same = e.record.state == RecState::Held
             && !e.data
             && e.record.from == record.from
+            && e.record.from_raw == record.from_raw
             && e.record.sha256 == record.sha256
             && e.record.signature == record.signature;
         same.then_some(e.id)
@@ -769,6 +869,15 @@ fn existing_held(root: &Path, record: &QRecord) -> Option<String> {
 pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
     if !roots.scan.ready() {
         return fail("no quarantine directory");
+    }
+    // Calisto's own quarantine is never filed again: a new record would orphan the old one.
+    let keep_out = KeepOut::new(&roots.scan.quarantine);
+    if keep_out.covers(found.shown) || keep_out.covers(found.path) {
+        return Intake::Failed {
+            id: None,
+            reason: "inside the quarantine".to_owned(),
+            fresh: false,
+        };
     }
     let meta = match found.file.metadata() {
         Ok(meta) => meta,
@@ -784,14 +893,15 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
     {
         return Intake::Allowed;
     }
-    let Some(shown) = found.shown.to_str().filter(|s| plain_path(s)) else {
-        return fail("the path is not plain UTF-8");
+    let Some((shown, raw)) = shown_text(found.shown) else {
+        return fail("the path is not absolute or is too long to record");
     };
-    let mut record = held_record(found, shown, &meta, sha256.clone(), size, now);
+    let mut record = held_record(found, &shown, &meta, sha256.clone(), size, now);
+    record.from_raw = raw.map(<[u8]>::to_vec);
     if !record.valid() {
         return fail("the detection does not fit the record");
     }
-    let held = hold_reason(roots, found, &meta);
+    let held = hold_reason(roots, found, &meta, record.from_raw.is_some());
     let _lock = match journal::lock(roots) {
         Ok(file) => file,
         Err((_, reason)) => return fail(format!("journal lock: {reason:?}")),
@@ -822,7 +932,7 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
     }
     let effect = JEffect::Quarantine {
         id: id.clone(),
-        path: shown.to_owned(),
+        path: shown.clone(),
         data: data_of(root, &id).to_string_lossy().into_owned(),
         sha256: sha256.clone(),
         into: true,
@@ -841,9 +951,9 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
         return failed_with(why);
     }
     match enter(&dir_of(root, &id), found.path, found.file, &sha256) {
-        Ok(()) => {
+        Ok(entered) => {
             record.state = RecState::Quarantined;
-            record.reason = None;
+            record.reason = entered.note();
             let _ = store(&record);
             journal::prune(roots);
             Intake::Quarantined(id.clone())
@@ -858,6 +968,25 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
     }
 }
 
+/// `from` for the record, and the raw bytes when `from` cannot hold the path as it is: not UTF-8, or
+/// longer than `from` may be. `None` for a path that is not absolute or past every cap.
+fn shown_text(shown: &Path) -> Option<(String, Option<&[u8]>)> {
+    if let Some(text) = shown.to_str().filter(|s| plain_path(s)) {
+        return Some((text.to_owned(), None));
+    }
+    let raw = shown.as_os_str().as_bytes();
+    if raw.len() > MAX_RAW_PATH_BYTES || !shown.is_absolute() {
+        return None;
+    }
+    let lossy = shown.to_string_lossy();
+    let mut end = lossy.len().min(MAX_PATH_BYTES);
+    while !lossy.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = lossy[..end].to_owned();
+    plain_path(&text).then_some((text, Some(raw)))
+}
+
 /// The journal record for a detection, before its state is known.
 fn held_record(
     found: &Found<'_>,
@@ -869,6 +998,7 @@ fn held_record(
 ) -> QRecord {
     QRecord {
         from: shown.to_owned(),
+        from_raw: None,
         size,
         mode: meta.mode() & 0o7777,
         mtime: meta.mtime(),
@@ -889,18 +1019,25 @@ fn hold_reason(
     roots: &Roots,
     found: &Found<'_>,
     meta: &std::fs::Metadata,
+    raw_name: bool,
 ) -> Option<(HeldKind, &'static str)> {
     if !roots.enabled {
         Some((HeldKind::ActionsOff, "actions are off"))
-    } else if found.held {
-        let kind = if found.path.starts_with("/proc") {
-            HeldKind::Running
-        } else {
-            HeldKind::Startup
-        };
+    } else if let Some(kind) = found.held {
         Some((
             kind,
-            "a running program or one that starts with the session",
+            match kind {
+                HeldKind::Running => "a running program",
+                HeldKind::Startup => "a program that starts with the session",
+                HeldKind::Burst => "too many detections in one job",
+                HeldKind::ActionsOff => "actions are off",
+                HeldKind::Unsafe => "not a file Calisto moves on its own",
+            },
+        ))
+    } else if raw_name {
+        Some((
+            HeldKind::Unsafe,
+            "the path is not plain UTF-8 or is too long",
         ))
     } else if found.path != found.shown {
         Some((HeldKind::Unsafe, "scanned through a different path"))
@@ -989,7 +1126,7 @@ mod tests {
             shown: path,
             signature: SIG,
             how: ScanKind::Arrival,
-            held,
+            held: held.then_some(HeldKind::Startup),
             engine: None,
         }
     }
@@ -1421,6 +1558,7 @@ mod tests {
         let file = File::open(&path).unwrap();
         let proc = Found {
             path: Path::new("/proc/4242/exe"),
+            held: Some(HeldKind::Running),
             ..found(&file, &path, true)
         };
         assert!(matches!(
@@ -1654,5 +1792,259 @@ mod tests {
         assert_eq!(result.status, ResultStatus::Applied, "{result:?}");
         assert_eq!(std::fs::read(&path).unwrap(), BODY);
         assert_eq!(journal::list(&f.roots).len(), 2);
+    }
+
+    #[test]
+    fn a_file_inside_the_quarantine_is_never_filed_again() {
+        let f = Fixture::new("qstore");
+        let path = download(&f, "eicar.com", BODY);
+        let id = quarantined(&arrive(&f, &path));
+        let data = data_of(&f.roots.scan.quarantine, &id);
+        let again = arrive(&f, &data);
+        assert_eq!(
+            again,
+            Intake::Failed {
+                id: None,
+                reason: "inside the quarantine".to_owned(),
+                fresh: false
+            }
+        );
+        assert_eq!(std::fs::read(&data).unwrap(), BODY);
+        assert_eq!(ids(&f.roots.scan.quarantine), [id.as_str()]);
+        assert_eq!(
+            read_record(&f.roots.scan.quarantine, &id).unwrap().state,
+            RecState::Quarantined
+        );
+    }
+
+    #[test]
+    fn watching_the_quarantine_or_a_folder_holding_it_is_refused() {
+        let mut f = Fixture::new("qstore");
+        let share = f.roots.scan.home.join(".local/share");
+        f.roots.scan.quarantine = share.join("calisto/quarantine");
+        std::fs::create_dir_all(&f.roots.scan.quarantine).unwrap();
+        let elsewhere = f.roots.scan.home.join("src");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for bad in [
+            share.clone(),
+            share.join("calisto"),
+            f.roots.scan.quarantine.clone(),
+        ] {
+            let refused = act(
+                &f,
+                Action::ScanPathAdd {
+                    path: bad.to_string_lossy().into_owned(),
+                },
+                false,
+            );
+            assert_eq!(refused.reason, Some(Reason::InvalidTarget), "{bad:?}");
+        }
+        let added = act(
+            &f,
+            Action::ScanPathAdd {
+                path: elsewhere.to_string_lossy().into_owned(),
+            },
+            false,
+        );
+        assert_eq!(added.status, ResultStatus::Applied, "{added:?}");
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_held_with_its_bytes_and_told_once() {
+        use std::os::unix::ffi::OsStrExt;
+        let f = Fixture::new("qstore");
+        let dir = f.roots.scan.home.join("Descargas");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9.exe"));
+        std::fs::write(&path, BODY).unwrap();
+        let first = arrive(&f, &path);
+        let Intake::Held {
+            id,
+            kind: HeldKind::Unsafe,
+            fresh: true,
+        } = first
+        else {
+            panic!("{first:?}")
+        };
+        assert_eq!(std::fs::read(&path).unwrap(), BODY, "not moved");
+        let record = read_record(&f.roots.scan.quarantine, &id).unwrap();
+        assert_eq!(
+            record.from_raw.as_deref(),
+            Some(path.as_os_str().as_bytes())
+        );
+        assert_eq!(record.from, path.to_string_lossy());
+        assert_eq!(record.source(), path);
+        let (shown, _) = items(&f.roots);
+        assert_eq!(shown[0].state, QuarantineState::Held);
+        let again = arrive(&f, &path);
+        assert!(
+            matches!(&again, Intake::Held { fresh: false, id: same, .. } if *same == id),
+            "{again:?}"
+        );
+        assert_eq!(items(&f.roots).0.len(), 1);
+        assert_eq!(
+            act(&f, Action::QuarantineMove { id }, false).reason,
+            Some(Reason::InvalidTarget)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), BODY);
+    }
+
+    #[test]
+    fn a_held_record_whose_data_is_there_can_be_restored() {
+        let f = Fixture::new("qstore");
+        let path = download(&f, "daemon", BODY);
+        let file = File::open(&path).unwrap();
+        let Intake::Held { id, .. } = intake(&f.roots, &found(&file, &path, true), NOW) else {
+            panic!("not held")
+        };
+        // Moved into `data` by hand: the files decide.
+        let data = data_of(&f.roots.scan.quarantine, &id);
+        std::fs::rename(&path, &data).unwrap();
+        assert_eq!(items(&f.roots).0[0].state, QuarantineState::Quarantined);
+        let restored = act(&f, restore_action(&id, false), false);
+        assert_eq!(restored.status, ResultStatus::Applied, "{restored:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), BODY);
+        assert!(!data.exists());
+    }
+
+    #[test]
+    fn a_caught_file_goes_back_beside_a_name_that_was_taken() {
+        let f = Fixture::new("qstore");
+        let path = download(&f, "eicar.com", b"the file that took the name");
+        let caught = f.roots.scan.home.join("caught");
+        std::fs::write(&caught, b"someone else's").unwrap();
+        put_back(&caught, &path).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"the file that took the name"
+        );
+        assert_eq!(
+            std::fs::read(path.with_file_name("eicar (devuelto).com")).unwrap(),
+            b"someone else's"
+        );
+        assert!(!caught.exists());
+        assert_eq!(MoveError::Stray.reason(), Reason::Io);
+    }
+
+    #[test]
+    fn the_copied_source_is_removed_only_when_it_is_the_scanned_inode() {
+        let f = Fixture::new("qstore");
+        let scanned = download(&f, "a.bin", BODY);
+        let scanned_id = file_id(&std::fs::symlink_metadata(&scanned).unwrap());
+        let other = download(&f, "b.bin", b"other");
+        take_source(&other, scanned_id, "q-000001").unwrap();
+        assert_eq!(
+            std::fs::read(&other).unwrap(),
+            b"other",
+            "someone else's file stays"
+        );
+        assert!(!other.with_file_name(".calisto-q-000001").exists());
+        take_source(&scanned, scanned_id, "q-000001").unwrap();
+        assert!(!scanned.exists());
+        assert!(!scanned.with_file_name(".calisto-q-000001").exists());
+        take_source(&scanned, scanned_id, "q-000001").unwrap();
+    }
+
+    fn plain_record(state: RecState) -> QRecord {
+        QRecord {
+            from: "/home/u/x".to_owned(),
+            from_raw: None,
+            size: 1,
+            mode: 0o644,
+            mtime: 0,
+            mtime_nsec: 0,
+            sha256: "0".repeat(64),
+            signature: SIG.to_owned(),
+            how: ScanKind::Arrival,
+            at: NOW.to_owned(),
+            engine: None,
+            state,
+            reason: None,
+            gone_at: None,
+        }
+    }
+
+    #[test]
+    fn the_area_keeps_the_newest_records_and_skips_restored_ones() {
+        let f = Fixture::new("qstore");
+        let root = &f.roots.scan.quarantine;
+        let total = MAX_ENTRIES + 4;
+        for n in 1..=total {
+            let id = id_of(u64::try_from(n).unwrap());
+            create_dir_mode(&dir_of(root, &id), DIR_MODE).unwrap();
+            let state = if n == total {
+                RecState::Restored
+            } else {
+                RecState::Held
+            };
+            write_record(root, &id, &plain_record(state)).unwrap();
+        }
+        let kept = entries(root);
+        assert_eq!(kept.len(), MAX_ENTRIES);
+        assert_eq!(kept[0].id, "q-000004", "the oldest go first");
+        assert_eq!(
+            kept.last().unwrap().id,
+            id_of(u64::try_from(total - 1).unwrap()),
+            "restored is not listed"
+        );
+    }
+
+    #[test]
+    fn a_restored_record_is_dropped_30_days_on() {
+        let f = Fixture::new("qstore");
+        let path = download(&f, "a.exe", BODY);
+        let id = quarantined(&arrive(&f, &path));
+        assert_eq!(
+            act(&f, restore_action(&id, false), false).status,
+            ResultStatus::Applied
+        );
+        let root = &f.roots.scan.quarantine;
+        sweep(&f.roots, "2026-12-25T10:00:00Z");
+        assert!(read_record(root, &id).unwrap().gone_at.is_some());
+        sweep(&f.roots, "2027-01-25T10:00:01Z");
+        assert!(!dir_of(root, &id).exists());
+    }
+
+    #[test]
+    fn a_held_record_whose_file_is_gone_goes_after_30_days() {
+        let f = Fixture::new("qstore");
+        let path = download(&f, "daemon", BODY);
+        let file = File::open(&path).unwrap();
+        let Intake::Held { id, .. } = intake(&f.roots, &found(&file, &path, true), NOW) else {
+            panic!("not held")
+        };
+        let root = &f.roots.scan.quarantine;
+        sweep(&f.roots, "2026-12-25T10:00:00Z");
+        assert!(
+            read_record(root, &id).unwrap().gone_at.is_none(),
+            "still there"
+        );
+        std::fs::remove_file(&path).unwrap();
+        sweep(&f.roots, "2026-12-25T10:00:00Z");
+        assert_eq!(items(&f.roots).0[0].state, QuarantineState::Gone);
+        sweep(&f.roots, "2027-01-20T10:00:00Z");
+        assert!(read_record(root, &id).is_some());
+        sweep(&f.roots, "2027-01-25T10:00:01Z");
+        assert!(!dir_of(root, &id).exists());
+    }
+
+    #[test]
+    fn a_hard_linked_file_keeps_its_mode_and_the_item_says_why() {
+        let f = Fixture::new("qstore");
+        let path = download(&f, "a.exe", BODY);
+        let twin = path.with_file_name("twin.exe");
+        std::fs::hard_link(&path, &twin).unwrap();
+        let id = quarantined(&arrive(&f, &path));
+        assert!(!path.exists());
+        assert_eq!(mode(&twin), 0o644, "the other name is not made read-only");
+        let (shown, _) = items(&f.roots);
+        assert_eq!(
+            (
+                shown[0].key.as_str(),
+                shown[0].state,
+                shown[0].reason.as_deref()
+            ),
+            (id.as_str(), QuarantineState::Quarantined, Some(LINKED))
+        );
     }
 }
