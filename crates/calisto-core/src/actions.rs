@@ -219,8 +219,8 @@ pub(crate) enum JEffect {
     /// The approval of a package base, whole before and after (`None` = no approval).
     AurApproval {
         pkgbase: String,
-        before: Option<Approval>,
-        after: Option<Approval>,
+        before: Option<Box<Approval>>,
+        after: Option<Box<Approval>>,
     },
     /// A pending review taken away by the change; `reversed` is set on the record of an undo,
     /// which puts it back.
@@ -319,7 +319,7 @@ impl JEffect {
                 before,
                 after,
             } => {
-                let shown = after.or(before).unwrap_or_default();
+                let shown = after.or(before).map(|a| *a).unwrap_or_default();
                 Effect::AurApproval {
                     pkgbase,
                     version: shown.version,
@@ -774,18 +774,17 @@ pub(crate) fn matches(
             before,
             after,
         } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
-        // The store reverts what is still there and leaves what left the set, so it always holds.
-        JEffect::Known { .. } => Ok(true),
+        // The store reverts what is still there and leaves what left the set, and a review is put
+        // back only when nothing newer took its place: both always hold.
+        JEffect::Known { .. } | JEffect::AurPending { .. } => Ok(true),
         JEffect::AurApproval {
             pkgbase,
             before,
             after,
         } => {
             let store = portal.aur().ok_or(Reason::InvalidTarget)?;
-            Ok(store.approval(pkgbase) == *side.pick(before, after))
+            Ok(store.approval(pkgbase).as_ref() == side.pick(before, after).as_deref())
         }
-        // The review is put back only when nothing newer took its place, so it always holds.
-        JEffect::AurPending { .. } => Ok(true),
         JEffect::Drift {
             key, after_acked, ..
         } => {
@@ -864,7 +863,7 @@ fn apply(
             after,
         } => {
             let store = portal.aur().ok_or(Reason::InvalidTarget)?;
-            store.set_approval(pkgbase, side.pick(before, after).as_ref())
+            store.set_approval(pkgbase, side.pick(before, after).as_deref())
         }
         JEffect::AurPending {
             pkgbase,
@@ -1117,8 +1116,8 @@ impl<'a> Planner<'a> {
         let after = approval_of(&pending, dir, previous.as_ref(), self.now)?;
         self.aur_effects.push(JEffect::AurApproval {
             pkgbase: pkgbase.to_owned(),
-            before: previous,
-            after: Some(after),
+            before: previous.map(Box::new),
+            after: Some(Box::new(after)),
         });
         self.aur_effects.push(JEffect::AurPending {
             pkgbase: pkgbase.to_owned(),
@@ -3112,7 +3111,8 @@ mod tests {
             assert!(approval.network_in_build);
             assert_eq!(approval.payload, [PayloadKind::Setuid]);
             assert_eq!(approval.version, "1.0-1");
-            crate::journal::undo(&r.undo_id.unwrap(), &f.roots, &portal, NOW);
+            let undone = crate::journal::undo(&r.undo_id.unwrap(), &f.roots, &portal, NOW);
+            assert_eq!(undone.status, ResultStatus::Applied, "{undone:?}");
             assert_eq!(store.approval("toy").unwrap(), earlier);
         }
 

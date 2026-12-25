@@ -132,8 +132,17 @@ pub fn render_review(review: &PendingReview, colour: bool) -> String {
     lines.join("\n")
 }
 
-/// What the person typed: the name for a serious report, `s` for the rest. `None`: declined.
-fn ask(review: &PendingReview, t: &mut Terminal) -> Option<Option<String>> {
+/// What the person answered.
+enum Answer {
+    No,
+    /// `typed` is the package base a serious report asks for.
+    Yes {
+        typed: Option<String>,
+    },
+}
+
+/// Asks for the name when the report is serious, `s` for the rest.
+fn ask(review: &PendingReview, t: &mut Terminal) -> Answer {
     let name = clean(&review.pkgbase);
     if !needs_name(review) {
         let prompt = if review.kind == PendingKind::Payload {
@@ -141,33 +150,45 @@ fn ask(review: &PendingReview, t: &mut Terminal) -> Option<Option<String>> {
         } else {
             copy::aur::mild_prompt(review.warnings.len())
         };
-        put(&mut t.output, &prompt).ok()?;
-        return matches!(answer(&mut t.input).as_deref(), Some("s" | "S")).then_some(None);
+        if put(&mut t.output, &prompt).is_err() {
+            return Answer::No;
+        }
+        return if matches!(answer(&mut t.input).as_deref(), Some("s" | "S")) {
+            Answer::Yes { typed: None }
+        } else {
+            Answer::No
+        };
     }
-    put(
+    if put(
         &mut t.output,
         &copy::aur::serious_prompt(serious(review), &name),
     )
-    .ok()?;
+    .is_err()
+    {
+        return Answer::No;
+    }
     for attempt in 0..MAX_ATTEMPTS {
         match answer(&mut t.input).as_deref() {
-            None | Some("") => return None,
-            Some(typed) if typed == review.pkgbase => return Some(Some(typed.to_owned())),
+            None | Some("") => return Answer::No,
+            Some(typed) if typed == review.pkgbase => {
+                return Answer::Yes {
+                    typed: Some(typed.to_owned()),
+                };
+            }
             Some(_) if attempt + 1 < MAX_ATTEMPTS => {
-                put(
-                    &mut t.output,
-                    &format!(
-                        "{}\n{}",
-                        copy::aur::WRONG_NAME,
-                        copy::aur::retype_prompt(&name)
-                    ),
-                )
-                .ok()?;
+                let again = format!(
+                    "{}\n{}",
+                    copy::aur::WRONG_NAME,
+                    copy::aur::retype_prompt(&name)
+                );
+                if put(&mut t.output, &again).is_err() {
+                    return Answer::No;
+                }
             }
             Some(_) => {}
         }
     }
-    None
+    Answer::No
 }
 
 /// What `calisto aur approve` needs from outside: where the reviews and the journal are.
@@ -201,7 +222,7 @@ pub fn run_approve(env: &Env, pkgbase: &str, terminal: Option<Terminal>) -> u8 {
     {
         return EXIT_ERROR;
     }
-    let Some(typed) = ask(&review, &mut t) else {
+    let Answer::Yes { typed } = ask(&review, &mut t) else {
         let _ = put(&mut t.output, &format!("{}\n", copy::aur::NOT_APPROVED));
         return EXIT_DECLINED;
     };
@@ -429,7 +450,7 @@ mod tests {
             "json",
             vec![warning("first_review", PendingSeverity::Mild, None)],
         );
-        let json = list_json(&[f.review.clone()]);
+        let json = list_json(std::slice::from_ref(&f.review));
         assert_eq!(json[0]["pkgbase"], "toy");
         assert_eq!(json[0]["kind"], "gate");
         assert_eq!(json[0]["content_hash"], f.review.content_hash.as_str());

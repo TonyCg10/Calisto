@@ -67,21 +67,7 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
             ExitCode::from(code)
         }
         AurCommand::Status => status(args, options),
-        AurCommand::Pending => {
-            let Some(record) = record_path() else {
-                return fail(copy::aur::NO_RECORD_PATH);
-            };
-            let Some(aur) = record.parent() else {
-                return fail(copy::aur::NO_RECORD_PATH);
-            };
-            match pending::list(aur, args.json, options) {
-                Ok(text) => {
-                    println!("{text}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => fail(&e),
-            }
-        }
+        AurCommand::Pending => pending_command(args, options),
         AurCommand::Approve(pkgbase) => approve(pkgbase),
         AurCommand::AllowNetwork { pkgbase, revoke } => {
             let Some(record) = record_path() else {
@@ -133,6 +119,22 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
                 Err(e) => fail(&e),
             }
         }
+    }
+}
+
+fn pending_command(args: &Args, options: &RenderOptions) -> ExitCode {
+    let Some(record) = record_path() else {
+        return fail(copy::aur::NO_RECORD_PATH);
+    };
+    let Some(aur) = record.parent() else {
+        return fail(copy::aur::NO_RECORD_PATH);
+    };
+    match pending::list(aur, args.json, options) {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
     }
 }
 
