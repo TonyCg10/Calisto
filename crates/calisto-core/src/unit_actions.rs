@@ -520,23 +520,21 @@ pub(crate) fn is_sane(effect: &JEffect) -> bool {
 // ---------------------------------------------------------------- standing
 
 /// Does the unit's `active` word match `want` for an undo? A stopped unit is `inactive` or `failed`
-/// alike; a stop that was still going down when it was recorded has ended since.
-fn active_is(live: &str, want: &str, side: Side) -> bool {
+/// alike; a unit that was going down when it was read has ended since, whichever side recorded it.
+fn active_is(live: &str, want: &str) -> bool {
     match want {
-        "deactivating" if side == Side::After => {
-            matches!(live, "deactivating" | "inactive" | "failed")
-        }
+        "deactivating" => matches!(live, "deactivating" | "inactive" | "failed"),
         "inactive" | "failed" => matches!(live, "inactive" | "failed"),
         _ => same_active(live, want),
     }
 }
 
 /// Does the unit hold, for this op, what `want` says? A file op counts `enabled`, a stop `active`.
-fn op_at(op: UnitOp, live: &UnitStateWire, want: &UnitStateWire, side: Side) -> bool {
+fn op_at(op: UnitOp, live: &UnitStateWire, want: &UnitStateWire) -> bool {
     if is_file(op) {
         live.enabled == want.enabled
     } else {
-        active_is(&live.active, &want.active, side)
+        active_is(&live.active, &want.active)
     }
 }
 
@@ -559,7 +557,7 @@ pub(crate) fn at_side(
     };
     let live = units.state(*scope, unit)?;
     let want = side.pick(before, after);
-    Ok(ops.iter().all(|op| op_at(*op, &live, want, side)))
+    Ok(ops.iter().all(|op| op_at(*op, &live, want)))
 }
 
 enum Standing {
@@ -586,9 +584,9 @@ fn standing(units: &dyn UnitManager, effect: &JEffect) -> Result<Standing, Reaso
     let live = units.state(*scope, unit)?;
     let mut held = Vec::new();
     for op in ops {
-        if op_at(*op, &live, after, Side::After) {
+        if op_at(*op, &live, after) {
             held.push(*op);
-        } else if !op_at(*op, &live, before, Side::Before) {
+        } else if !op_at(*op, &live, before) {
             return Ok(Standing::Changed);
         }
     }
@@ -901,15 +899,85 @@ fn drive(units: &dyn UnitManager, effects: &[JEffect]) -> Outcome {
             stopping: exec.done.iter().any(|d| d.stopping),
         };
     }
-    let took = took_effects(units, effects, &exec);
+    // A call that timed out or met a bus error may land later: it stays claimed in the record,
+    // is not reverted, and an undo that finds the unit unchanged counts it as done.
+    let may_land = exec
+        .error
+        .filter(|fail| *fail == failed(Reason::Bus))
+        .and(exec.failed_at);
+    let mut took = took_effects(units, effects, &exec);
+    if let Some((i, op)) = may_land {
+        took = without_op(took, effects.get(i), op);
+    }
     let back: Vec<JEffect> = took.iter().rev().map(JEffect::swapped).collect();
     // Every inverse is tried, so as much as possible goes back.
     let _ = execute(units, &back, false);
+    let mut held = still_held(units, &took);
+    if let Some((i, op)) = may_land {
+        claim_op(&mut held, effects, i, op);
+    }
     Outcome {
         error: exec.error,
-        effects: still_held(units, &took),
+        effects: held,
         stopping: false,
     }
+}
+
+fn same_unit(a: &JEffect, b: &JEffect) -> bool {
+    matches!((a, b), (
+        JEffect::Unit { scope: sa, unit: ua, .. },
+        JEffect::Unit { scope: sb, unit: ub, .. },
+    ) if sa == sb && ua == ub)
+}
+
+/// `took` with `op` of `planned` taken out of it.
+fn without_op(took: Vec<JEffect>, planned: Option<&JEffect>, op: UnitOp) -> Vec<JEffect> {
+    let Some(planned) = planned else {
+        return took;
+    };
+    took.into_iter()
+        .filter_map(|effect| {
+            if !same_unit(&effect, planned) {
+                return Some(effect);
+            }
+            let JEffect::Unit { ops, links, .. } = &effect else {
+                return Some(effect);
+            };
+            let rest: Vec<UnitOp> = ops.iter().copied().filter(|o| *o != op).collect();
+            (!rest.is_empty()).then(|| partial(&effect, rest, links))
+        })
+        .collect()
+}
+
+/// Adds the planned `op` of `effects[i]` to the held effects, with the planned state for it, and
+/// keeps them in the order of the plan.
+fn claim_op(held: &mut Vec<JEffect>, effects: &[JEffect], i: usize, op: UnitOp) {
+    let Some(planned) = effects.get(i) else {
+        return;
+    };
+    let JEffect::Unit {
+        ops: planned_ops,
+        after: planned_after,
+        ..
+    } = planned
+    else {
+        return;
+    };
+    if let Some(JEffect::Unit { ops, after, .. }) = held.iter_mut().find(|e| same_unit(e, planned))
+    {
+        if !ops.contains(&op) {
+            ops.push(op);
+            ops.sort_by_key(|o| planned_ops.iter().position(|p| p == o));
+        }
+        if is_file(op) {
+            after.enabled.clone_from(&planned_after.enabled);
+        } else {
+            after.active.clone_from(&planned_after.active);
+        }
+    } else {
+        held.push(partial(planned, vec![op], &[]));
+    }
+    held.sort_by_key(|e| effects.iter().position(|p| same_unit(p, e)));
 }
 
 /// Runs the record's effects and settles the record: with what took place, or removed when nothing did.
@@ -1048,8 +1116,9 @@ fn links_differ(removed: &[LinkChange], made: &[LinkChange]) -> bool {
         })
 }
 
-/// The links of the effects that disabled a unit (`removed`) or enabled it again, by scope.
-fn disable_links(effects: &[JEffect], scope: Scope) -> Vec<LinkChange> {
+/// The links of the effects that disabled a unit (`reversed` false) or enabled it again (true), by
+/// scope. An undo record's own effects run the other way and say nothing about the original side.
+fn disable_links(effects: &[JEffect], scope: Scope, reversed: bool) -> Vec<LinkChange> {
     effects
         .iter()
         .filter_map(|effect| match effect {
@@ -1057,8 +1126,11 @@ fn disable_links(effects: &[JEffect], scope: Scope) -> Vec<LinkChange> {
                 scope: s,
                 ops,
                 links,
+                reversed: r,
                 ..
-            } if *s == scope && ops.contains(&UnitOp::Disable) => Some(links.iter().cloned()),
+            } if *s == scope && *r == reversed && ops.contains(&UnitOp::Disable) => {
+                Some(links.iter().cloned())
+            }
             _ => None,
         })
         .flatten()
@@ -1070,8 +1142,8 @@ fn disable_links(effects: &[JEffect], scope: Scope) -> Vec<LinkChange> {
 fn install_differs(originals: &[JEffect], redone: &[JEffect]) -> bool {
     [Scope::System, Scope::User].into_iter().any(|scope| {
         links_differ(
-            &disable_links(originals, scope),
-            &disable_links(redone, scope),
+            &disable_links(originals, scope, false),
+            &disable_links(redone, scope, true),
         )
     })
 }
@@ -1241,8 +1313,9 @@ fn unit_record(record_id: &str, roots: &Roots, applied_only: bool) -> Result<Rec
     Ok(record)
 }
 
-/// `ln -s` lines for the links the effects' disables removed, newest effect first.
-fn ln_lines(effects: &[JEffect]) -> Result<Vec<String>, Reason> {
+/// `ln -s` lines for the links the effects' disables removed, newest effect first. A link whose
+/// path cannot be printed safely is left out; the others still print.
+fn ln_lines(effects: &[JEffect]) -> Vec<String> {
     let mut lines = Vec::new();
     for effect in effects.iter().rev() {
         let JEffect::Unit {
@@ -1263,7 +1336,7 @@ fn ln_lines(effects: &[JEffect]) -> Result<Vec<String>, Reason> {
             .filter(|l| l.kind == "unlink" && !l.dest.is_empty())
         {
             if !printable(&link.path) || !printable(&link.dest) {
-                return Err(Reason::InvalidTarget);
+                continue;
             }
             let line = format!("ln -s {} {}", link.dest, link.path);
             lines.push(match scope {
@@ -1272,17 +1345,28 @@ fn ln_lines(effects: &[JEffect]) -> Result<Vec<String>, Reason> {
             });
         }
     }
-    Ok(lines)
+    lines
 }
 
 /// The `ln -s` lines that recreate the links a record's disables removed, for a person to run when
 /// `enable` made others. Any state of the record counts; reads only the journal.
 ///
 /// # Errors
-/// `invalid_target` when the record is not a retained record of unit effects, or holds a path that
-/// cannot be printed safely.
+/// `invalid_target` when the record is not a retained record of unit effects.
 pub fn link_lines(record_id: &str, roots: &Roots) -> Result<Vec<String>, Reason> {
-    ln_lines(&unit_record(record_id, roots, false)?.effects)
+    Ok(ln_lines(&unit_record(record_id, roots, false)?.effects))
+}
+
+/// Is this record the undo of another, so that undoing it runs the original's calls again?
+#[must_use]
+pub fn is_redo(record_id: &str, roots: &Roots) -> bool {
+    journal::find(roots, record_id).is_some_and(|record| {
+        record.undo_of.is_some()
+            || record
+                .effects
+                .iter()
+                .any(|e| matches!(e, JEffect::Unit { reversed: true, .. }))
+    })
 }
 
 /// The commands that undo a record, in the order `calisto undo` makes the calls, for a person to
@@ -1290,7 +1374,7 @@ pub fn link_lines(record_id: &str, roots: &Roots) -> Result<Vec<String>, Reason>
 ///
 /// # Errors
 /// `invalid_target` when the record is not an applied, retained record of unit effects, or holds a
-/// name or path that cannot be printed safely.
+/// unit name that cannot be printed safely.
 pub fn undo_commands(record_id: &str, roots: &Roots) -> Result<Vec<String>, Reason> {
     let record = unit_record(record_id, roots, true)?;
     let back: Vec<JEffect> = record.effects.iter().rev().map(JEffect::swapped).collect();
@@ -1328,7 +1412,7 @@ pub fn undo_commands(record_id: &str, roots: &Roots) -> Result<Vec<String>, Reas
     }
     // `enable` may not make again the links a disable removed: these do. Reloads follow the file
     // lines and the links; the stops and starts follow the reloads.
-    let links = ln_lines(&record.effects)?;
+    let links = ln_lines(&record.effects);
     let (reloads, moves): (Vec<String>, Vec<String>) = rest
         .into_iter()
         .partition(|line| line.ends_with("daemon-reload"));
@@ -1801,7 +1885,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_second_call_reverts_the_first() {
+    fn a_failed_second_call_reverts_the_first_and_stays_claimed() {
         let w = World::new();
         w.mgr
             .fail_on
@@ -1812,8 +1896,6 @@ mod tests {
             (result.status, result.reason),
             (ResultStatus::Failed, Some(Reason::Bus))
         );
-        assert_eq!(result.undo_id, None);
-        assert!(result.effects.is_empty());
         assert_eq!(
             w.mgr.calls(),
             lines(&[
@@ -1824,11 +1906,56 @@ mod tests {
             ])
         );
         assert_eq!(w.mgr.state_of(SERVICE), ("enabled".into(), "active".into()));
-        assert!(w.listed().is_empty());
+        // The call that failed may land later: the record keeps it, and only it.
+        let id = result.undo_id.clone().unwrap();
+        assert_eq!(result.effects.len(), 1);
+        let record = w.record(&id);
+        let [
+            JEffect::Unit {
+                unit, ops, links, ..
+            },
+        ] = &record.effects[..]
+        else {
+            panic!("{record:?}");
+        };
+        assert_eq!(
+            (unit.as_str(), ops.as_slice()),
+            (SOCKET, &[UnitOp::Disable][..])
+        );
+        assert!(links.is_empty());
+        // Nothing happened to the socket, so the undo finds it back where it was.
+        w.mgr.forget_calls();
+        let undone = w.undo(&id);
+        assert_eq!(undone.status, ResultStatus::Already, "{undone:?}");
+        assert!(w.mgr.calls().is_empty());
+        assert_eq!(w.listed(), [(id, JournalState::Undone)]);
     }
 
     #[test]
-    fn a_late_failure_that_took_place_is_reverted() {
+    fn a_call_that_lands_after_its_timeout_is_undone_from_the_claim() {
+        let w = World::new();
+        w.mgr
+            .fail_on
+            .borrow_mut()
+            .push("disable system avahi-daemon.socket".to_owned());
+        let id = w
+            .act(&[dis(SOCKET)], false)
+            .undo_id
+            .expect("the claim is kept");
+        // The manager finished the job after the caller gave up.
+        w.mgr.set(SOCKET, Some("disabled"), None);
+        w.mgr.fail_on.borrow_mut().clear();
+        w.mgr.forget_calls();
+        applied(&w.undo(&id));
+        assert_eq!(
+            w.mgr.calls(),
+            lines(&["enable system avahi-daemon.socket", "reload system"])
+        );
+        assert_eq!(w.mgr.state_of(SOCKET).0, "enabled");
+    }
+
+    #[test]
+    fn a_late_bus_failure_is_kept_in_the_record_and_not_reverted() {
         let w = World::new();
         w.mgr
             .fail_late
@@ -1836,6 +1963,7 @@ mod tests {
             .push("stop system avahi-daemon.service".to_owned());
         let result = w.act(&[dis(SERVICE), stop(SERVICE)], false);
         assert_eq!(result.status, ResultStatus::Failed);
+        // The disable went back; the stop is not started again, it is kept in the record.
         assert_eq!(
             w.mgr.calls(),
             lines(&[
@@ -1844,11 +1972,22 @@ mod tests {
                 "stop system avahi-daemon.service",
                 "enable system avahi-daemon.service",
                 "reload system",
-                "start system avahi-daemon.service",
             ])
         );
-        assert_eq!(w.mgr.state_of(SERVICE), ("enabled".into(), "active".into()));
-        assert!(w.listed().is_empty());
+        assert_eq!(
+            w.mgr.state_of(SERVICE),
+            ("enabled".into(), "inactive".into())
+        );
+        let id = result.undo_id.clone().unwrap();
+        let record = w.record(&id);
+        let [JEffect::Unit { ops, after, .. }] = &record.effects[..] else {
+            panic!("{record:?}");
+        };
+        assert_eq!(ops, &[UnitOp::Stop]);
+        assert_eq!(after.active, "inactive");
+        w.mgr.forget_calls();
+        applied(&w.undo(&id));
+        assert_eq!(w.mgr.calls(), lines(&["start system avahi-daemon.service"]));
     }
 
     #[test]
@@ -1865,9 +2004,10 @@ mod tests {
             (ResultStatus::Failed, Some(Reason::Bus))
         );
         let id = result.undo_id.clone().unwrap();
-        assert_eq!(result.effects.len(), 1);
+        // The disable that stayed, and the claim of the one that failed, in the plan's order.
+        assert_eq!(result.effects.len(), 2);
         let record = w.record(&id);
-        assert_eq!(record.effects.len(), 1);
+        assert_eq!(record.effects.len(), 2);
         let JEffect::Unit {
             unit,
             ops,
@@ -1882,6 +2022,13 @@ mod tests {
         assert_eq!(ops, &[UnitOp::Disable]);
         assert_eq!(after.enabled, "disabled");
         assert_eq!(links, &[link("unlink", SERVICE)]);
+        let JEffect::Unit { unit, ops, .. } = &record.effects[1] else {
+            panic!("{record:?}");
+        };
+        assert_eq!(
+            (unit.as_str(), ops.as_slice()),
+            (SOCKET, &[UnitOp::Disable][..])
+        );
         assert_eq!(w.mgr.state_of(SERVICE).0, "disabled");
         assert_eq!(w.mgr.state_of(SOCKET).0, "enabled");
         // The record finishes the job.
@@ -1901,11 +2048,14 @@ mod tests {
         w.mgr.forget_calls();
         let result = w.undo(&id);
         assert_eq!(result.status, ResultStatus::Failed);
-        assert_eq!(result.undo_id, None);
-        // The socket was enabled first and went back.
+        // The socket was enabled first and went back; the failed call stays claimed.
         assert_eq!(w.mgr.state_of(SOCKET).0, "disabled");
         assert_eq!(w.mgr.state_of(SERVICE).0, "disabled");
-        assert_eq!(w.listed(), [(id, JournalState::Applied)]);
+        let claim = result.undo_id.expect("the failed call is claimed");
+        assert_eq!(
+            w.listed(),
+            [(id, JournalState::Applied), (claim, JournalState::Applied)]
+        );
     }
 
     #[test]
@@ -2176,12 +2326,15 @@ mod tests {
             "/etc/x\\ny",
             "etc/relative",
         ] {
+            // The line of that link is left out; nothing hostile reaches the output.
             std::fs::write(&file, text.replace(&path, bad)).unwrap();
-            assert_eq!(
-                undo_commands(&id, &w.f.roots),
-                Err(Reason::InvalidTarget),
-                "{bad}"
-            );
+            // (A path with a control character fails the record's sanity check instead.)
+            for lines in [undo_commands(&id, &w.f.roots), link_lines(&id, &w.f.roots)] {
+                match lines {
+                    Ok(lines) => assert!(lines.iter().all(|l| !l.contains("ln -s")), "{bad}"),
+                    Err(reason) => assert_eq!(reason, Reason::InvalidTarget, "{bad}"),
+                }
+            }
         }
         for bad in [
             "$(x).service",
@@ -2591,5 +2744,95 @@ mod tests {
             link_lines("j-000099", &w.f.roots),
             Err(Reason::InvalidTarget)
         );
+    }
+
+    #[test]
+    fn a_link_that_cannot_be_printed_does_not_hide_the_others() {
+        let w = World::new();
+        let id = applied(&w.act(&batch(), false));
+        let file = w.f.roots.journal.join(format!("{id}.json"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let path = link("x", SERVICE).path;
+        std::fs::write(&file, text.replace(&path, "/etc/x; rm -rf /")).unwrap();
+        let socket = link("x", SOCKET);
+        assert_eq!(
+            link_lines(&id, &w.f.roots).unwrap(),
+            [format!("sudo ln -s {} {}", socket.dest, socket.path)]
+        );
+        let by_hand = undo_commands(&id, &w.f.roots).unwrap();
+        assert!(by_hand.contains(&format!("sudo ln -s {} {}", socket.dest, socket.path)));
+        assert!(by_hand.iter().all(|l| !l.contains("rm -rf")));
+    }
+
+    #[test]
+    fn a_unit_that_was_going_down_before_counts_as_stopped_on_the_before_side() {
+        let w = World::new();
+        w.mgr.slow_stop.borrow_mut().push(SERVICE.to_owned());
+        let id = applied(&w.act(&[stop(SERVICE)], false));
+        let undo = applied(&w.undo(&id));
+        // The undo record's before is `deactivating`; the unit ended by itself since.
+        w.mgr.set(SERVICE, None, Some("inactive"));
+        w.mgr.forget_calls();
+        let again = w.undo(&undo);
+        assert_eq!(again.status, ResultStatus::Already, "{again:?}");
+        assert!(w.mgr.calls().is_empty());
+    }
+
+    fn unit_effect(reversed: bool, kind: &str, path: &str) -> JEffect {
+        JEffect::Unit {
+            scope: SYS,
+            unit: SERVICE.to_owned(),
+            ops: vec![UnitOp::Disable],
+            before: UnitStateWire {
+                enabled: "enabled".to_owned(),
+                active: "active".to_owned(),
+            },
+            after: UnitStateWire {
+                enabled: "disabled".to_owned(),
+                active: "active".to_owned(),
+            },
+            links: vec![plain(path, "/usr/lib/systemd/system/x.service", kind)],
+            reversed,
+            stop_rank: 0,
+        }
+    }
+
+    #[test]
+    fn only_the_original_side_of_a_disable_counts_for_the_links() {
+        // An undo record on the original side runs the other way: its links are not removals.
+        let original = [unit_effect(
+            true,
+            "unlink",
+            "/etc/systemd/system/a.wants/x.service",
+        )];
+        let redone = [unit_effect(
+            false,
+            "symlink",
+            "/etc/systemd/system/b.wants/x.service",
+        )];
+        assert!(!install_differs(&original, &redone));
+        // A normal pair that differs still does.
+        let original = [unit_effect(
+            false,
+            "unlink",
+            "/etc/systemd/system/a.wants/x.service",
+        )];
+        let redone = [unit_effect(
+            true,
+            "symlink",
+            "/etc/systemd/system/b.wants/x.service",
+        )];
+        assert!(install_differs(&original, &redone));
+    }
+
+    #[test]
+    fn a_record_is_a_redo_when_it_undoes_another() {
+        let w = World::new();
+        let id = applied(&w.act(&[dis(SERVICE)], false));
+        let undo = applied(&w.undo(&id));
+        assert!(!is_redo(&id, &w.f.roots));
+        assert!(is_redo(&undo, &w.f.roots));
+        assert!(!is_redo("j-000099", &w.f.roots));
+        assert!(!is_redo("../x", &w.f.roots));
     }
 }

@@ -57,7 +57,7 @@ pub use protected::{is_protected, is_protected_with};
 pub use store::{AreaStore, Replaced, to_entries};
 pub use time::{parse_rfc3339, rfc3339};
 pub use unit_actions::{
-    LinkChange, Stopped, UnitManager, link_lines, systemctl_command, undo_commands,
+    LinkChange, Stopped, UnitManager, is_redo, link_lines, systemctl_command, undo_commands,
 };
 pub use unit_graph::{TooLarge, UnitGraph, UnitNode, UnitOpKind, protected_by, reach};
 pub use units::{UnitFacts, boot_closure, scope_word, service_items};
