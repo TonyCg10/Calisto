@@ -11,6 +11,11 @@
 # Step 1 sends one TCP connection to this machine's own LAN address (port 9) and one to a resolved name
 # (port 9): the name is the machine's own hostname when resolved gives it a non-loopback address, otherwise
 # example.com, which the script prints first. Both connections only send a SYN; nothing is transferred.
+# They run in the scope app-calistoroottest-<pid>.scope, so calistod must name them by the cgroup
+# (desktop:calistoroottest); a root reader of resolved's monitor records whether resolved reported the name.
+#
+# The real calistod.service may run during the test: the program counts leave out the program ids that
+# were loaded before the test started.
 
 set -u
 
@@ -31,6 +36,9 @@ fails=0
 policy_added=0
 policy_dest=/usr/share/polkit-1/actions/org.calisto.policy
 units=""
+fixture=app-calistoroottest-$$
+fixture_key=desktop:calistoroottest
+watch_pid=""
 
 as_user() {
     # setpriv, not runuser: runuser opens a PAM session of its own, which polkit does not count as active.
@@ -41,7 +49,8 @@ as_user() {
 
 cleanup() {
     for unit in $units; do systemctl stop "$unit" >/dev/null 2>&1; systemctl reset-failed "$unit" >/dev/null 2>&1; done
-    as_user systemctl --user stop calisto-root-test-fixture.scope >/dev/null 2>&1
+    as_user systemctl --user stop "$fixture.scope" >/dev/null 2>&1
+    [ -z "$watch_pid" ] || kill "$watch_pid" 2>/dev/null
     [ "$policy_added" -eq 0 ] || rm -f "$policy_dest"
     rm -rf "$dir"
 }
@@ -78,6 +87,33 @@ while not data.endswith(b"\n"):
 sys.stdout.write(data.decode())
 PY
 chmod 0755 "$dir/ask.py"
+# For SECONDS, prints each question name resolved's monitor reports and how many addresses its answer held.
+cat > "$dir/watch.py" <<'PY'
+import json, socket, sys, time
+end = time.monotonic() + float(sys.argv[1])
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(1)
+s.connect("/run/systemd/resolve/io.systemd.Resolve.Monitor")
+s.sendall(b'{"method":"io.systemd.Resolve.Monitor.SubscribeQueryResults","more":true}\0')
+pending = b""
+while time.monotonic() < end:
+    try:
+        chunk = s.recv(65536)
+    except socket.timeout:
+        continue
+    if not chunk:
+        break
+    pending += chunk
+    *frames, pending = pending.split(b"\0")
+    for frame in frames:
+        try:
+            params = json.loads(frame).get("parameters", {})
+        except ValueError:
+            continue
+        for question in params.get("question") or []:
+            addresses = sum("address" in a.get("rr", {}) for a in params.get("answer") or [])
+            print(question.get("name"), addresses, flush=True)
+PY
 
 HELLO='{"version":3,"request":{"type":"hello"}}'
 GET_DEST='{"version":3,"request":{"type":"get","area":"destinations"}}'
@@ -105,7 +141,20 @@ stop_unit() {
     rm -f "$2"
 }
 
-programs_attached() { bpftool prog list 2>/dev/null | grep -c -E 'on_tcp_connect|on_udp_sendmsg|on_udpv6_sendmsg|exe_by_task|socks_by_task'; }
+# Ids of the loaded programs that carry calistod's names (bpftool may cut a name at 15 bytes).
+calisto_prog_ids() {
+    bpftool -j prog list 2>/dev/null | python3 -c '
+import json, sys
+names = ("on_tcp_connect", "on_udp_sendmsg", "on_udpv6_sendms", "exe_by_task", "socks_by_task")
+for prog in json.load(sys.stdin):
+    if str(prog.get("name", "")).startswith(names):
+        print(prog["id"])'
+}
+# Programs of calistod's names that were not loaded before the test: those of the test units only.
+programs_attached() { calisto_prog_ids | grep -c -v -x -F -f "$dir/progs-before"; }
+calisto_prog_ids > "$dir/progs-before"
+already=$(wc -l < "$dir/progs-before")
+[ "$already" -eq 0 ] || echo "note: $already calistod programs were loaded before the test (calistod.service); the counts leave them out"
 
 lan=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 [ -n "$lan" ] || { echo "root-test: no LAN address found" >&2; exit 1; }
@@ -124,25 +173,46 @@ case "$hello" in
     *'"service":"calistod"'*'"destinations":{"state":"ready"'*) pass "calistod is up and destinations is ready";;
     *) fail "hello" "$hello";;
 esac
-as_user systemd-run --user --scope --quiet --unit=calisto-root-test-fixture \
-    bash -c "(exec 3<>/dev/tcp/$lan/9) 2>/dev/null; timeout 3 bash -c \"exec 3<>/dev/tcp/$name/9\" 2>/dev/null; true" >/dev/null 2>&1
-sleep 2
+python3 "$dir/watch.py" 9 > "$dir/monitor.txt" 2>&1 &
+watch_pid=$!
+sleep 0.5
+# The scope stays 2 s after the connections, so the cgroup walk (at most once a second) still finds it.
+as_user systemd-run --user --scope --quiet --unit="$fixture" \
+    bash -c "(exec 3<>/dev/tcp/$lan/9) 2>/dev/null; timeout 3 bash -c \"exec 3<>/dev/tcp/$name/9\" 2>/dev/null; sleep 2" >/dev/null 2>&1
+sleep 1
 dest=$(as_user python3 "$dir/ask.py" "$sock" "$GET_DEST" 2>&1)
-if printf '%s' "$dest" | python3 -c '
+wait "$watch_pid" 2>/dev/null
+watch_pid=""
+printf '%s' "$dest" > "$dir/dest.json"
+check_dest() {
+    python3 -c '
 import json, sys
-name, lan = sys.argv[1], sys.argv[2]
-items = json.loads(sys.stdin.read())["message"]["items"]
+which, name, lan, key, monitor = sys.argv[1:6]
+items = json.load(open(sys.argv[6]))["message"]["items"]
 by_lan = [i for i in items if lan in i["addresses"] and i["port"] == 9]
-named = [i for i in items if i.get("name")]
 by_name = [i for i in items if i.get("name") == name and i["port"] == 9]
-print("fixture item (LAN address, port 9):", by_lan and by_lan[0]["app"])
-print("named items from resolved:", len(named), "of", len(items))
-print("fixture item with the name", name + ":", by_name and by_name[0]["app"] or "not seen (informational)")
-sys.exit(0 if by_lan and named else 1)' "$name" "$lan"; then
-    pass "the fixture scope shows its LAN address on port 9 and resolved names reach the items"
+if which == "lan":
+    print("fixture items (LAN address, port 9):", [i["app"] for i in by_lan])
+    sys.exit(0 if any(i["app"] == key for i in by_lan) else 1)
+reported = [line.split() for line in open(monitor) if line.split(" ")[0].rstrip(".") == name]
+print("items with a name:", len([i for i in items if i.get("name")]), "of", len(items))
+print("items named", name + ", port 9:", [i["app"] for i in by_name])
+print("resolved monitor results for", name + ":", [" ".join(r) for r in reported] or "none")
+if any(i["app"] == key for i in by_name):
+    sys.exit(0)
+sys.exit(1 if any(r[-1] != "0" for r in reported) else 2)' "$1" "$name" "$lan" "$fixture_key" "$dir/monitor.txt" "$dir/dest.json"
+}
+if check_dest lan; then
+    pass "the fixture's LAN connection is named by its scope ($fixture_key)"
 else
-    fail "destinations do not show the fixture or no item has a name" "$(printf '%s' "$dest" | cut -c1-400)"
+    fail "no LAN item on port 9 for $fixture_key" "$(cut -c1-400 "$dir/dest.json")"
 fi
+check_dest name
+case $? in
+    0) pass "the fixture's connection to $name carries the name resolved gave";;
+    1) fail "resolved reported $name with addresses, but no $fixture_key item carries that name" "$(cut -c1-400 "$dir/dest.json")";;
+    *) fail "resolved's monitor reported no answer for $name, so no item can carry it" "$(head -c 400 "$dir/monitor.txt")";;
+esac
 
 echo "== step 2: kill -9 leaves no program, traffic keeps flowing"
 units="$units calisto-test-http.service"
