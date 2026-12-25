@@ -212,7 +212,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
     }
 
     #[test]

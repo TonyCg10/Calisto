@@ -192,7 +192,7 @@ fn summary(action: &Action) -> JournalSummary {
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
-        Action::DriftAck { .. } => None,
+        Action::DriftAck { .. } | Action::AurApprove { .. } | Action::AurReject { .. } => None,
     };
     JournalSummary {
         kind: action.kind(),

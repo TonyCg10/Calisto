@@ -497,6 +497,8 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
+        // Planned in the AUR chunk of this delivery.
+        Action::AurApprove { .. } | Action::AurReject { .. } => false,
     };
     if ok {
         Ok(())
@@ -1037,6 +1039,9 @@ impl<'a> Planner<'a> {
                     index,
                     after_acked: true,
                 });
+            }
+            Action::AurApprove { .. } | Action::AurReject { .. } => {
+                return Err(refused(Reason::InvalidTarget));
             }
             Action::ConnectionNotify { app, on } => {
                 let undo = self.known_peek(action, app)?;

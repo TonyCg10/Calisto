@@ -1,0 +1,6 @@
+{"version":4,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"changed","warnings":[],"effects":[]}}
+{"version":4,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"typed_mismatch","warnings":[],"effects":[]}}
+{"version":4,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"not_pending","warnings":[],"effects":[]}}
+{"version":4,"message":{"type":"error","code":"invalid_request","message":"action needs protocol version 4"}}
+{"version":4,"message":{"type":"error","code":"unknown_area","message":"no area named aur"}}
+{"version":4,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 7; supported version is 1, 2, 3, 4","supported_versions":[1,2,3,4]}}

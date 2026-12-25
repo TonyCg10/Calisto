@@ -131,6 +131,9 @@ pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
         Some(Reason::TooLarge) => "el archivo es demasiado grande",
         Some(Reason::Disabled) => "las acciones están desactivadas",
         Some(Reason::Bus) => NO_SESSION_BUS,
+        Some(Reason::Changed) => "el paquete cambió; vuelve a revisarlo",
+        Some(Reason::TypedMismatch) => "el nombre escrito no es el del paquete",
+        Some(Reason::NotPending) => "no hay revisión pendiente de ese paquete",
         Some(Reason::Io) | None => "error de lectura o escritura",
     };
     format!("No se pudo deshacer {id}: {why}.")
@@ -795,6 +798,8 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::DriftAck => "Cambio visto",
         ActionKind::ConnectionNotify => "Aviso de conexiones",
         ActionKind::DestinationAck => "Destinos vistos",
+        ActionKind::AurApprove => "Aprobación de paquete AUR",
+        ActionKind::AurReject => "Rechazo de paquete AUR",
     }
 }
 
