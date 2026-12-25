@@ -15,10 +15,13 @@ const MAX_STARTS_FILE: u64 = 64;
 pub enum Loaded {
     Rules(Vec<Rule>),
     /// The file did not decode; it was kept as `rules.json.bad-<unix>` (or could not be moved).
-    Bad { kept_as: Option<String> },
+    Bad {
+        kept_as: Option<String>,
+    },
 }
 
 /// Kept rules; no file is no rule. A bad file is moved aside and starts calistod with no rule (spec 6.6).
+#[must_use]
 pub fn read_rules(dir: &Path, unix: u64) -> Loaded {
     let path = dir.join(RULES);
     let bytes = match read_capped(&path, MAX_FILE as u64) {

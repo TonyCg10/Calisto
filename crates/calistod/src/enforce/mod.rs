@@ -66,6 +66,8 @@ struct Open {
 /// A fresh change id: 128 random bits.
 pub type ChangeId = [u8; 16];
 
+// Four independent flags of one state machine; an enum would not merge them.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Enforcer {
     ruleset: Box<dyn Ruleset>,
     dir: PathBuf,
@@ -151,7 +153,9 @@ impl Enforcer {
             file::Loaded::Bad { kept_as } => {
                 log::warn(&format!(
                     "rules file did not decode; starting with no rule (kept as {})",
-                    kept_as.as_deref().unwrap_or("nothing: it could not be moved")
+                    kept_as
+                        .as_deref()
+                        .unwrap_or("nothing: it could not be moved")
                 ));
                 (Vec::new(), true)
             }
@@ -420,7 +424,11 @@ impl Enforcer {
         self.open = None;
         match kind {
             Change::Add(id) => {
-                let app = self.rules.iter().find(|r| r.id == id).map(|r| r.app.clone());
+                let app = self
+                    .rules
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.app.clone());
                 self.rules.retain(|r| r.id != id);
                 self.hits.remove(&id);
                 self.addrs.remove(&id);

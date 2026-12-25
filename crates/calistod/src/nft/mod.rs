@@ -1,4 +1,4 @@
-//! nf_tables of calistod: the owned table `inet calisto`, built and changed in netlink batches, behind a
+//! `nf_tables` of calistod: the owned table `inet calisto`, built and changed in netlink batches, behind a
 //! trait with a fake for tests (spec section 5 and 6.2).
 
 pub mod fake;
@@ -17,7 +17,7 @@ pub use ruleset::NetlinkRuleset;
 pub const TABLE: &str = "calisto";
 /// Deepest cgroup level a map is made for (spec section 5).
 pub const MAX_LEVEL: u8 = 8;
-/// Ports never blocked, TCP and UDP: DNS, DNS over TLS, DHCP and DHCPv6 (B4).
+/// Ports never blocked, TCP and UDP: DNS, DNS over TLS, DHCP and `DHCPv6` (B4).
 pub const NEVER_PORTS: [u16; 6] = [53, 853, 67, 68, 546, 547];
 
 /// The chain `app_<k>` of one blocked application.

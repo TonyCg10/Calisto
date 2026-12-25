@@ -1,4 +1,4 @@
-//! Recording stand-in for the nf_tables table: calls in order, a mirror of the table, injectable failures.
+//! Recording stand-in for the `nf_tables` table: calls in order, a mirror of the table, injectable failures.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -156,10 +156,14 @@ impl Ruleset for SharedFake {
         self.lock().map_err(|_| poisoned())?.remove_app(app)
     }
     fn add_cgroup(&mut self, level: u8, cgroup: u64, app: AppChain) -> Result<(), NftError> {
-        self.lock().map_err(|_| poisoned())?.add_cgroup(level, cgroup, app)
+        self.lock()
+            .map_err(|_| poisoned())?
+            .add_cgroup(level, cgroup, app)
     }
     fn remove_cgroup(&mut self, level: u8, cgroup: u64) -> Result<(), NftError> {
-        self.lock().map_err(|_| poisoned())?.remove_cgroup(level, cgroup)
+        self.lock()
+            .map_err(|_| poisoned())?
+            .remove_cgroup(level, cgroup)
     }
     fn add_addrs(&mut self, rule: RuleId, addrs: &[(IpAddr, Duration)]) -> Result<(), NftError> {
         self.lock().map_err(|_| poisoned())?.add_addrs(rule, addrs)

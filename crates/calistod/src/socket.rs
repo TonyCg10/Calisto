@@ -456,9 +456,15 @@ fn serve(
             ErrorCode::InvalidRequest,
             "calistod serves no actions",
         ))),
-        Request::NetRuleAdd { app, dest } => net(stream, peer, tx, authority, NetRequest::Add { app, dest }),
-        Request::NetRuleRemove { id } => net(stream, peer, tx, authority, NetRequest::Remove { id }),
-        Request::NetKeep { change } => net(stream, peer, tx, authority, NetRequest::Keep { change }),
+        Request::NetRuleAdd { app, dest } => {
+            net(stream, peer, tx, authority, NetRequest::Add { app, dest })
+        }
+        Request::NetRuleRemove { id } => {
+            net(stream, peer, tx, authority, NetRequest::Remove { id })
+        }
+        Request::NetKeep { change } => {
+            net(stream, peer, tx, authority, NetRequest::Keep { change })
+        }
         Request::NetRevert { change } => {
             net(stream, peer, tx, authority, NetRequest::Revert { change })
         }

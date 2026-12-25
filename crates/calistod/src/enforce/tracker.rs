@@ -58,7 +58,10 @@ impl Enforcer {
             return;
         }
         let who = identity::identify(&format!("/{name}"), None);
-        if !matches!(who.kind, AppKind::Desktop | AppKind::Flatpak | AppKind::Profile) {
+        if !matches!(
+            who.kind,
+            AppKind::Desktop | AppKind::Flatpak | AppKind::Profile
+        ) {
             return;
         }
         let key = who.key(name);

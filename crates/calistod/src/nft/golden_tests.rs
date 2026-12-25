@@ -60,16 +60,16 @@ fn strip_lookup_ids(nodes: Vec<Node>) -> Vec<Node> {
     let is_lookup = leaf_name(&nodes) == Some(b"lookup\0");
     nodes
         .into_iter()
-        .filter_map(|n| match n {
-            Node::Nest(2, inner) if is_lookup => Some(Node::Nest(
+        .map(|n| match n {
+            Node::Nest(2, inner) if is_lookup => Node::Nest(
                 2,
                 inner
                     .into_iter()
                     .filter(|c| !matches!(c, Node::Leaf(4, _)))
                     .collect(),
-            )),
-            Node::Nest(ty, inner) => Some(Node::Nest(ty, strip_lookup_ids(inner))),
-            leaf => Some(leaf),
+            ),
+            Node::Nest(ty, inner) => Node::Nest(ty, strip_lookup_ids(inner)),
+            leaf @ Node::Leaf(..) => leaf,
         })
         .collect()
 }
@@ -98,7 +98,7 @@ fn golden_writes(text: &str) -> Vec<(u16, Vec<u8>, Vec<Node>)> {
             let ty: u16 = parts.next()?.parse().ok()?;
             let _flags = parts.next()?;
             let hex = parts.next()?;
-            if reads.contains(&ty) && !(ty == Kind::GetObj.wire()) {
+            if reads.contains(&ty) && ty != Kind::GetObj.wire() {
                 return None;
             }
             let bytes: Vec<u8> = (0..hex.len())

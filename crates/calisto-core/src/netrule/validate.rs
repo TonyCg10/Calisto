@@ -68,23 +68,26 @@ fn never_net(n: &IpNet) -> bool {
         || (n.addr.is_unspecified() && n.prefix == if n.addr.is_ipv4() { 32 } else { 128 })
 }
 
-fn same_dest(a: &Dest, b: &Dest) -> bool {
-    match (a, b) {
+fn same_dest(left: &Dest, right: &Dest) -> bool {
+    match (left, right) {
         (
             Dest::Name {
-                name: x,
-                subdomains: s,
+                name: left_name,
+                subdomains: left_sub,
             },
             Dest::Name {
-                name: y,
-                subdomains: t,
+                name: right_name,
+                subdomains: right_sub,
             },
-        ) => s == t && normalize_name(x) == normalize_name(y),
-        _ => a == b,
+        ) => left_sub == right_sub && normalize_name(left_name) == normalize_name(right_name),
+        _ => left == right,
     }
 }
 
 /// Check a new rule against the existing ones. Order of checks = order of `Refusal`.
+///
+/// # Errors
+/// The first `Refusal` the rule meets.
 pub fn validate(
     rules: &[Rule],
     app: &str,

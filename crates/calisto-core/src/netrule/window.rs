@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn change_id_hex_round_trips() {
-        let id: [u8; 16] = std::array::from_fn(|i| (i * 17) as u8);
+        let id: [u8; 16] = std::array::from_fn(|i| u8::try_from(i * 17).unwrap_or(0));
         let h = change_hex(&id);
         assert_eq!(h.len(), 32);
         assert_eq!(parse_change(&h), Some(id));

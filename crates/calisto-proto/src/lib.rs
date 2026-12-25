@@ -183,10 +183,8 @@ mod fixture_tests {
         for field in ["cut", "blockable", "why"] {
             assert!(value.get(field).is_none(), "{field}");
         }
-        for hello in ["hello.jsonl"] {
-            let text = std::fs::read_to_string(fixture_dir_v3().join(hello)).unwrap();
-            assert!(!text.contains("net_rules") && !text.contains("enforce"));
-        }
+        let text = std::fs::read_to_string(fixture_dir_v3().join("hello.jsonl")).unwrap();
+        assert!(!text.contains("net_rules") && !text.contains("enforce"));
     }
 
     #[test]

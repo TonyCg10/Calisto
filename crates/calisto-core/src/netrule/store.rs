@@ -77,6 +77,10 @@ pub fn encode(rules: &[Rule]) -> Vec<u8> {
     serde_json::to_vec(&FileJson { version: 1, rules }).unwrap_or_default()
 }
 
+/// Parse `rules.json`, strictly: unknown fields, a wrong version and broken bounds are refused.
+///
+/// # Errors
+/// What made the file unreadable, for the log.
 pub fn decode(bytes: &[u8]) -> Result<Vec<Rule>, String> {
     if bytes.len() > MAX_FILE {
         return Err("rules file over 64 KiB".into());
@@ -162,8 +166,8 @@ mod tests {
                 id: RuleId(1),
                 app: "desktop:foo".into(),
                 dest: Dest::All,
-                created: 1767000000,
-                kept: Some(1767000060),
+                created: 1_767_000_000,
+                kept: Some(1_767_000_060),
             },
             Rule {
                 id: RuleId(2),

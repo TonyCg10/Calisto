@@ -253,11 +253,12 @@ fn net_of(rest: &[String]) -> Result<Command, ArgsError> {
             dest: Some(dest.clone()),
             subdomains: false,
         },
-        ("block", [_, _, extra, ..]) => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+        ("block", [_, _, extra, ..]) | ("unblock", [_, extra, ..]) => {
+            return Err(ArgsError::UnexpectedArgument(extra.clone()));
+        }
         ("unblock", []) => return Err(ArgsError::MissingValue("unblock")),
         ("unblock", [id]) => NetCommand::Unblock(id.clone()),
-        ("unblock", [_, extra, ..]) => return Err(ArgsError::UnexpectedArgument(extra.clone())),
-        ("keep", _) | ("revert", _) | ("resume", _) | ("protected", _) => {
+        ("keep" | "revert" | "resume" | "protected", _) => {
             if let Some(e) = stray(rest) {
                 return Err(e);
             }

@@ -46,7 +46,12 @@ impl PolkitAuthority {
     }
 }
 
-fn check(connection: &Connection, peer: &Peer, action: &str, interactive: bool) -> zbus::Result<bool> {
+fn check(
+    connection: &Connection,
+    peer: &Peer,
+    action: &str,
+    interactive: bool,
+) -> zbus::Result<bool> {
     let mut subject: HashMap<&str, Value<'_>> = HashMap::new();
     subject.insert("pidfd", Value::Fd(Fd::from(&peer.pidfd)));
     // polkit reads the uid as an int32.
@@ -58,7 +63,13 @@ fn check(connection: &Connection, peer: &Peer, action: &str, interactive: bool) 
         Some("org.freedesktop.PolicyKit1.Authority"),
         "CheckAuthorization",
         // flags 1 is AllowUserInteraction: only a network change asks for the password.
-        &(("unix-process", subject), action, details, u32::from(interactive), ""),
+        &(
+            ("unix-process", subject),
+            action,
+            details,
+            u32::from(interactive),
+            "",
+        ),
     )?;
     let (authorized, _challenge, _details): (bool, bool, HashMap<String, String>) =
         reply.body().deserialize()?;
@@ -103,9 +114,12 @@ impl Authority for PolkitAuthority {
     }
 }
 
+#[cfg(test)]
+pub type Decide = Box<dyn Fn(u32, &str) -> bool + Send + Sync>;
+
 /// Answers from a fixed rule of uid and action; the tests' stand-in for polkit.
 #[cfg(test)]
-pub struct FakeAuthority(pub Box<dyn Fn(u32, &str) -> bool + Send + Sync>);
+pub struct FakeAuthority(pub Decide);
 
 #[cfg(test)]
 impl Authority for FakeAuthority {

@@ -45,10 +45,10 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
 /// answer always says `observe`, whatever the service does.
 fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
-        Request::Hello => return LATEST_VERSION,
         Request::Get { area, .. } => std::slice::from_ref(area),
         Request::Subscribe { areas, .. } => areas,
-        Request::NetRuleAdd { .. }
+        Request::Hello
+        | Request::NetRuleAdd { .. }
         | Request::NetRuleRemove { .. }
         | Request::NetKeep { .. }
         | Request::NetRevert { .. }

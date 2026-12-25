@@ -214,7 +214,7 @@ pub fn render_net(entries: &[NetRulesEntry], options: &RenderOptions) -> String 
             copy::net_dest(rule.dest.as_ref())
         );
         if rule.state == calisto_proto::RuleState::Pending || pending.contains(&rule.id.as_str()) {
-            left.push_str(&format!("  ({})", copy::NET_PENDING_MARK));
+            left = format!("{left}  ({})", copy::NET_PENDING_MARK);
         }
         let hits = rule.hits_today.unwrap_or(rule.hits).to_string();
         let left = truncate(&left, width.saturating_sub(hits.len() + 2).max(10));

@@ -68,7 +68,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
                 options.state_dir = args.next().ok_or("--state-dir needs a path")?.into();
             }
             "--resolved-socket" => {
-                options.resolved_socket = args.next().ok_or("--resolved-socket needs a path")?.into();
+                options.resolved_socket =
+                    args.next().ok_or("--resolved-socket needs a path")?.into();
             }
             "--check" => options.check = true,
             other => return Err(format!("unknown argument {other}")),
@@ -157,11 +158,11 @@ fn start_net(options: &Options, disabled: bool) -> Net {
         return Net::Off(format!("no state directory: {e}"));
     }
     match NetlinkRuleset::open() {
-        Ok(ruleset) => Net::Enforce(Enforcer::start(
+        Ok(ruleset) => Net::Enforce(Box::new(Enforcer::start(
             Box::new(ruleset),
             &options.state_dir,
             Instant::now(),
-        )),
+        ))),
         Err(e) => {
             log::warn(&format!("network rules not available: {e}"));
             Net::Off(e.to_string())

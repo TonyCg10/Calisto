@@ -30,10 +30,15 @@ impl Enforcer {
         if !self.enforcing() {
             return;
         }
-        let Some((name, subdomains)) = self.rules.iter().find(|r| r.id == id).and_then(|r| match &r.dest {
-            Dest::Name { name, subdomains } => Some((name.clone(), *subdomains)),
-            _ => None,
-        }) else {
+        let Some((name, subdomains)) =
+            self.rules
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| match &r.dest {
+                    Dest::Name { name, subdomains } => Some((name.clone(), *subdomains)),
+                    _ => None,
+                })
+        else {
             return;
         };
         let timeout: Duration = element_timeout(None);

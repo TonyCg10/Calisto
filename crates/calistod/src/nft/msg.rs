@@ -1,4 +1,4 @@
-//! nf_tables netlink messages of the table `inet calisto`, encoded by hand: only the messages calistod
+//! `nf_tables` netlink messages of the table `inet calisto`, encoded by hand: only the messages calistod
 //! sends, byte for byte as `nft --debug=mnl` showed them (docs/evidence/f7-netlink-golden/).
 
 use std::net::IpAddr;
@@ -21,7 +21,7 @@ pub const NLM_F_APPEND: u16 = 0x800;
 pub const NLM_F_DUMP: u16 = 0x300;
 const NLA_F_NESTED: u16 = 0x8000;
 
-/// nf_tables message types, as `NFNL_SUBSYS_NFTABLES << 8 | type`.
+/// `nf_tables` message types, as `NFNL_SUBSYS_NFTABLES << 8 | type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Kind {

@@ -48,7 +48,9 @@ impl NameCache {
 
     /// Every cached address with its name; reading counts as no use.
     pub fn pairs(&self) -> impl Iterator<Item = (IpAddr, &str)> {
-        self.by_addr.iter().map(|(addr, (name, _))| (*addr, name.as_str()))
+        self.by_addr
+            .iter()
+            .map(|(addr, (name, _))| (*addr, name.as_str()))
     }
 
     /// A hit counts as use.

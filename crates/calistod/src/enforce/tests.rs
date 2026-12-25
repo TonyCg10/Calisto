@@ -68,7 +68,9 @@ fn kept_rules_apply_before_the_socket_opens() {
     let dir = TempDir::new("enf");
     let now = Instant::now();
     let (mut e, _) = start(&dir, now);
-    let (change, _) = e.add(FIREFOX, name("example.com"), None, [1; 16], now).unwrap();
+    let (change, _) = e
+        .add(FIREFOX, name("example.com"), None, [1; 16], now)
+        .unwrap();
     e.keep(&change).unwrap();
     drop(e);
     // `start` builds the table and applies kept rules itself; daemon::run calls it before binding.
@@ -97,7 +99,10 @@ fn three_failed_starts_pause_enforcement() {
     assert!(calls(&table).is_empty(), "a paused start builds no table");
     assert_eq!(e.area_status().detail.as_deref(), Some("paused"));
     assert_eq!(e.items(now, 0).len(), 1, "rules are kept");
-    assert!(matches!(e.add(FIREFOX, name("a.com"), None, [3; 16], now), Err(NetError::Unavailable(_))));
+    assert!(matches!(
+        e.add(FIREFOX, name("a.com"), None, [3; 16], now),
+        Err(NetError::Unavailable(_))
+    ));
     // Resume opens a window; timing out goes back to paused with the chains removed.
     let change = e.resume([4; 16], now).unwrap();
     assert!(e.enforcing());
@@ -134,10 +139,11 @@ fn a_bad_rules_file_starts_open_and_is_kept() {
     assert!(e.items(now, 0).is_empty());
     assert_eq!(e.area_status().detail.as_deref(), Some("bad_file"));
     assert!(!dir.path().join(file::RULES).exists());
-    let kept = std::fs::read_dir(dir.path())
-        .unwrap()
-        .flatten()
-        .any(|f| f.file_name().to_string_lossy().starts_with("rules.json.bad-"));
+    let kept = std::fs::read_dir(dir.path()).unwrap().flatten().any(|f| {
+        f.file_name()
+            .to_string_lossy()
+            .starts_with("rules.json.bad-")
+    });
     assert!(kept);
     assert!(!calls(&table).iter().any(|c| matches!(c, Call::AddApp(..))));
 }
@@ -146,7 +152,10 @@ fn a_bad_rules_file_starts_open_and_is_kept() {
 fn a_netlink_refusal_at_start_leaves_the_network_open() {
     let dir = TempDir::new("enf");
     let table = fake();
-    table.lock().unwrap().fail_next = Some(crate::nft::NftError { op: "new table", errno: 1 });
+    table.lock().unwrap().fail_next = Some(crate::nft::NftError {
+        op: "new table",
+        errno: 1,
+    });
     let e = Enforcer::start(Box::new(Arc::clone(&table)), dir.path(), Instant::now());
     assert!(matches!(e.status(), Status::Unavailable(_)));
     assert_eq!(e.area_status().state, AreaState::Unavailable);
@@ -157,17 +166,42 @@ fn calistod_refuses_what_the_session_should_have() {
     let dir = TempDir::new("enf");
     let now = Instant::now();
     let (mut e, table) = start(&dir, now);
-    let refused = |e: &mut Enforcer, app: &str, dest: Dest, requester: Option<&str>| {
-        match e.add(app, dest, requester, [9; 16], now) {
-            Err(NetError::Refused(r)) => r,
-            other => panic!("{app}: {other:?}"),
-        }
+    let refused = |e: &mut Enforcer, app: &str, dest: Dest, requester: Option<&str>| match e
+        .add(app, dest, requester, [9; 16], now)
+    {
+        Err(NetError::Refused(r)) => r,
+        other => panic!("{app}: {other:?}"),
     };
-    assert_eq!(refused(&mut e, "unit:system:NetworkManager.service", Dest::All, None), Refusal::Protected);
-    assert_eq!(refused(&mut e, "unit:system:wpa_supplicant.service", Dest::All, None), Refusal::Protected);
-    assert_eq!(refused(&mut e, "exe:/usr/bin/curl", Dest::All, None), Refusal::UnblockableKind);
-    assert_eq!(refused(&mut e, FIREFOX, Dest::All, Some(FIREFOX)), Refusal::SelfTarget);
-    assert_eq!(refused(&mut e, FIREFOX, name("localhost"), None), Refusal::NeverDestination);
+    assert_eq!(
+        refused(
+            &mut e,
+            "unit:system:NetworkManager.service",
+            Dest::All,
+            None
+        ),
+        Refusal::Protected
+    );
+    assert_eq!(
+        refused(
+            &mut e,
+            "unit:system:wpa_supplicant.service",
+            Dest::All,
+            None
+        ),
+        Refusal::Protected
+    );
+    assert_eq!(
+        refused(&mut e, "exe:/usr/bin/curl", Dest::All, None),
+        Refusal::UnblockableKind
+    );
+    assert_eq!(
+        refused(&mut e, FIREFOX, Dest::All, Some(FIREFOX)),
+        Refusal::SelfTarget
+    );
+    assert_eq!(
+        refused(&mut e, FIREFOX, name("localhost"), None),
+        Refusal::NeverDestination
+    );
     assert!(!calls(&table).iter().any(|c| matches!(c, Call::AddApp(..))));
 }
 
@@ -177,7 +211,9 @@ fn an_unconfirmed_rule_is_removed_at_sixty_seconds() {
     let now = Instant::now();
     let (mut e, table) = start(&dir, now);
     e.add(FIREFOX, Dest::All, None, [1; 16], now).unwrap();
-    assert!(matches!(e.items(now, 100).last(), Some(NetRulesEntry::Pending(p)) if p.change_rule == "n1"));
+    assert!(
+        matches!(e.items(now, 100).last(), Some(NetRulesEntry::Pending(p)) if p.change_rule == "n1")
+    );
     e.tick(now + Duration::from_secs(59));
     assert_eq!(e.items(now, 0).len(), 2);
     e.tick(now + Duration::from_secs(60));
@@ -197,7 +233,11 @@ fn keep_with_a_wrong_id_is_refused() {
     assert_eq!(e.keep("nonsense"), Err(NetError::NoChange));
     assert_eq!(e.revert(&wrong), Err(NetError::NoChange));
     e.keep(&change).unwrap();
-    assert_eq!(e.keep(&change), Err(NetError::NoChange), "a change ends once");
+    assert_eq!(
+        e.keep(&change),
+        Err(NetError::NoChange),
+        "a change ends once"
+    );
 }
 
 #[test]
@@ -234,7 +274,9 @@ fn a_revert_undoes_only_the_pending_rule() {
     let (mut e, table) = start(&dir, now);
     let (change, _) = e.add(FIREFOX, Dest::All, None, [1; 16], now).unwrap();
     e.keep(&change).unwrap();
-    let (change, _) = e.add(FIREFOX, name("example.com"), None, [2; 16], now).unwrap();
+    let (change, _) = e
+        .add(FIREFOX, name("example.com"), None, [2; 16], now)
+        .unwrap();
     e.revert(&change).unwrap();
     let last = calls(&table).last().cloned();
     assert!(matches!(last, Some(Call::AddApp(AppChain(1), rules)) if rules.len() == 1));
@@ -251,16 +293,29 @@ fn a_new_scope_of_a_blocked_app_gets_its_element() {
     let (change, _) = e.add(FIREFOX, Dest::All, None, [1; 16], now).unwrap();
     e.keep(&change).unwrap();
     e.on_cgroup(42, SCOPE);
-    e.on_cgroup(43, "/user.slice/user-1000.slice/user@1000.service/app.slice/app-chromium-7.scope");
+    e.on_cgroup(
+        43,
+        "/user.slice/user-1000.slice/user@1000.service/app.slice/app-chromium-7.scope",
+    );
     assert!(calls(&table).contains(&Call::AddCgroup(5, 42, AppChain(1))));
-    assert!(!calls(&table).iter().any(|c| matches!(c, Call::AddCgroup(_, 43, _))));
+    assert!(
+        !calls(&table)
+            .iter()
+            .any(|c| matches!(c, Call::AddCgroup(_, 43, _)))
+    );
     // The walk keeps a live cgroup and drops a gone one.
     e.track(&[(42, SCOPE.to_owned())]);
-    assert!(!calls(&table).iter().any(|c| matches!(c, Call::RemoveCgroup(..))));
+    assert!(
+        !calls(&table)
+            .iter()
+            .any(|c| matches!(c, Call::RemoveCgroup(..)))
+    );
     e.track(&[]);
     assert!(calls(&table).contains(&Call::RemoveCgroup(5, 42)));
     // A system unit sits at level 2.
-    let (change, _) = e.add("unit:system:foo.service", Dest::All, None, [2; 16], now).unwrap();
+    let (change, _) = e
+        .add("unit:system:foo.service", Dest::All, None, [2; 16], now)
+        .unwrap();
     e.keep(&change).unwrap();
     e.track(&[(7, "/system.slice/foo.service".to_owned())]);
     assert!(calls(&table).contains(&Call::AddCgroup(2, 7, AppChain(2))));
@@ -284,14 +339,14 @@ fn an_answer_feeds_the_rule_set() {
         )
         .unwrap();
     e.keep(&change).unwrap();
-    let a: IpAddr = "93.184.215.14".parse().unwrap();
-    let b: IpAddr = "93.184.215.15".parse().unwrap();
-    let c: IpAddr = "10.0.0.1".parse().unwrap();
+    let sub: IpAddr = "93.184.215.14".parse().unwrap();
+    let other: IpAddr = "93.184.215.15".parse().unwrap();
+    let exact: IpAddr = "10.0.0.1".parse().unwrap();
     e.on_answers(
         &[
-            (a, "www.example.com".into()),
-            (b, "xexample.com".into()),
-            (c, "example.com".into()),
+            (sub, "www.example.com".into()),
+            (other, "xexample.com".into()),
+            (exact, "example.com".into()),
         ],
         now,
     );
@@ -302,8 +357,8 @@ fn an_answer_feeds_the_rule_set() {
             _ => None,
         })
         .unwrap();
-    let addrs: Vec<IpAddr> = fed.iter().map(|(a, _)| *a).collect();
-    assert_eq!(addrs, vec![c, a]);
+    let addrs: Vec<IpAddr> = fed.iter().map(|(addr, _)| *addr).collect();
+    assert_eq!(addrs, vec![exact, sub]);
     assert!(fed.iter().all(|(_, t)| *t == Duration::from_secs(3600)));
     assert!(matches!(&e.items(now, 0)[0], NetRulesEntry::Rule(r) if r.addresses == 2));
     // Elements expire from the count with their timeout.
