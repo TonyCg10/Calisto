@@ -218,7 +218,7 @@ static __always_inline int from_msg(struct sock *sk, struct msghdr *msg)
 	int namelen = BPF_CORE_READ(msg, msg_namelen);
 	__u16 family = 0;
 	bpf_probe_read_kernel(&family, sizeof(family), name);
-	if (family == AF_INET && namelen >= (int)sizeof(struct sa4)) {
+	if (family == AF_INET && namelen >= 16 /* sizeof(struct sockaddr_in), as the kernel requires */) {
 		struct sa4 sin = {};
 		__u8 addr[16] = {};
 		bpf_probe_read_kernel(&sin, sizeof(sin), name);

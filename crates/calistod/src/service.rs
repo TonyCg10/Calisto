@@ -33,6 +33,8 @@ const MAX_CGROUP_APPS: usize = 4096;
 /// How long an event waits for its cgroup path or an exact executable before it is settled.
 const DEFER_FOR: Duration = Duration::from_secs(3);
 const MAX_DEFERRED: usize = 512;
+/// Where connections go whose executable could not be named exactly.
+const UNRESOLVED_KEY: &str = "exe:unresolved";
 const MAX_PROC_CGROUP_BYTES: u64 = 4096;
 
 /// What the service needs from outside, so tests can replace each piece.
@@ -399,23 +401,26 @@ impl Service {
         }
         let settled = now.duration_since(first_seen) >= DEFER_FOR;
         let inexact = exe.as_ref().is_some_and(|(_, exact)| !*exact);
-        if who.kind == AppKind::Exe && inexact {
-            if settled {
-                self.unresolved += 1;
-                return false;
-            }
+        // A walked path can be forged, so it never names an application: once the wait is over the
+        // connection goes to one bucket that no real (absolute) path can equal.
+        let unresolved = who.kind == AppKind::Exe && inexact;
+        if unresolved && !settled {
             return true;
         }
         if cgroup.is_none() && !settled {
             return true;
         }
-        let key = who.key(cgroup_text);
+        let key = if unresolved {
+            UNRESOLVED_KEY.to_owned()
+        } else {
+            who.key(cgroup_text)
+        };
         self.apps.insert(
             key.clone(),
             AppInfo {
                 unit: who.unit.clone(),
-                exe: exe.as_ref().map(|(p, _)| p.clone()),
-                exact: exe.as_ref().is_none_or(|(_, exact)| *exact),
+                exe: exe.as_ref().filter(|_| !unresolved).map(|(p, _)| p.clone()),
+                exact: !unresolved && exe.as_ref().is_none_or(|(_, exact)| *exact),
             },
         );
         if self.cgroup_app.len() < MAX_CGROUP_APPS {
@@ -752,17 +757,17 @@ mod tests {
         else {
             panic!("not a snapshot")
         };
-        assert!(
-            items.is_empty(),
-            "a walked path never makes an exe: identity"
-        );
+        assert!(items.is_empty(), "the event waits for an exact path");
         service.tick(now + DEFER_FOR, 2_000);
-        let Message::Snapshot { items, .. } = get(&mut service, Area::Destinations, None, now)
+        let Message::Snapshot { items, .. } =
+            get(&mut service, Area::Destinations, None, now + DEFER_FOR)
         else {
             panic!("not a snapshot")
         };
-        assert!(items.is_empty());
-        assert_eq!(service.unresolved, 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["app"], "exe:unresolved");
+        assert_eq!(items[0]["exe_exact"], false);
+        assert!(items[0].get("exe").is_none_or(serde_json::Value::is_null));
     }
 
     #[test]

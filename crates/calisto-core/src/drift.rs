@@ -327,7 +327,7 @@ fn same_port_view(old: &BTreeSet<String>, new: &BTreeSet<String>) -> BTreeSet<St
         let (port, app) = split(key);
         if old.iter().any(|other| {
             let (other_port, other_app) = split(other);
-            other_port == port && (app == "-" || other_app == "-")
+            other_port == port && (app == "-" || other_app == "-") && !new.contains(other)
         }) {
             view.insert(key.clone());
         }
@@ -494,6 +494,9 @@ mod tests {
             "another named owner is a change"
         );
         assert!(!view.contains("tcp:80:nginx"));
+        // The unknown owner is still there and a second one appeared: that is another listener.
+        let extra = same_port_view(&set(&["tcp:22:-"]), &set(&["tcp:22:-", "tcp:22:evil"]));
+        assert!(!extra.contains("tcp:22:evil"));
         assert!(!same_port_view(&set(&["tcp:22:a"]), &set(&["tcp:22:b"])).contains("tcp:22:b"));
     }
 
