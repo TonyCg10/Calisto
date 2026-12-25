@@ -1,4 +1,4 @@
-//! Actions of protocols v2 and v3 (`act`), their results and effects.
+//! Actions of protocols v2 to v4 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,10 +27,14 @@ pub enum ActionKind {
     ConnectionNotify,
     /// Protocol v3.
     DestinationAck,
+    /// Protocol v4.
+    AurApprove,
+    /// Protocol v4.
+    AurReject,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 9] = [
+    pub const ALL: [ActionKind; 11] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -40,12 +44,15 @@ impl ActionKind {
         ActionKind::DriftAck,
         ActionKind::ConnectionNotify,
         ActionKind::DestinationAck,
+        ActionKind::AurApprove,
+        ActionKind::AurReject,
     ];
 
     /// The first protocol version that accepts the kind.
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
+            ActionKind::AurApprove | ActionKind::AurReject => 4,
             ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
             _ => 2,
         }
@@ -101,6 +108,18 @@ pub enum Action {
         app: String,
         keys: Option<Vec<String>>,
     },
+    /// Protocol v4: records the approval a terminal review would write for the pending package
+    /// base; `typed` must equal `pkgbase` when the report has a serious warning.
+    AurApprove {
+        pkgbase: String,
+        content_hash: String,
+        typed: Option<String>,
+    },
+    /// Protocol v4: drops the pending review; the package stays unapproved.
+    AurReject {
+        pkgbase: String,
+        content_hash: String,
+    },
 }
 
 impl Action {
@@ -116,6 +135,8 @@ impl Action {
             Action::DriftAck { .. } => ActionKind::DriftAck,
             Action::ConnectionNotify { .. } => ActionKind::ConnectionNotify,
             Action::DestinationAck { .. } => ActionKind::DestinationAck,
+            Action::AurApprove { .. } => ActionKind::AurApprove,
+            Action::AurReject { .. } => ActionKind::AurReject,
         }
     }
 }
@@ -140,6 +161,12 @@ pub enum Reason {
     ChangedSince,
     Io,
     Bus,
+    /// Protocol v4: the package directory no longer hashes to the pending review's hash.
+    Changed,
+    /// Protocol v4: a serious report needs the package base typed.
+    TypedMismatch,
+    /// Protocol v4: no pending review for that package base.
+    NotPending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +194,17 @@ pub enum Effect {
     },
     Drift {
         key: String,
+    },
+    /// Protocol v4: the approval record gains (approve) an entry for the package base.
+    AurApproval {
+        pkgbase: String,
+        version: String,
+        accepted: Vec<String>,
+        payload: Vec<String>,
+    },
+    /// Protocol v4: the pending review is dropped.
+    AurPending {
+        pkgbase: String,
     },
 }
 

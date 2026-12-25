@@ -31,6 +31,10 @@ pub enum AurCommand {
     Gate,
     Review(PathBuf),
     Status,
+    /// Reviews the gate left for a window.
+    Pending,
+    /// Approves one of them from this terminal.
+    Approve(String),
     Log(Option<String>),
     Setup(SetupMode),
     /// Network in the build stage for one approved package, or `--revoke` to take it back.
@@ -159,16 +163,21 @@ fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError>
         return Err(ArgsError::UnexpectedArgument(flag.clone()));
     }
     let command = match sub.as_str() {
-        "gate" | "status" => {
+        "gate" | "status" | "pending" => {
             if let Some(e) = stray(rest) {
                 return Err(e);
             }
-            if sub == "gate" {
-                AurCommand::Gate
-            } else {
-                AurCommand::Status
+            match sub.as_str() {
+                "gate" => AurCommand::Gate,
+                "pending" => AurCommand::Pending,
+                _ => AurCommand::Status,
             }
         }
+        "approve" => match rest {
+            [pkgbase] => AurCommand::Approve(pkgbase.clone()),
+            [] => return Err(ArgsError::MissingValue("approve")),
+            [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+        },
         "review" => match rest {
             [dir] => AurCommand::Review(PathBuf::from(dir)),
             [] => return Err(ArgsError::MissingValue("review")),
@@ -370,6 +379,14 @@ mod tests {
         let aur = |line: &str| parse(line).map(|a| a.command);
         assert_eq!(aur("aur gate"), Ok(Command::Aur(AurCommand::Gate)));
         assert_eq!(aur("aur status"), Ok(Command::Aur(AurCommand::Status)));
+        assert_eq!(aur("aur pending"), Ok(Command::Aur(AurCommand::Pending)));
+        assert_eq!(
+            aur("aur approve foo"),
+            Ok(Command::Aur(AurCommand::Approve("foo".to_owned())))
+        );
+        assert!(aur("aur approve").is_err());
+        assert!(aur("aur approve a b").is_err());
+        assert!(aur("aur pending x").is_err());
         assert_eq!(
             aur("aur review /tmp/x"),
             Ok(Command::Aur(AurCommand::Review(PathBuf::from("/tmp/x"))))

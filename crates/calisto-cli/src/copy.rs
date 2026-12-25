@@ -131,6 +131,9 @@ pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
         Some(Reason::TooLarge) => "el archivo es demasiado grande",
         Some(Reason::Disabled) => "las acciones están desactivadas",
         Some(Reason::Bus) => NO_SESSION_BUS,
+        Some(Reason::Changed) => "el paquete cambió; vuelve a revisarlo",
+        Some(Reason::TypedMismatch) => "el nombre escrito no es el del paquete",
+        Some(Reason::NotPending) => "no hay revisión pendiente de ese paquete",
         Some(Reason::Io) | None => "error de lectura o escritura",
     };
     format!("No se pudo deshacer {id}: {why}.")
@@ -613,6 +616,85 @@ pub mod aur {
         format!("calisto aur: {what}")
     }
 
+    pub fn pending_saved(pkgbase: &str) -> String {
+        format!(
+            "Calisto: no hay terminal; la revisión de «{pkgbase}» queda pendiente. Apruébala en Barita o con `calisto aur approve {pkgbase}` y vuelve a lanzar la instalación."
+        )
+    }
+
+    pub const HEAD_PENDING: [&str; 5] = ["Paquete", "Versión", "Qué", "Avisos", "Desde"];
+    pub const EMPTY_PENDING: &str = "No hay revisiones pendientes.";
+    pub const NOT_APPROVED: &str = "No se aprueba; la revisión sigue pendiente.";
+    pub const CHANGED: &str = "El paquete cambió, vuelve a revisarlo.";
+
+    pub fn pending_kind(kind: calisto_proto::PendingKind) -> &'static str {
+        match kind {
+            calisto_proto::PendingKind::Gate => "revisión",
+            calisto_proto::PendingKind::Payload => "carga privilegiada",
+        }
+    }
+
+    pub fn pending_counts(serious: usize, mild: usize) -> String {
+        let word =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        match (serious, mild) {
+            (0, 0) => "ninguno".to_owned(),
+            (s, 0) => word(s, "grave", "graves"),
+            (0, m) => word(m, "leve", "leves"),
+            (s, m) => format!(
+                "{}, {}",
+                word(s, "grave", "graves"),
+                word(m, "leve", "leves")
+            ),
+        }
+    }
+
+    pub fn not_pending(pkgbase: &str) -> String {
+        format!("no hay revisión pendiente de «{pkgbase}»")
+    }
+
+    pub fn approved(pkgbase: &str) -> String {
+        format!("«{pkgbase}» aprobado. Vuelve a lanzar la instalación con paru.")
+    }
+
+    pub fn approve_failed(reason: Option<calisto_proto::Reason>) -> String {
+        use calisto_proto::Reason;
+        match reason {
+            Some(Reason::NotPending) => "ya no hay revisión pendiente de ese paquete".to_owned(),
+            Some(Reason::TypedMismatch) => "el nombre escrito no es el del paquete".to_owned(),
+            Some(Reason::Disabled) => "las acciones están desactivadas".to_owned(),
+            Some(Reason::InvalidTarget) => "la revisión no es válida".to_owned(),
+            _ => "error de lectura o escritura".to_owned(),
+        }
+    }
+
+    pub fn more_warnings(count: u32) -> String {
+        format!("  … y {count} avisos más sin mostrar")
+    }
+
+    pub fn host(name: &str, new: bool) -> String {
+        if new {
+            format!("{name} (nuevo)")
+        } else {
+            name.to_owned()
+        }
+    }
+
+    pub fn maintainer_line(name: &str) -> String {
+        format!("Mantenedor: {name}")
+    }
+
+    pub fn payload_kinds_line(kinds: &[String]) -> String {
+        format!("Carga privilegiada nueva: {}", kinds.join(", "))
+    }
+
+    pub fn payload_prompt(kinds: &[String]) -> String {
+        format!(
+            "El paquete instala carga privilegiada nueva ({}). ¿Aceptar? [s/N]: ",
+            kinds.join(", ")
+        )
+    }
+
     pub fn gate_error(what: &str) -> String {
         format!("calisto aur gate: {what}")
     }
@@ -795,6 +877,8 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::DriftAck => "Cambio visto",
         ActionKind::ConnectionNotify => "Aviso de conexiones",
         ActionKind::DestinationAck => "Destinos vistos",
+        ActionKind::AurApprove => "Aprobación de paquete AUR",
+        ActionKind::AurReject => "Rechazo de paquete AUR",
     }
 }
 
