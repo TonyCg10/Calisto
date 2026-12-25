@@ -198,8 +198,7 @@ fn watch(path: &str, remove: bool) -> ExitCode {
 fn split_allow_id(id: &str) -> Option<(&str, &str)> {
     let rest = id.strip_prefix(ALLOW_PREFIX)?;
     let (sha, signature) = rest.split_once(':')?;
-    let hex = sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    (hex && !signature.is_empty()).then_some((sha, signature))
+    (calisto_proto::is_sha256_hex(sha) && !signature.is_empty()).then_some((sha, signature))
 }
 
 fn revoke(id: &str) -> ExitCode {

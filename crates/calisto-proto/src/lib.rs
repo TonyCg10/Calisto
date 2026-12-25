@@ -18,7 +18,9 @@ pub use action::{
 };
 pub use app::{AppKind, AppRef};
 pub use area::Area;
-pub use envelope::{Request, RequestEnvelope, decode_request, encode_request};
+pub use envelope::{
+    Request, RequestEnvelope, decode_request, encode_request, is_quarantine_id, is_sha256_hex,
+};
 pub use flatpak_item::{
     Bus, BusEntry, BusPolicy, ContextEntry, EntryMode, EnvEntry, FlatpakItem, Origin, Permission,
 };

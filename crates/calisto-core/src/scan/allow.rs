@@ -94,10 +94,7 @@ impl Allow {
 }
 
 fn valid(e: &AllowEntry) -> bool {
-    e.sha256.len() == 64
-        && e.sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    calisto_proto::is_sha256_hex(&e.sha256)
         && [&e.signature, &e.name, &e.from, &e.at]
             .iter()
             .all(|s| s.len() <= MAX_FIELD)

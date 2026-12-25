@@ -84,12 +84,7 @@ pub struct QRecord {
     pub gone_at: Option<String>,
 }
 
-pub(crate) fn is_hex64(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+pub(crate) use calisto_proto::is_sha256_hex as is_hex64;
 
 pub(crate) fn plain_path(text: &str) -> bool {
     !text.is_empty()
@@ -122,10 +117,7 @@ impl QRecord {
 }
 
 /// `q-` and six digits, canonical: the id builds a path, so nothing else may pass.
-#[must_use]
-pub fn is_id(id: &str) -> bool {
-    id.len() == 8 && id.starts_with("q-") && id.bytes().skip(2).all(|b| b.is_ascii_digit())
-}
+pub use calisto_proto::is_quarantine_id as is_id;
 
 fn id_of(n: u64) -> String {
     format!("q-{n:06}")

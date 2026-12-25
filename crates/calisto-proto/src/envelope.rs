@@ -121,8 +121,15 @@ fn check_app(app: Option<&str>, areas: &[Area], version: u32) -> Result<(), Prot
     Ok(())
 }
 
+/// A SHA-256 as the protocol carries it: 64 lowercase hex digits.
+#[must_use]
+pub fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// `q-` and six digits.
-fn is_quarantine_id(id: &str) -> bool {
+#[must_use]
+pub fn is_quarantine_id(id: &str) -> bool {
     id.strip_prefix("q-")
         .is_some_and(|n| n.len() == 6 && n.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -144,11 +151,7 @@ fn check_v4_action(action: &Action) -> Result<(), ProtocolError> {
             }
         }
         Action::ScanAllowRevoke { sha256, signature } => {
-            if sha256.len() != 64
-                || !sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
+            if !is_sha256_hex(sha256) {
                 return Err(invalid("sha256 is 64 lowercase hex digits"));
             }
             if signature.is_empty() || signature.len() > crate::MAX_TEXT_UNITS {
