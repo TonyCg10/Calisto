@@ -1,7 +1,7 @@
 //! The X11 rule (4.7): which entries need X11, from `Exec` words and from what the binary links and names. Reads files, never runs one.
 
 use std::collections::BTreeSet;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use calisto_proto::X11Rule;
@@ -261,7 +261,7 @@ fn scan_names<R: Read>(reader: R, cap: u64) -> Vec<String> {
     let mut found = BTreeSet::new();
     let mut word: Vec<u8> = Vec::new();
     let mut overlong = false;
-    for byte in reader.take(cap).bytes() {
+    for byte in BufReader::new(reader.take(cap)).bytes() {
         let Ok(byte) = byte else { break };
         if name_byte(byte) {
             if word.len() < MAX_NAME_LEN {
@@ -312,7 +312,7 @@ mod tests {
             Some(X11Rule::ExecForces("-platform xcb".into()))
         );
         assert_eq!(rule("env GDK_BACKEND=wayland app", &none), None);
-        assert_eq!(rule("app --platform xcb", &none).is_some(), true);
+        assert!(rule("app --platform xcb", &none).is_some());
     }
 
     #[test]
@@ -363,13 +363,12 @@ mod tests {
         std::fs::write(dir.join("cut"), &cut).expect("write");
         assert!(probe(&dir.join("cut")).is_err());
         assert!(probe(&dir.join("absent")).is_err());
-        assert_eq!(
+        assert!(
             verdict_of_binary(
                 &parse_exec("env GDK_BACKEND=x11 script").expect("exec"),
                 "/nonexistent"
             )
-            .is_some(),
-            true
+            .is_some()
         );
         assert_eq!(
             verdict_of_binary(

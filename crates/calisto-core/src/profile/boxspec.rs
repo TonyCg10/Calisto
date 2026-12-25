@@ -37,6 +37,7 @@ const COPIED_LAST: [&str; 5] = [
 /// files and sockets the fields name, may overwrite a field it decides itself (the fd numbers, the source
 /// sockets, `command`, `documents`) and then runs `bwrap_argv` and `proxy_argv` as they are.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // plain on/off grants of the box
 pub struct BoxSpec {
     pub id: String,
     /// Only `[A-Za-z0-9_-]`; anything else became `_`.
@@ -219,9 +220,9 @@ pub fn box_spec(profile: &Profile, resolved: &ResolvedPaths, env: &Env, instance
     }
 }
 
-fn flag(argv: &mut Vec<OsString>, name: &str, args: &[&OsStr]) {
+fn flag(argv: &mut Vec<OsString>, name: &str, values: &[&OsStr]) {
     argv.push(name.into());
-    argv.extend(args.iter().map(|a| (*a).to_owned()));
+    argv.extend(values.iter().map(|a| (*a).to_owned()));
 }
 
 fn bind(argv: &mut Vec<OsString>, name: &str, src: &Path, dst: &Path) {
@@ -282,8 +283,22 @@ impl BoxSpec {
     #[must_use]
     pub fn bwrap_argv(&self) -> Vec<OsString> {
         let mut v: Vec<OsString> = vec![BWRAP.into()];
+        self.bwrap_isolation(&mut v);
+        self.bwrap_devices(&mut v);
+        self.bwrap_binds(&mut v);
+        flag(&mut v, "--chdir", &[self.home.as_os_str()]);
+        for (name, value) in self.env() {
+            v.extend([OsString::from("--setenv"), name, value]);
+        }
+        v.push("--".into());
+        v.extend(self.command.iter().cloned());
+        v
+    }
+
+    /// Namespaces, session options and `--info-fd`.
+    fn bwrap_isolation(&self, v: &mut Vec<OsString>) {
         words(
-            &mut v,
+            v,
             &[
                 "--unshare-user",
                 "--disable-userns",
@@ -294,15 +309,16 @@ impl BoxSpec {
             ],
         );
         if !self.network {
-            words(&mut v, &["--unshare-net"]);
+            words(v, &["--unshare-net"]);
         }
+        words(v, &["--die-with-parent", "--new-session", "--clearenv"]);
+        words(v, &["--info-fd", &self.info_fd.to_string()]);
+    }
+
+    /// System read-only mounts, `/proc`, `/dev` and the GPU nodes.
+    fn bwrap_devices(&self, v: &mut Vec<OsString>) {
         words(
-            &mut v,
-            &["--die-with-parent", "--new-session", "--clearenv"],
-        );
-        words(&mut v, &["--info-fd", &self.info_fd.to_string()]);
-        words(
-            &mut v,
+            v,
             &[
                 "--ro-bind",
                 "/usr",
@@ -333,52 +349,51 @@ impl BoxSpec {
         );
         if self.dri {
             for node in &self.render_nodes {
-                bind(&mut v, "--dev-bind-try", node, node);
+                bind(v, "--dev-bind-try", node, node);
             }
-            words(&mut v, &["--ro-bind-try", "/sys/dev/char", "/sys/dev/char"]);
+            words(v, &["--ro-bind-try", "/sys/dev/char", "/sys/dev/char"]);
             for root in &self.pci_roots {
-                bind(&mut v, "--ro-bind-try", root, root);
+                bind(v, "--ro-bind-try", root, root);
             }
         }
+    }
+
+    /// Tmpfs, home, granted paths, runtime dir sockets and the identity file.
+    fn bwrap_binds(&self, v: &mut Vec<OsString>) {
         words(
-            &mut v,
+            v,
             &["--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run"],
         );
-        bind(&mut v, "--bind", &self.home_host, &self.home);
+        bind(v, "--bind", &self.home_host, &self.home);
         for granted in &self.granted {
             let name = match granted.mode {
                 PathMode::Ro => "--ro-bind-try",
                 PathMode::Rw => "--bind-try",
             };
-            bind(&mut v, name, &granted.path, &granted.path);
+            bind(v, name, &granted.path, &granted.path);
         }
         for path in &self.appearance {
-            bind(&mut v, "--ro-bind-try", path, path);
+            bind(v, "--ro-bind-try", path, path);
         }
         let rt = self.runtime_dir.as_path();
-        flag(&mut v, "--dir", &[rt.as_os_str()]);
-        flag(&mut v, "--chmod", &[OsStr::new("0700"), rt.as_os_str()]);
-        bind(
-            &mut v,
-            "--bind",
-            &self.wayland_socket,
-            &rt.join("wayland-0"),
-        );
-        bind(&mut v, "--bind", &self.proxy_socket, &rt.join("bus"));
+        flag(v, "--dir", &[rt.as_os_str()]);
+        flag(v, "--chmod", &[OsStr::new("0700"), rt.as_os_str()]);
+        bind(v, "--bind", &self.wayland_socket, &rt.join("wayland-0"));
+        bind(v, "--bind", &self.proxy_socket, &rt.join("bus"));
         if self.pulseaudio {
             bind(
-                &mut v,
+                v,
                 "--bind-try",
                 &self.pulse_socket,
                 &rt.join("pulse/native"),
             );
         }
         if self.documents {
-            bind(&mut v, "--bind-try", &self.documents_dir, &rt.join("doc"));
+            bind(v, "--bind-try", &self.documents_dir, &rt.join("doc"));
         }
         if self.network {
             words(
-                &mut v,
+                v,
                 &[
                     "--ro-bind-try",
                     "/run/systemd/resolve",
@@ -387,20 +402,13 @@ impl BoxSpec {
             );
         }
         words(
-            &mut v,
+            v,
             &[
                 "--ro-bind-data",
                 &self.flatpak_info_fd.to_string(),
                 "/.flatpak-info",
             ],
         );
-        flag(&mut v, "--chdir", &[self.home.as_os_str()]);
-        for (name, value) in self.env() {
-            v.extend([OsString::from("--setenv"), name, value]);
-        }
-        v.push("--".into());
-        v.extend(self.command.iter().cloned());
-        v
     }
 
     /// The proxy: its own `bwrap` (no network, only the proxy directory and the host bus writable, the same

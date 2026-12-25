@@ -52,6 +52,8 @@ pub fn is_valid_profile_name(name: &str) -> bool {
         && bytes.iter().all(|&b| plain(b) || b == b'-')
 }
 
+/// The four switches of a profile; independent on/off grants, as Flatpak's, not a state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileValues {
     pub network: bool,

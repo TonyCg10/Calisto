@@ -146,8 +146,8 @@ fn profile_command(command: Option<&ProfileCommand>, args: &Args) -> ExitCode {
             let visual = std::env::var("VISUAL").ok();
             let editor = std::env::var("EDITOR").ok();
             cmd.edit(name, &mut |path| {
-                let argv = profile_edit::editor_argv(visual.as_deref(), editor.as_deref(), path);
-                profile_edit::run_editor(&argv)
+                let command = profile_edit::editor_argv(visual.as_deref(), editor.as_deref(), path);
+                profile_edit::run_editor(&command)
             })
         }
         (None, Command::Panic { on }) => cmd.panic(*on),

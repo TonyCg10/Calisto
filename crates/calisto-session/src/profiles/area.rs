@@ -346,6 +346,7 @@ mod tests {
         assert!(!watcher.changed());
     }
 
+    #[allow(clippy::too_many_lines)] // one end-to-end walk through the service
     #[test]
     fn the_service_serves_the_areas_acts_and_finds() {
         let tmp = TempDir::new("profiles-service");

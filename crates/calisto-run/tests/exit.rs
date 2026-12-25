@@ -174,8 +174,8 @@ fn setup(tag: &str, network: bool) -> Setup {
     }
 }
 
-/// Runs the probe in its box with `args`; returns its report.
-fn probe(setup: &mut Setup, args: &[&str]) -> String {
+/// Runs the probe in its box with `extra`; returns its report.
+fn probe(setup: &mut Setup, extra: &[&str]) -> String {
     let report = setup.probe_home.join("report.txt");
     let _ = fs::remove_file(&report);
     let mut argv: Vec<OsString> = vec![
@@ -189,7 +189,7 @@ fn probe(setup: &mut Setup, args: &[&str]) -> String {
             .join("calisto-probe")
             .into_os_string(),
     ];
-    argv.extend(args.iter().map(OsString::from));
+    argv.extend(extra.iter().map(OsString::from));
     let outcome = run(&argv, &mut setup.host);
     assert_eq!(
         outcome,

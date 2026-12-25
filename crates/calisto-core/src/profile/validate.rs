@@ -201,7 +201,7 @@ fn forbidden_roots(env: &Env, home: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = FORBIDDEN_SYSTEM.iter().map(PathBuf::from).collect();
     roots.push(env.runtime_dir.clone());
     roots.push(home.to_owned());
-    for rel in FORBIDDEN_HOME.iter() {
+    for rel in &FORBIDDEN_HOME {
         roots.push(home.join(rel));
     }
     for dir in [&env.config_home, &env.state_home, &env.data_home] {
@@ -438,7 +438,7 @@ mod tests {
             path
         }
 
-        fn profile(&self, paths: &[(&str, PathMode)]) -> Profile {
+        fn profile(paths: &[(&str, PathMode)]) -> Profile {
             let mut profile = parse(EXAMPLE).expect("example");
             profile.paths = paths.iter().map(|(k, m)| ((*k).to_owned(), *m)).collect();
             profile
@@ -498,7 +498,7 @@ mod tests {
             sandbox.env.runtime_dir.display().to_string(),
         ];
         for key in cases {
-            let profile = sandbox.profile(&[(key.as_str(), PathMode::Ro)]);
+            let profile = Sandbox::profile(&[(key.as_str(), PathMode::Ro)]);
             assert_eq!(
                 why(&profile, &sandbox.env),
                 Some(Why::ForbiddenPath),
@@ -513,7 +513,7 @@ mod tests {
         let music = sandbox.dir("Música");
         let outside = sandbox.root.join("data");
         std::fs::create_dir_all(&outside).expect("outside");
-        let profile = sandbox.profile(&[
+        let profile = Sandbox::profile(&[
             ("~/Música", PathMode::Rw),
             ("xdg-videos", PathMode::Ro),
             ("~/nada", PathMode::Ro),
@@ -532,7 +532,7 @@ mod tests {
         let sandbox = Sandbox::new("link");
         let link = sandbox.root.join("innocent");
         std::os::unix::fs::symlink(&sandbox.env.home, &link).expect("symlink");
-        let profile = sandbox.profile(&[(link.to_str().expect("utf8"), PathMode::Rw)]);
+        let profile = Sandbox::profile(&[(link.to_str().expect("utf8"), PathMode::Rw)]);
         assert_eq!(why(&profile, &sandbox.env), Some(Why::ForbiddenPath));
     }
 
@@ -542,13 +542,13 @@ mod tests {
         let ssh = sandbox.dir(".ssh");
         let to_ssh = sandbox.root.join("to-ssh");
         std::os::unix::fs::symlink(&ssh, &to_ssh).expect("symlink");
-        let profile = sandbox.profile(&[(to_ssh.to_str().expect("utf8"), PathMode::Ro)]);
+        let profile = Sandbox::profile(&[(to_ssh.to_str().expect("utf8"), PathMode::Ro)]);
         assert_eq!(why(&profile, &sandbox.env), Some(Why::ForbiddenPath));
 
         let real = sandbox.dir("Real");
         let link = sandbox.root.join("good");
         std::os::unix::fs::symlink(&real, &link).expect("symlink");
-        let profile = sandbox.profile(&[(link.to_str().expect("utf8"), PathMode::Ro)]);
+        let profile = Sandbox::profile(&[(link.to_str().expect("utf8"), PathMode::Ro)]);
         let resolved = validate(&profile, &sandbox.env).expect("valid");
         assert_eq!(resolved.paths[0].path, real);
     }
@@ -557,7 +557,7 @@ mod tests {
     fn dotdot_and_relative_keys_are_invalid() {
         let sandbox = Sandbox::new("dots");
         for key in ["~/a/../.ssh", "relative/dir", "xdg-bogus"] {
-            let profile = sandbox.profile(&[(key, PathMode::Ro)]);
+            let profile = Sandbox::profile(&[(key, PathMode::Ro)]);
             assert_eq!(why(&profile, &sandbox.env), Some(Why::Invalid), "{key}");
         }
     }
@@ -567,7 +567,7 @@ mod tests {
         let sandbox = Sandbox::new("flatpak");
         let mut env = sandbox.env.clone();
         env.flatpak_ids.insert("org.calisto.run.mpv".to_owned());
-        let profile = sandbox.profile(&[]);
+        let profile = Sandbox::profile(&[]);
         assert_eq!(why(&profile, &env), Some(Why::FlatpakId));
         assert!(validate(&profile, &sandbox.env).is_ok());
     }
@@ -575,14 +575,14 @@ mod tests {
     #[test]
     fn shell_exec_and_portals_and_bus_rules() {
         let sandbox = Sandbox::new("rules");
-        let mut shell = sandbox.profile(&[]);
+        let mut shell = Sandbox::profile(&[]);
         shell.exec = vec!["/bin/sh".into(), "-c".into(), "x".into()];
         assert_eq!(why(&shell, &sandbox.env), Some(Why::ShellExec));
 
         let narrow = Offered {
             portals: vec![PortalKey::FileChooser],
         };
-        let two = sandbox.profile(&[]);
+        let two = Sandbox::profile(&[]);
         assert_eq!(
             validate_with(&two, &sandbox.env, &narrow)
                 .err()
@@ -602,14 +602,14 @@ mod tests {
             "org.*",
             "org.freedesktop.portal.*",
         ] {
-            let mut profile = sandbox.profile(&[]);
+            let mut profile = Sandbox::profile(&[]);
             profile.talk = vec![name.to_owned()];
             assert_eq!(why(&profile, &sandbox.env), Some(Why::Invalid), "{name}");
         }
         for name in [
             "noperiod", ":1.5", "org..x", "org.1x", "org.*.x", "org.a b", "*",
         ] {
-            let mut profile = sandbox.profile(&[]);
+            let mut profile = Sandbox::profile(&[]);
             profile.own = vec![name.to_owned()];
             assert_eq!(why(&profile, &sandbox.env), Some(Why::Invalid), "{name}");
         }
@@ -618,7 +618,7 @@ mod tests {
             "org.kde.*",
             "org.freedesktop.Notifications",
         ] {
-            let mut profile = sandbox.profile(&[]);
+            let mut profile = Sandbox::profile(&[]);
             profile.own.clear();
             profile.talk = vec![name.to_owned()];
             assert!(validate(&profile, &sandbox.env).is_ok(), "{name}");

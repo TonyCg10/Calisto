@@ -1,7 +1,7 @@
 //! Launcher entries: the menu entry that runs `calisto-run`, and the entry that hides the original (I3).
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use calisto_proto::is_valid_profile_name;
 
@@ -127,7 +127,7 @@ pub fn menu_entry(
     let mut out = format!("[Desktop Entry]\n# Calisto profile {id}\nType=Application\n");
     for (key, value) in &pairs {
         if copied(key) && value.len() <= MAX_VALUE_BYTES && !value.chars().any(char::is_control) {
-            out.push_str(&format!("{key}={value}\n"));
+            let _ = writeln!(out, "{key}={value}");
         }
     }
     let mut command = format!("calisto-run {name} --");
@@ -139,8 +139,8 @@ pub fn menu_entry(
         command.push(' ');
         command.push_str(code.word());
     }
-    out.push_str(&format!("Exec={}\n", escape_value(&command)));
-    out.push_str(&format!("X-Calisto-Profile={name}\n"));
+    let _ = writeln!(out, "Exec={}", escape_value(&command));
+    let _ = writeln!(out, "X-Calisto-Profile={name}");
     if no_display {
         out.push_str("NoDisplay=true\n");
     }

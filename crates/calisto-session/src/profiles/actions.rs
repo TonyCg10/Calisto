@@ -141,7 +141,7 @@ fn create(env: &ProfileEnv, entry: &str, files: &mut Overlay) -> Result<(), Plan
     }
     let exec = exec_words(&args, &env.search_path);
     let mut profile = default_profile(entry, &name, exec, &env.offered);
-    profile.entry = entry.to_owned();
+    entry.clone_into(&mut profile.entry);
     let core_env = env.core_env();
     validate_with(&profile, &core_env, &env.offered).map_err(|e| refused(reason_of(&e)))?;
 

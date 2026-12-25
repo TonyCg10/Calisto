@@ -152,12 +152,12 @@ mod fixture_tests {
         assert!(!Area::for_version(3).contains(&Area::Profiles));
         assert!(!Area::for_version(3).contains(&Area::ProfileCandidates));
         assert!(Area::for_version(4).contains(&Area::ProfileCandidates));
-        assert!(
+        assert_eq!(
             ActionKind::ALL
                 .iter()
                 .filter(|k| k.min_version() == 4)
-                .count()
-                == 7
+                .count(),
+            7
         );
     }
 

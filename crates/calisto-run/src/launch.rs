@@ -77,16 +77,16 @@ impl Outcome {
 
 /// Runs `calisto-run` with `argv` (without the program name).
 pub fn run(argv: &[OsString], host: &mut dyn Host) -> Outcome {
-    let Some(args) = Args::parse(argv) else {
+    let Some(cmd) = Args::parse(argv) else {
         host.say(copy::USAGE);
         return Outcome::Usage;
     };
-    if args.unprofiled || calisto_core::panic::is_set(&host.env().profile.state_home) {
-        return exec_unprofiled(host, &args.command);
+    if cmd.unprofiled || calisto_core::panic::is_set(&host.env().profile.state_home) {
+        return exec_unprofiled(host, &cmd.command);
     }
-    match launch(&args, host) {
+    match launch(&cmd, host) {
         Ok(code) => Outcome::Exited(code),
-        Err(refusal) => refused(host, &args, &refusal),
+        Err(refusal) => refused(host, &cmd, &refusal),
     }
 }
 

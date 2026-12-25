@@ -67,12 +67,11 @@ impl Scopes {
         let Some(connection) = guard.as_ref() else {
             return Running::new();
         };
-        match list(connection) {
-            Some(units) => count_scopes(units.iter().map(|unit| unit.0.as_str())),
-            None => {
-                *guard = None;
-                Running::new()
-            }
+        if let Some(units) = list(connection) {
+            count_scopes(units.iter().map(|unit| unit.0.as_str()))
+        } else {
+            *guard = None;
+            Running::new()
         }
     }
 }

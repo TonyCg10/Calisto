@@ -141,10 +141,10 @@ impl Host for RealHost {
     }
 
     fn exec(&mut self, argv: &[OsString]) -> io::Error {
-        let Some((program, args)) = argv.split_first() else {
+        let Some((program, rest)) = argv.split_first() else {
             return io::Error::from(io::ErrorKind::InvalidInput);
         };
-        Command::new(program).args(args).exec()
+        Command::new(program).args(rest).exec()
     }
 
     fn start_scope(&mut self, unit: &str) -> Result<(), String> {
@@ -187,7 +187,7 @@ impl Host for RealHost {
     }
 
     fn spawn(&mut self, argv: &[OsString], keep: &[BorrowedFd<'_>]) -> io::Result<Child> {
-        let Some((program, args)) = argv.split_first() else {
+        let Some((program, rest)) = argv.split_first() else {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         };
         let _inherit = keep
@@ -195,7 +195,7 @@ impl Host for RealHost {
             .map(|fd| Inherit::new(*fd))
             .collect::<io::Result<Vec<_>>>()?;
         Command::new(program)
-            .args(args)
+            .args(rest)
             .stdin(Stdio::null())
             .process_group(0)
             .spawn()

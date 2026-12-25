@@ -51,7 +51,7 @@ wayland_client::delegate_noop!(Globals: ignore WpSecurityContextV1);
 pub struct Listener {
     _close: UnixStream,
     _context: WpSecurityContextV1,
-    _listener: UnixListener,
+    _socket: UnixListener,
     _connection: Connection,
 }
 
@@ -128,7 +128,7 @@ pub fn listen(socket: &Path, app_id: &str, instance: &str) -> Result<Listener, R
     Ok(Listener {
         _close: close,
         _context: context,
-        _listener: listener,
+        _socket: listener,
         _connection: connection,
     })
 }

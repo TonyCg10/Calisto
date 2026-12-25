@@ -32,11 +32,11 @@ pub fn editor_argv(visual: Option<&str>, editor: Option<&str>, path: &Path) -> V
 /// # Errors
 /// The program cannot be started. Its exit status is not judged: the file is.
 pub fn run_editor(argv: &[OsString]) -> io::Result<()> {
-    let (program, args) = argv
+    let (program, rest) = argv
         .split_first()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     Command::new(program)
-        .args(args)
+        .args(rest)
         .status()
         .map(|_| ())
         .map_err(|e| {
@@ -58,9 +58,8 @@ pub fn edit_loop(
 ) -> io::Result<Edited> {
     loop {
         open(path)?;
-        let error = match calisto_core::profile::load(path) {
-            Ok(_) => return Ok(Edited::Valid),
-            Err(error) => error,
+        let Err(error) = calisto_core::profile::load(path) else {
+            return Ok(Edited::Valid);
         };
         writeln!(out, "{}", words::edit_error(error.line, &error.text))?;
         write!(out, "{}", words::EDIT_AGAIN)?;

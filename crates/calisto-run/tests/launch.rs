@@ -157,7 +157,10 @@ impl Host for Fake {
                     .expect("an empty info file");
                 fs::write(info, "{\"child-pid\": 1}")?;
                 Command::new("sh")
-                    .args(["-c", &format!("sleep {}; exit {code}", ms as f64 / 1000.0)])
+                    .args([
+                        "-c",
+                        &format!("sleep {}.{:03}; exit {code}", ms / 1000, ms % 1000),
+                    ])
                     .spawn()
             }
             BoxRun::Fails => Command::new("false").spawn(),

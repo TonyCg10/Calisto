@@ -78,6 +78,7 @@ const INITIAL: [u32; 8] = [
     0x5be0_cd19,
 ];
 
+#[allow(clippy::many_single_char_names)] // a..h and w are the names FIPS 180-4 uses
 fn compress(state: &mut [u32; 8], block: &[u8]) {
     let mut w = [0u32; 64];
     for (slot, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {

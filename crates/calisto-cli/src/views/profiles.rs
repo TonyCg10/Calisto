@@ -107,7 +107,7 @@ fn row(label: &str, value: &str) -> String {
     format!("  {label:<width$}{value}", width = words::VIEW_LABEL_WIDTH)
 }
 
-fn joined(parts: Vec<String>, separator: &str) -> String {
+fn joined(parts: &[String], separator: &str) -> String {
     if parts.is_empty() {
         words::VIEW_NONE.to_owned()
     } else {
@@ -146,10 +146,13 @@ pub fn render_view(item: &ProfileItem, created: Option<&str>) -> String {
         row(words::VIEW_SOUND, sound),
         row(words::VIEW_GPU, &gpu),
         row(words::VIEW_FILES, &files.join(words::SEGMENT_SEPARATOR)),
-        row(words::VIEW_PORTALS, &joined(portals.collect(), ", ")),
+        row(
+            words::VIEW_PORTALS,
+            &joined(&portals.collect::<Vec<_>>(), ", "),
+        ),
         row(
             words::VIEW_BUS,
-            &joined(bus.collect(), words::SEGMENT_SEPARATOR),
+            &joined(&bus.collect::<Vec<_>>(), words::SEGMENT_SEPARATOR),
         ),
     ];
     if item.running > 0 {

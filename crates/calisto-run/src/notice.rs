@@ -24,7 +24,7 @@ pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) 
         .msg_type(MessageType::Signal)
         .interface(NAME)
         .and_then(|b| b.path(PATH))
-        .map(|builder| builder.build())
+        .map(zbus::match_rule::Builder::build)
     else {
         return Choice::Dismissed;
     };

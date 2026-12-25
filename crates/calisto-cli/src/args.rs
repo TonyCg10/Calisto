@@ -64,6 +64,7 @@ pub enum SetupMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent command-line switches
 pub struct Args {
     pub command: Command,
     pub json: bool,

@@ -893,6 +893,7 @@ Se queda: ~/.local/share/calisto/homes/org.calisto.run.mpv
         assert!(out.contains("  Sonido          sí · también puede usar el micrófono\n"));
     }
 
+    #[allow(clippy::redundant_closure_for_method_calls)] // `Cmd::list` as a path fails higher-ranked lifetimes
     #[test]
     fn list_and_find_print_and_json_passes_items_through() {
         let tmp = Tmp::new("list");

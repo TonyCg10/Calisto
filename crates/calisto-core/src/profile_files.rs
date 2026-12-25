@@ -255,21 +255,21 @@ impl Overlay {
 pub(crate) fn wire_file(
     kind: &FileKind,
     path: &Path,
-    before: &Option<String>,
-    after: &Option<String>,
+    before: Option<&String>,
+    after: Option<&String>,
 ) -> Vec<Effect> {
     let path_text = path.to_string_lossy().into_owned();
     match kind {
         FileKind::Profile { name, .. } => vec![Effect::Profile {
             name: name.clone(),
             path: path_text,
-            before: before.clone(),
-            after: after.clone(),
+            before: before.cloned(),
+            after: after.cloned(),
         }],
         FileKind::Entry => vec![Effect::DesktopEntry {
             path: path_text,
-            before: before.clone(),
-            after: after.clone(),
+            before: before.cloned(),
+            after: after.cloned(),
         }],
         FileKind::Prior => Vec::new(),
     }
@@ -331,9 +331,9 @@ pub(crate) fn apply_file(
 }
 
 /// Does the file hold exactly `want`? A link, a directory or an unreadable file holds nothing that matches.
-pub(crate) fn file_matches(path: &Path, want: &Option<String>) -> Result<bool, Reason> {
+pub(crate) fn file_matches(path: &Path, want: Option<&String>) -> Result<bool, Reason> {
     match read_override(path) {
-        Ok(current) => Ok(current == *want),
+        Ok(current) => Ok(current.as_ref() == want),
         Err((ResultStatus::Refused, _)) => Ok(false),
         Err((_, reason)) => Err(reason),
     }
@@ -392,12 +392,12 @@ fn desktop_name(path: &Path) -> bool {
 pub(crate) fn file_is_sane(
     kind: &FileKind,
     path: &Path,
-    before: &Option<String>,
-    after: &Option<String>,
+    before: Option<&String>,
+    after: Option<&String>,
 ) -> bool {
     let sized = [before, after]
         .iter()
-        .all(|t| t.as_ref().is_none_or(|t| t.len() <= MAX_TEXT_BYTES));
+        .all(|t| t.is_none_or(|t| t.len() <= MAX_TEXT_BYTES));
     let placed = plain_absolute(path)
         && match kind {
             FileKind::Profile { name, record } => {

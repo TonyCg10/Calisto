@@ -65,8 +65,8 @@ fn report() -> Vec<String> {
                 .args(["--user", "/usr/bin/true"])
                 .status();
             match status {
-                Ok(s) if s.success() => out.push(format!("userns created")),
-                Ok(_) | Err(_) => out.push(format!("userns refused")),
+                Ok(s) if s.success() => out.push("userns created".to_owned()),
+                Ok(_) | Err(_) => out.push("userns refused".to_owned()),
             }
         }
         "wayland" => match calisto_run::secctx::globals() {

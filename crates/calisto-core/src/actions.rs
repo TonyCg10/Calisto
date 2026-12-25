@@ -222,7 +222,7 @@ impl JEffect {
                 before,
                 after,
                 ..
-            } => return wire_file(kind, path, before, after),
+            } => return wire_file(kind, path, before.as_ref(), after.as_ref()),
             _ => {}
         }
         let JEffect::PortalId {
@@ -403,7 +403,7 @@ impl JEffect {
     /// Drops the bytes a record no longer keeps.
     pub(crate) fn strip(&mut self) {
         match self {
-            JEffect::Override { before, after, .. } => {
+            JEffect::Override { before, after, .. } | JEffect::File { before, after, .. } => {
                 *before = None;
                 *after = None;
             }
@@ -412,10 +412,6 @@ impl JEffect {
                 *after = None;
             }
             JEffect::PortalId { before, after, .. } => {
-                *before = None;
-                *after = None;
-            }
-            JEffect::File { before, after, .. } => {
                 *before = None;
                 *after = None;
             }
@@ -479,7 +475,7 @@ impl JEffect {
                 before,
                 after,
                 ..
-            } => file_is_sane(kind, path, before, after),
+            } => file_is_sane(kind, path, before.as_ref(), after.as_ref()),
             JEffect::Home { path, .. } => home_is_sane(path),
             JEffect::Panic { path, .. } => panic_is_sane(path),
         }
@@ -759,15 +755,14 @@ pub(crate) fn matches(
             after,
         } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
         // The store reverts what is still there and leaves what left the set, so it always holds.
-        JEffect::Known { .. } => Ok(true),
+        // A home holds the application's own files: it is never a reason to refuse.
+        JEffect::Known { .. } | JEffect::Home { .. } => Ok(true),
         JEffect::File {
             path,
             before,
             after,
             ..
-        } => file_matches(path, side.pick(before, after)),
-        // A home holds the application's own files: it is never a reason to refuse.
-        JEffect::Home { .. } => Ok(true),
+        } => file_matches(path, side.pick(before, after).as_ref()),
         JEffect::Panic {
             path,
             before,
