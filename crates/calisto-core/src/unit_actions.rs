@@ -1132,6 +1132,13 @@ fn command(scope: Scope, rest: &str) -> String {
     }
 }
 
+/// `systemctl` (with `sudo` for system units) running `verb` on `unit`; `None` for a name that
+/// cannot be printed safely.
+#[must_use]
+pub fn systemctl_command(scope: Scope, verb: &str, unit: &str) -> Option<String> {
+    word(unit).map(|name| command(scope, &format!("{verb} {name}")))
+}
+
 /// The commands that undo a record, in the order `calisto undo` makes the calls, for a person to
 /// run when Calisto cannot. Reads only the journal.
 ///
@@ -1175,10 +1182,7 @@ pub fn undo_commands(record_id: &str, roots: &Roots) -> Result<Vec<String>, Reas
                     (UnitOp::Stop, false) => "stop",
                     (UnitOp::Stop, true) => "start",
                 };
-                let line = command(
-                    *scope,
-                    &format!("{verb} {}", word(unit).ok_or(Reason::InvalidTarget)?),
-                );
+                let line = systemctl_command(*scope, verb, unit).ok_or(Reason::InvalidTarget)?;
                 if is_file(op) {
                     files.push(line);
                 } else {

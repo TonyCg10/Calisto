@@ -260,19 +260,6 @@ pub fn result_text(act: &ServiceAct, batch: &Batch, result: &ActionResult) -> St
     }
 }
 
-/// A unit name for a command line: not an option, quoted when it holds a backslash. The same
-/// rule as the core's `undo_commands`, which keeps its own copy private.
-fn word(unit: &str) -> Option<String> {
-    if !valid_unit_name(unit) || unit.starts_with('-') {
-        return None;
-    }
-    Some(if unit.contains('\\') {
-        format!("'{unit}'")
-    } else {
-        unit.to_owned()
-    })
-}
-
 /// The `systemctl` commands for what the batch would have done: files first, then the stops, a
 /// socket before the service it starts.
 pub fn commands(batch: &Batch) -> Vec<String> {
@@ -285,10 +272,8 @@ pub fn commands(batch: &Batch) -> Vec<String> {
             Action::UnitStop { scope, unit } => ("stop", *scope, unit),
             _ => continue,
         };
-        let Some(name) = word(unit) else { continue };
-        let line = match scope {
-            Scope::System => format!("sudo systemctl {verb} {name}"),
-            Scope::User => format!("systemctl --user {verb} {name}"),
+        let Some(line) = calisto_core::systemctl_command(scope, verb, unit) else {
+            continue;
         };
         if verb == "stop" {
             stops.push((!batch.triggers.contains(unit), line));
