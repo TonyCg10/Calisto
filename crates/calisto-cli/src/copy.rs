@@ -839,6 +839,8 @@ pub const NO_AGENT: &str = "Nadie pidió la contraseña: no hay ningún programa
 pub const BY_HAND: &str = "Lo mismo a mano:";
 pub const STOPPING: &str =
     "Aviso: la parada sigue en curso; Calisto anotó cómo volver a arrancarla.";
+/// Before the `ln -s` lines of the links a disable removed.
+pub const LINKS_TO_REMAKE: &str = "Enlaces que quitó el cambio; crea a mano los que no volvieron:";
 pub const INSTALL_DIFFERS: &str =
     "Aviso: systemd volvió a crear enlaces distintos de los que había; revisa con systemctl.";
 pub const NO_CONFIG: &str = "no se encuentra el archivo de configuración ni su directorio";

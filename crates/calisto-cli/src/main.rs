@@ -79,6 +79,13 @@ fn undo_ids(
                     .contains(&calisto_proto::Warning::InstallDiffers)
                 {
                     lines.push(copy::INSTALL_DIFFERS.to_owned());
+                    // The links the change removed; `enable` did not make all of them again.
+                    if let Ok(links) = calisto_core::link_lines(&id, roots)
+                        && !links.is_empty()
+                    {
+                        lines.push(copy::LINKS_TO_REMAKE.to_owned());
+                        lines.extend(links);
+                    }
                 }
             }
             ResultStatus::Already => lines.push(copy::already_undone(&id)),
@@ -138,7 +145,6 @@ fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
             None => fail(copy::NOTHING_TO_UNDO),
         };
     }
-    let roots = services_act::gated(roots, std::path::Path::new(services_act::KILL_SWITCH));
     let extra = undo_extra(
         args.config
             .clone()
