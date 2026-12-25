@@ -153,7 +153,7 @@ machine: the round trip with Flatseal.
 
 ## F4: calistod: see the network (0.4)
 
-**Status:** built on the branch `f4-calistod`, not merged. Design, plan and evidence:
+**Status:** merged into `main` (Calisto 0.4); not pushed, root test partial (see the evidence). Design, plan and evidence:
 `docs/superpowers/specs/2026-12-24-f4-calistod-design.md`, `docs/superpowers/plans/2026-12-24-f4-calisto-0.4.md`,
 `docs/evidence/2026-12-f4.md`. The Conexiones page of Barita is a delivery of the Celestina repository.
 
