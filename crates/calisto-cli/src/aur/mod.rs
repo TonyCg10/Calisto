@@ -1,7 +1,8 @@
-//! `calisto aur`: the review gate paru runs, `review`, `status`, `log` and `setup`.
+//! `calisto aur`: the review gate paru runs, `review`, `pending`, `approve`, `status`, `log` and `setup`.
 
 mod allow;
 mod gate;
+mod pending;
 mod report;
 mod setup;
 
@@ -66,6 +67,22 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
             ExitCode::from(code)
         }
         AurCommand::Status => status(args, options),
+        AurCommand::Pending => {
+            let Some(record) = record_path() else {
+                return fail(copy::aur::NO_RECORD_PATH);
+            };
+            let Some(aur) = record.parent() else {
+                return fail(copy::aur::NO_RECORD_PATH);
+            };
+            match pending::list(aur, args.json, options) {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e),
+            }
+        }
+        AurCommand::Approve(pkgbase) => approve(pkgbase),
         AurCommand::AllowNetwork { pkgbase, revoke } => {
             let Some(record) = record_path() else {
                 return fail(copy::aur::NO_RECORD_PATH);
@@ -117,6 +134,24 @@ pub fn run(command: &AurCommand, args: &Args, options: &RenderOptions) -> ExitCo
             }
         }
     }
+}
+
+fn approve(pkgbase: &str) -> ExitCode {
+    let Some(state) = calisto_session::state_dir() else {
+        return fail(copy::aur::NO_RECORD_PATH);
+    };
+    let Some(roots) = crate::offline::journal_roots() else {
+        return fail(copy::NO_JOURNAL_DIR);
+    };
+    let portal = crate::offline::CliPortal::new(&state);
+    let env = pending::Env {
+        aur: &calisto_session::sources::aur_pending::aur_dir(&state),
+        roots: &roots,
+        portal: &portal,
+        store: portal.aur_store(),
+        now: SystemTime::now(),
+    };
+    ExitCode::from(pending::run_approve(&env, pkgbase, gate::Terminal::open()))
 }
 
 fn status(args: &Args, options: &RenderOptions) -> ExitCode {

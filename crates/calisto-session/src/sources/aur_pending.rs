@@ -44,9 +44,10 @@ impl SessionAur {
         self.dir.join("approvals.json")
     }
 
-    /// What the window did, in `calisto aur log`, with its origin.
+    /// What a client did, in `calisto aur log`, with its origin (`ventana`, `terminal`).
     pub fn log(
         &self,
+        origin: &str,
         pkgbase: &str,
         version: &str,
         event: LogEvent,
@@ -58,7 +59,7 @@ impl SessionAur {
             pkgbase: pkgbase.to_owned(),
             version: version.to_owned(),
             event,
-            detail: format!("origen: ventana; {detail}"),
+            detail: format!("origen: {origin}; {detail}"),
         };
         let _ = update_record(&self.record(), |record| record.push_log(entry));
     }

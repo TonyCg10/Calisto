@@ -264,7 +264,7 @@ fn log_aur(aur: &SessionAur, actions: &[Action], reviews: &[PendingReview], resu
         } else {
             (LogEvent::Declined, String::new())
         };
-        aur.log(pkgbase, &review.version, event, &detail, now);
+        aur.log("ventana", pkgbase, &review.version, event, &detail, now);
     }
 }
 

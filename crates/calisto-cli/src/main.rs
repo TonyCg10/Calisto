@@ -85,7 +85,10 @@ fn undo_command(target: Option<&str>) -> ExitCode {
     let Some(roots) = offline::journal_roots() else {
         return fail(copy::NO_JOURNAL_DIR);
     };
-    let portal = calisto_session::DbusPortalStore::default();
+    let Some(state) = calisto_session::state_dir() else {
+        return fail(copy::NO_JOURNAL_DIR);
+    };
+    let portal = offline::CliPortal::new(&state);
     let now = calisto_core::rfc3339(SystemTime::now());
     match undo_ids(&roots, &portal, target, &now) {
         Ok(lines) => {
