@@ -79,7 +79,11 @@ impl Env {
 
 /// The local clock's offset from `date +%z` (`+0100`); UTC when it cannot be read.
 fn utc_offset() -> i64 {
-    let Ok(output) = Command::new("date").arg("+%z").output() else {
+    let Ok(output) = Command::new("/usr/bin/date")
+        .arg("+%z")
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
         return 0;
     };
     let text = String::from_utf8_lossy(&output.stdout);

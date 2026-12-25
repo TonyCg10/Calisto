@@ -874,7 +874,8 @@ pub mod profiles {
     pub const VIEW_NETWORK_NO: &str = "no (su propia red, vacía)";
     pub const VIEW_WINDOWS_VALUE: &str = "Wayland restringida · X11 no se ofrece";
     pub const VIEW_SOUND_YES: &str = "sí · también puede usar el micrófono";
-    pub const VIEW_GPU_DEVICE: &str = "/dev/dri/renderD128";
+    /// The box gets the render nodes only, whatever their number on this machine.
+    pub const VIEW_GPU_DEVICE: &str = "solo el nodo de render (/dev/dri/renderD*)";
     pub const VIEW_NONE: &str = "ninguno";
     pub const VIEW_OWN_HOME: &str = "su casa propia";
     pub const VIEW_LABEL_WIDTH: usize = 16;

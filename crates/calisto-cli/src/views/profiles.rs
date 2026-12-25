@@ -239,7 +239,7 @@ mod tests {
   Red             no (su propia red, vacía)
   Ventanas        Wayland restringida · X11 no se ofrece
   Sonido          sí · también puede usar el micrófono
-  Gráfica (GPU)   sí · /dev/dri/renderD128
+  Gráfica (GPU)   sí · solo el nodo de render (/dev/dri/renderD*)
   Archivos        su casa propia · ~/Vídeos (solo lectura) · ~/Música (solo lectura)
   Portales        elegir archivos, notificaciones
   Bus             dueño de org.mpris.MediaPlayer2.mpv"
