@@ -671,6 +671,9 @@ impl UnitManager for DbusUnitManager {
             .map_err(|reason| (ResultStatus::Failed, reason))?;
         // Subscribed first: a job that ends before the call returns must not be missed.
         let jobs = watch_jobs(&conn).map_err(|reason| (ResultStatus::Failed, reason))?;
+        // systemd sends JobRemoved only to clients that called Subscribe; an error (already
+        // subscribed) changes nothing, and the state read after the wait covers a lost signal.
+        let _ = call::<_, ()>(&conn, bus.dest, MANAGER_PATH, MANAGER, "Subscribe", &());
         let job: OwnedObjectPath = self.flagged(scope, "StopUnit", &(unit, "replace"))?;
         let deadline = Instant::now() + self.stop_wait;
         loop {
@@ -683,7 +686,16 @@ impl UnitManager for DbusUnitManager {
                     };
                 }
                 Ok(_) => {}
-                Err(_) => return Ok(Stopped::StillStopping),
+                Err(_) => {
+                    let ended = self
+                        .state(scope, unit)
+                        .is_ok_and(|s| matches!(s.active.as_str(), "inactive" | "failed"));
+                    return Ok(if ended {
+                        Stopped::Done
+                    } else {
+                        Stopped::StillStopping
+                    });
+                }
             }
         }
     }
@@ -788,6 +800,8 @@ pub(crate) mod fake {
         /// While set, `DisableUnitFilesWithFlags` waits, as a call waits on a polkit prompt.
         pub hold: (Mutex<bool>, Condvar),
         pub job_signal: AtomicBool,
+        /// With `job_signal` off: the unit is down anyway, as when the signal is lost.
+        pub job_down: AtomicBool,
         servers: Mutex<Vec<Connection>>,
     }
 
@@ -833,6 +847,7 @@ pub(crate) mod fake {
                 fault: Mutex::new(None),
                 hold: (Mutex::new(false), Condvar::new()),
                 job_signal: AtomicBool::new(true),
+                job_down: AtomicBool::new(false),
                 servers: Mutex::new(Vec::new()),
             })
         }
@@ -1074,7 +1089,15 @@ pub(crate) mod fake {
             if let Ok(mut units) = self.state.units.lock()
                 && let Some(unit) = units.get_mut(&name)
             {
-                "inactive".clone_into(&mut unit.active);
+                // A job that never ends leaves the unit going down.
+                let word = if self.state.job_signal.load(Ordering::Acquire)
+                    || self.state.job_down.load(Ordering::Acquire)
+                {
+                    "inactive"
+                } else {
+                    "deactivating"
+                };
+                word.clone_into(&mut unit.active);
             }
             let job = "/org/freedesktop/systemd1/job/7";
             if self.state.job_signal.load(Ordering::Acquire)
@@ -1398,6 +1421,22 @@ mod tests {
             Ok(Stopped::StillStopping)
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn systemd_a_lost_job_signal_with_the_unit_down_is_done() {
+        let state = State::new();
+        state
+            .job_signal
+            .store(false, std::sync::atomic::Ordering::Release);
+        state
+            .job_down
+            .store(true, std::sync::atomic::Ordering::Release);
+        let m = manager(&state).with_stop_wait(Duration::from_millis(300));
+        assert_eq!(
+            m.stop(Scope::System, "avahi-daemon.service"),
+            Ok(Stopped::Done)
+        );
     }
 
     #[test]
