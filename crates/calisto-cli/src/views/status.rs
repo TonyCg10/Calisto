@@ -19,6 +19,8 @@ pub struct StatusParts {
     pub listeners: Vec<ListenerItem>,
     pub drift: Vec<DriftItem>,
     pub reviews: Vec<ReviewItem>,
+    /// The panic flag is up, set at this local time (`hoy, 22:10`).
+    pub panic_since: Option<String>,
 }
 
 fn why(hello: &Hello, area: Area) -> String {
@@ -170,10 +172,22 @@ pub fn render_status(
         ),
         (copy::LABEL_DRIFT, Area::Drift, drift(overview, parts)),
     ];
-    let mut out = vec![
-        copy::status_header(&hello.calisto_version, hello.mode, parts.running),
-        String::new(),
-    ];
+    let profiles = overview
+        .profiles
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(|p| p.count);
+    let mut out = Vec::new();
+    if let Some(since) = &parts.panic_since {
+        out.push(copy::profiles::panic_status(since));
+    }
+    out.push(copy::status_header(
+        &hello.calisto_version,
+        hello.mode,
+        parts.running,
+        profiles,
+    ));
+    out.push(String::new());
     for (label, area, text) in rows {
         let text = text.unwrap_or_else(|| copy::unavailable_status(&why(hello, area)));
         out.push(line(label, &text));
@@ -215,6 +229,7 @@ mod tests {
     fn overview() -> OverviewItem {
         OverviewItem {
             connections: None,
+            profiles: None,
             key: "overview".to_owned(),
             vulnerabilities: OverviewVulnerabilities {
                 total: Some(22),
@@ -287,6 +302,7 @@ mod tests {
                     payload: Vec::new(),
                 })
                 .collect(),
+            panic_since: None,
         }
     }
 
@@ -368,6 +384,29 @@ Detalle: calisto vulns | sensors | permissions | reviews | listeners | connectio
         let out = render_status(&overview(), &hello(BTreeMap::new()), &p, &options(80));
         assert!(
             out.starts_with("Calisto 0.1.0 · solo lectura · servicio parado, lectura directa\n")
+        );
+    }
+
+    #[test]
+    fn the_panic_line_comes_first_and_profiles_are_counted() {
+        let mut p = parts();
+        p.panic_since = Some("hoy, 22:10".to_owned());
+        let mut o = overview();
+        o.profiles = Some(Some(calisto_proto::OverviewProfiles {
+            count: 3,
+            running: 1,
+            panic: true,
+            errors: 0,
+        }));
+        let out = render_status(&o, &hello(BTreeMap::new()), &p, &options(80));
+        let mut lines = out.lines();
+        assert_eq!(
+            lines.next(),
+            Some("Modo pánico: las aplicaciones aisladas arrancan sin perfil (desde hoy, 22:10).")
+        );
+        assert_eq!(
+            lines.next(),
+            Some("Calisto 0.1.0 · solo lectura · servicio activo · 3 perfiles")
         );
     }
 }

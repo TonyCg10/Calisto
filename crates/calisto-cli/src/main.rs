@@ -5,6 +5,8 @@ mod aur;
 mod client;
 mod copy;
 mod offline;
+mod profile_cmd;
+mod profile_edit;
 mod views;
 
 use std::collections::BTreeMap;
@@ -21,9 +23,10 @@ use calisto_proto::{
 };
 use serde_json::Value;
 
-use args::{Args, Command, parse_args};
+use args::{Args, Command, ProfileCommand, parse_args};
 use calisto_proto::ResultStatus;
 use client::{ClientError, request, request_at, request_line, subscribe, subscribe_lines};
+use profile_cmd::{Cmd, Done, Env, Flags, Stop};
 use views::{RenderOptions, StatusParts};
 
 const EXIT_ERROR: u8 = 1;
@@ -100,6 +103,62 @@ fn undo_command(target: Option<&str>) -> ExitCode {
             }
             fail(&message)
         }
+    }
+}
+
+fn panic_since() -> Option<String> {
+    profile_cmd::panic_since(&Env::from_process()?)
+}
+
+/// `calisto perfil …` (`Some`) and `calisto panic` (`None`, the flag comes from `args.command`).
+fn profile_command(command: Option<&ProfileCommand>, args: &Args) -> ExitCode {
+    let Some(env) = Env::from_process() else {
+        return fail(copy::NO_STATE_DIR);
+    };
+    let options = render_options(args);
+    let socket = calisto_session::socket_path().ok();
+    let mut ask = |req: &Request| match &socket {
+        Some(path) => request_at(path, req, calisto_proto::LATEST_VERSION),
+        None => Err(ClientError::NoSocket),
+    };
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut out = std::io::stdout().lock();
+    let mut cmd = Cmd {
+        ask: Some(&mut ask),
+        input: &mut input,
+        out: &mut out,
+        env: &env,
+        flags: Flags {
+            json: args.json,
+            yes: args.yes,
+            dry_run: args.dry_run,
+        },
+        options: &options,
+    };
+    let result = match (command, &args.command) {
+        (Some(ProfileCommand::List), _) => cmd.list(),
+        (Some(ProfileCommand::View(name)), _) => cmd.view(name),
+        (Some(ProfileCommand::Create(entry)), _) => cmd.create(entry),
+        (Some(ProfileCommand::Remove(name)), _) => cmd.remove(name),
+        (Some(ProfileCommand::Find(name)), _) => cmd.find(name),
+        (Some(ProfileCommand::Edit(name)), _) => {
+            let visual = std::env::var("VISUAL").ok();
+            let editor = std::env::var("EDITOR").ok();
+            cmd.edit(name, &mut |path| {
+                let argv = profile_edit::editor_argv(visual.as_deref(), editor.as_deref(), path);
+                profile_edit::run_editor(&argv)
+            })
+        }
+        (None, Command::Panic { on }) => cmd.panic(*on),
+        (None, _) => return ExitCode::SUCCESS,
+    };
+    match result {
+        Ok(Done::Ok) => ExitCode::SUCCESS,
+        Ok(Done::Refused) => ExitCode::from(EXIT_ERROR),
+        Err(Stop::Client(e)) if not_running(&e) => fail(copy::profiles::NEEDS_SERVICE),
+        Err(Stop::Client(e)) => fail(&e.to_string()),
+        Err(Stop::Say(why)) => fail(&why),
     }
 }
 
@@ -193,6 +252,7 @@ fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientE
         listeners: views::decode(&items_of(socket, Area::Listeners)),
         drift: views::decode(&items_of(socket, Area::Drift)),
         reviews: views::decode(&items_of(socket, Area::Reviews)),
+        panic_since: panic_since(),
     };
     Ok(views::render_status(&overview, &hello, &parts, options))
 }
@@ -367,7 +427,8 @@ fn talk(args: &Args) -> Result<(), Failure> {
             match live {
                 Ok(text) => println!("{text}"),
                 Err(e) if not_running(&e) => {
-                    let (overview, hello, parts) = offline::status(options.now);
+                    let (overview, hello, mut parts) = offline::status(options.now);
+                    parts.panic_since = panic_since();
                     println!(
                         "{}",
                         views::render_status(&overview, &hello, &parts, &options)
@@ -391,6 +452,8 @@ fn talk(args: &Args) -> Result<(), Failure> {
             | Command::Version
             | Command::Help
             | Command::Aur(_)
+            | Command::Profile(_)
+            | Command::Panic { .. }
             | Command::Undo(_),
             _,
         ) => Ok(()),
@@ -422,6 +485,8 @@ fn main() -> ExitCode {
         Command::CheckConfig => check_config(args.config.as_deref()),
         Command::Undo(ref target) => undo_command(target.as_deref()),
         Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
+        Command::Profile(ref command) => profile_command(Some(command), &args),
+        Command::Panic { .. } => profile_command(None, &args),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(Failure::Client(e)) => fail(&e.to_string()),

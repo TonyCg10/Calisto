@@ -22,6 +22,10 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   flatpak                permisos de Flatpak por aplicación, con tus cambios
   journal                cambios hechos por Calisto, para deshacerlos
   undo ID | undo --all   deshace un cambio del diario, o todos
+  perfil                 aplicaciones que se abren aisladas
+  perfil crear|ver|quitar|editar|buscar NOMBRE
+                         crea, enseña, quita, edita a mano o busca las carpetas de un perfil
+  panic [--off]          las aplicaciones aisladas arrancan sin perfil; --off lo quita
   watch [ÁREA…]          sigue los cambios de una o varias áreas
   check-config           comprueba el archivo de configuración
   aur gate               revisa el paquete AUR del directorio actual (lo llama paru)
@@ -38,6 +42,8 @@ Opciones:
   --app CLAVE|NOMBRE     todos los destinos de una aplicación (solo connections)
   --new                  solo los destinos nuevos (solo connections)
   --json                 imprime cada mensaje del servicio tal como llegó
+  --yes                  no pregunta antes de crear o quitar un perfil
+  --dry-run              enseña qué cambiaría y no cambia nada
   --config RUTA          archivo de configuración (solo check-config)";
 
 pub const VERSION_LINE: &str = concat!("calisto ", env!("CARGO_PKG_VERSION"));
@@ -490,7 +496,7 @@ pub const LABEL_DRIFT: &str = "Cambios (24 h)";
 pub const LABEL_AUR: &str = "AUR";
 pub const LABEL_WIDTH: usize = 19;
 
-pub fn status_header(version: &str, mode: Mode, running: bool) -> String {
+pub fn status_header(version: &str, mode: Mode, running: bool, profiles: Option<u32>) -> String {
     let mode = match mode {
         Mode::Observe => "solo lectura",
         Mode::Manage => "con cambios",
@@ -501,7 +507,12 @@ pub fn status_header(version: &str, mode: Mode, running: bool) -> String {
     } else {
         "servicio parado, lectura directa"
     };
-    format!("Calisto {version} · {mode} · {service}")
+    let profiles = match profiles {
+        None | Some(0) => String::new(),
+        Some(1) => " · 1 perfil".to_owned(),
+        Some(n) => format!(" · {n} perfiles"),
+    };
+    format!("Calisto {version} · {mode} · {service}{profiles}")
 }
 
 pub fn status_vulns(fixable: u32, total: u32, as_of: Option<&str>) -> String {
@@ -820,5 +831,260 @@ pub fn flatpak_state(item: &calisto_proto::FlatpakItem) -> &'static str {
         "instalada"
     } else {
         "sobrante"
+    }
+}
+
+/// Words of `calisto perfil` and `calisto panic`.
+pub mod profiles {
+    use calisto_proto::{PathMode, PortalKey, ProfileBusPolicy, Reason, X11Rule};
+
+    pub const NEEDS_SERVICE: &str = "perfil necesita el servicio en marcha";
+    pub const JSON_NEEDS_YES: &str = "--json no pregunta: añade --yes, o --dry-run para probar";
+    pub const EMPTY: &str =
+        "No hay perfiles. Para aislar una aplicación: calisto perfil crear NOMBRE";
+    pub const HEAD_LIST: [&str; 4] = ["Perfil", "Aplicación", "Red", "Estado"];
+    pub const NETWORK_NONE: &str = "no";
+    pub const NETWORK_YES: &str = "sí";
+    pub const STATE_OK: &str = "-";
+    pub const STATE_HAND_EDITED: &str = "editado a mano";
+    pub const SEGMENT_SEPARATOR: &str = " · ";
+
+    pub const CREATE_HEADING: &str = "Se crea:";
+    pub const CREATE_SUMMARY: &str = "sin red, sin GPU, sin sonido, sin tus archivos";
+    pub const CREATE_MENU: &str = "la entrada del menú, aislada";
+    pub const CREATE_HIDES: &str = "oculta la del sistema";
+    pub const CREATE_HIDES_OWN: &str = "sustituye la tuya; al quitar el perfil vuelve";
+    pub const CREATE_HOME: &str = "su casa propia";
+    pub const CREATE_PORTALS: &str = "Portales: elegir archivos, notificaciones.";
+    pub const CONFIRM: &str = "¿Seguir? Escribe «s» para confirmar: ";
+    pub const CANCELLED: &str = "No se ha cambiado nada.";
+    pub const DRY_RUN_DONE: &str = "Prueba hecha: no se ha cambiado nada.";
+    pub const X11_SECOND_LINE: &str = "Dentro de un perfil su ventana podría ver y teclear en las demás ventanas X11; Calisto no lo aísla.";
+
+    pub const ALREADY: &str = "Ya estaba así: no se ha cambiado nada.";
+    pub const REMOVE_HEADING: &str = "Se borra:";
+
+    pub const VIEW_NETWORK: &str = "Red";
+    pub const VIEW_WINDOWS: &str = "Ventanas";
+    pub const VIEW_SOUND: &str = "Sonido";
+    pub const VIEW_GPU: &str = "Gráfica (GPU)";
+    pub const VIEW_FILES: &str = "Archivos";
+    pub const VIEW_PORTALS: &str = "Portales";
+    pub const VIEW_BUS: &str = "Bus";
+    pub const VIEW_NETWORK_NO: &str = "no (su propia red, vacía)";
+    pub const VIEW_WINDOWS_VALUE: &str = "Wayland restringida · X11 no se ofrece";
+    pub const VIEW_SOUND_YES: &str = "sí · también puede usar el micrófono";
+    pub const VIEW_GPU_DEVICE: &str = "/dev/dri/renderD128";
+    pub const VIEW_NONE: &str = "ninguno";
+    pub const VIEW_OWN_HOME: &str = "su casa propia";
+    pub const VIEW_LABEL_WIDTH: usize = 16;
+
+    pub const EDIT_VALID: &str = "Guardado. El perfil es válido.";
+    pub const EDIT_AGAIN: &str = "¿Volver a editar? [S/n] ";
+    pub const EDIT_LEFT_INVALID: &str =
+        "El perfil se queda como está y no arrancará hasta que lo corrijas.";
+
+    pub const PANIC_ON: &str = "Modo pánico puesto. Desde ahora todas las aplicaciones aisladas arrancan sin perfil.\nLos perfiles siguen guardados. Para volver: calisto panic --off";
+    pub const PANIC_OFF: &str =
+        "Modo pánico quitado. Las aplicaciones con perfil vuelven a arrancar aisladas.";
+    pub const PANIC_ON_DRY: &str =
+        "Prueba hecha: el modo pánico se pondría. No se ha cambiado nada.";
+    pub const PANIC_OFF_DRY: &str =
+        "Prueba hecha: el modo pánico se quitaría. No se ha cambiado nada.";
+    pub const FIND_NOTHING_NOTE: &str = "Calisto no mueve ni borra estas carpetas.";
+
+    pub fn panic_status(since: &str) -> String {
+        format!("Modo pánico: las aplicaciones aisladas arrancan sin perfil (desde {since}).")
+    }
+
+    pub fn panic_failed(why: &str) -> String {
+        format!("no se pudo cambiar el modo pánico: {why}")
+    }
+
+    pub fn x11_refusal(name: &str, rule: &X11Rule) -> String {
+        let why = match rule {
+            X11Rule::LoadsX11Only => {
+                "el programa carga libX11 y ninguna biblioteca Wayland".to_owned()
+            }
+            X11Rule::ExecForces(word) => format!("su orden fuerza X11 con {word}"),
+        };
+        format!("No: {name} necesita X11 ({why}).\n{X11_SECOND_LINE}")
+    }
+
+    pub fn shell_refusal(name: &str) -> String {
+        format!(
+            "No: la orden de {name} es una línea de shell, y un perfil necesita un programa y sus argumentos."
+        )
+    }
+
+    pub fn no_such_entry(entry: &str) -> String {
+        format!("No hay ninguna aplicación visible con la entrada «{entry}».")
+    }
+
+    pub fn already_has(name: &str) -> String {
+        format!("«{name}» ya tiene perfil: calisto perfil ver {name}")
+    }
+
+    pub fn no_such_profile(name: &str) -> String {
+        format!("No hay ningún perfil llamado «{name}».")
+    }
+
+    pub fn create_header(stem: &str, name: &str, source: Option<&str>) -> String {
+        match source {
+            Some(path) => format!("{stem} · {name} · {path}"),
+            None => format!("{stem} · {name}"),
+        }
+    }
+
+    pub fn created(undo_id: &str, name: &str) -> String {
+        format!(
+            "Hecho. Para deshacerlo: calisto undo {undo_id}\nPara darle lo que necesite: calisto perfil editar {name}"
+        )
+    }
+
+    pub fn removed(name: &str, undo_id: &str) -> String {
+        format!(
+            "Hecho. {name} vuelve a abrirse sin aislar. Para deshacerlo: calisto undo {undo_id}"
+        )
+    }
+
+    pub fn remove_restores(path: &str) -> String {
+        format!("Se restaura: {path} (la tuya)")
+    }
+
+    pub fn remove_keeps(home: &str) -> String {
+        format!("Se queda: {home}")
+    }
+
+    pub fn view_header(
+        name: &str,
+        id: &str,
+        entry: &str,
+        created: Option<&str>,
+        hand_edited: bool,
+    ) -> String {
+        let mut line = format!("{name} · {id} · tapa {entry}");
+        if let Some(created) = created {
+            line.push_str(" · ");
+            line.push_str(created);
+        }
+        if hand_edited {
+            line.push_str(" · ");
+            line.push_str(STATE_HAND_EDITED);
+        }
+        line
+    }
+
+    /// `creado el 24 dic, 23:10`, or `creado hoy, 23:10`.
+    pub fn created_at(day: &str, relative: bool, clock: &str) -> String {
+        if relative {
+            format!("creado {day}, {clock}")
+        } else {
+            format!("creado el {day}, {clock}")
+        }
+    }
+
+    pub fn view_error(line: Option<u32>, text: &str, name: &str) -> String {
+        let place = line.map_or_else(String::new, |n| format!(" en la línea {n}"));
+        format!(
+            "Error{place}: {text}\nNo arranca hasta que lo corrijas: calisto perfil editar {name}"
+        )
+    }
+
+    pub fn view_failure(at: &str, reason: &str) -> String {
+        format!("Último fallo: {at} · {reason}")
+    }
+
+    pub fn view_running(count: u32) -> String {
+        format!("En marcha: {count}")
+    }
+
+    pub fn path_mode(mode: PathMode) -> &'static str {
+        match mode {
+            PathMode::Ro => "solo lectura",
+            PathMode::Rw => "lectura y escritura",
+        }
+    }
+
+    pub fn xdg_dir(word: &str) -> Option<&'static str> {
+        Some(match word {
+            "xdg-videos" => "~/Vídeos",
+            "xdg-music" => "~/Música",
+            "xdg-documents" => "~/Documentos",
+            "xdg-download" => "~/Descargas",
+            "xdg-pictures" => "~/Imágenes",
+            "xdg-desktop" => "~/Escritorio",
+            _ => return None,
+        })
+    }
+
+    pub fn portal(key: PortalKey) -> &'static str {
+        match key {
+            PortalKey::FileChooser => "elegir archivos",
+            PortalKey::Camera => "cámara",
+            PortalKey::Screenshot => "capturas de pantalla",
+            PortalKey::Screencast => "grabar la pantalla",
+            PortalKey::Notifications => "notificaciones",
+            PortalKey::OpenUri => "abrir enlaces",
+        }
+    }
+
+    pub fn bus(name: &str, policy: ProfileBusPolicy) -> String {
+        match policy {
+            ProfileBusPolicy::Own => format!("dueño de {name}"),
+            ProfileBusPolicy::Talk => format!("puede hablar con {name}"),
+        }
+    }
+
+    pub fn running_state(count: u32) -> String {
+        format!("en marcha ({count})")
+    }
+
+    pub fn error_state(line: Option<u32>) -> String {
+        line.map_or_else(|| "error".to_owned(), |n| format!("error en la línea {n}"))
+    }
+
+    pub fn find_heading(name: &str) -> String {
+        format!("Carpetas que parece guardar {name}:")
+    }
+
+    pub fn find_nothing(name: &str) -> String {
+        format!("No se encontró ninguna carpeta de {name}.")
+    }
+
+    pub fn edit_missing(name: &str) -> String {
+        format!("No hay perfil «{name}»: calisto perfil crear {name}")
+    }
+
+    pub fn edit_error(line: Option<u32>, text: &str) -> String {
+        match line {
+            Some(n) => format!("Error en la línea {n}: {text}"),
+            None => format!("Error: {text}"),
+        }
+    }
+
+    pub fn editor_failed(program: &str, why: &str) -> String {
+        format!("no se pudo abrir el editor {program}: {why}")
+    }
+
+    pub fn refusal(reason: Option<Reason>) -> &'static str {
+        match reason {
+            Some(Reason::X11Required) => "la aplicación necesita X11 y no se aísla",
+            Some(Reason::ShellExec) => "su orden es una línea de shell",
+            Some(Reason::FlatpakId) => "ya hay una aplicación Flatpak con ese identificador",
+            Some(Reason::ForbiddenPath) => "esa carpeta no se puede dar a un perfil",
+            Some(Reason::NotOffered) => "eso no se ofrece",
+            Some(Reason::Exists) => "el perfil o uno de sus archivos ya existe",
+            Some(Reason::Disabled) => "las acciones están desactivadas",
+            Some(Reason::ChangedSince) => "un archivo cambió después; no se toca nada",
+            Some(Reason::InvalidTarget) => "no existe o no es válido",
+            Some(Reason::TooLarge) => "el archivo es demasiado grande",
+            Some(Reason::Bus) => super::NO_SESSION_BUS,
+            Some(Reason::Io) | None => "error de lectura o escritura",
+        }
+    }
+
+    pub fn not_done(why: &str) -> String {
+        format!("No se hizo: {why}.")
     }
 }

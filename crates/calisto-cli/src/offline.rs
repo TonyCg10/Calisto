@@ -86,7 +86,7 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
         Area::Connections | Area::Destinations => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
-        // Protocol v4: the command line reads them in a later chunk.
+        // Protocol v4: only the service reads them (`calisto perfil`).
         Area::Profiles | Area::ProfileCandidates => {
             Err(crate::views::REASON_SESSION_DOWN.to_owned())
         }
@@ -126,6 +126,7 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         listeners: decode(items_of(Area::Listeners)),
         drift: decode(items_of(Area::Drift)),
         reviews: decode(items_of(Area::Reviews)),
+        panic_since: None,
     };
     let hello = Hello {
         service: "calisto".to_owned(),

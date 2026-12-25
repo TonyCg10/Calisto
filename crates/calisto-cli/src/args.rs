@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use calisto_proto::Area;
+use calisto_proto::{Area, is_valid_profile_name};
 
 use crate::copy;
 
@@ -21,6 +21,11 @@ pub enum Command {
     /// `calisto undo ID`; `None` is `undo --all`.
     Undo(Option<String>),
     Aur(AurCommand),
+    Profile(ProfileCommand),
+    /// `calisto panic [--off]`: `on` is false with `--off`.
+    Panic {
+        on: bool,
+    },
     Version,
     Help,
 }
@@ -40,6 +45,17 @@ pub enum AurCommand {
     },
 }
 
+/// What `calisto perfil` was asked to do; `Create` holds the entry file name (`mpv.desktop`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileCommand {
+    List,
+    Create(String),
+    View(String),
+    Remove(String),
+    Edit(String),
+    Find(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupMode {
     Show,
@@ -53,6 +69,10 @@ pub struct Args {
     pub json: bool,
     pub all: bool,
     pub config: Option<PathBuf>,
+    /// `--yes`: no confirmation question.
+    pub yes: bool,
+    /// `--dry-run`: the service checks and reports; nothing changes.
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +115,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     let mut setup_flags: Vec<String> = Vec::new();
     let mut app: Option<String> = None;
     let mut new_only = false;
+    let (mut yes, mut dry_run, mut off) = (false, false, false);
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -103,6 +124,9 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
             "--new" => new_only = true,
+            "--yes" | "-y" => yes = true,
+            "--dry-run" => dry_run = true,
+            "--off" => off = true,
             "--app" => app = Some(args.next().ok_or(ArgsError::MissingValue("--app"))?),
             flag if flag.starts_with("--app=") => app = Some(flag["--app=".len()..].to_owned()),
             "--write" | "--remove" | "--revoke" => setup_flags.push(arg),
@@ -135,13 +159,30 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             return Err(ArgsError::UnexpectedArgument("--all".to_owned()));
         }
         Command::Undo(None) if !all => return Err(ArgsError::MissingValue("undo")),
+        Command::Panic { .. } => Command::Panic { on: !off },
         other => other,
     };
+    let changes = matches!(
+        command,
+        Command::Panic { .. }
+            | Command::Profile(ProfileCommand::Create(_) | ProfileCommand::Remove(_))
+    );
+    let stray = [("--yes", yes), ("--dry-run", dry_run)]
+        .into_iter()
+        .find(|&(_, given)| given && !changes);
+    if let Some((flag, _)) = stray {
+        return Err(ArgsError::UnexpectedArgument(flag.to_owned()));
+    }
+    if off && !matches!(command, Command::Panic { .. }) {
+        return Err(ArgsError::UnexpectedArgument("--off".to_owned()));
+    }
     Ok(Args {
         command,
         json,
         all,
         config,
+        yes,
+        dry_run,
     })
 }
 
@@ -204,6 +245,42 @@ fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError>
     Ok(Command::Aur(command))
 }
 
+fn profile_of(rest: &[String]) -> Result<Command, ArgsError> {
+    let Some((sub, rest)) = rest.split_first() else {
+        return Ok(Command::Profile(ProfileCommand::List));
+    };
+    let make: fn(String) -> ProfileCommand = match sub.as_str() {
+        "crear" => |word| {
+            let entry = if word.ends_with(".desktop") {
+                word
+            } else {
+                format!("{word}.desktop")
+            };
+            ProfileCommand::Create(entry)
+        },
+        "ver" => ProfileCommand::View,
+        "quitar" => ProfileCommand::Remove,
+        "editar" => ProfileCommand::Edit,
+        "buscar" => ProfileCommand::Find,
+        other => return Err(ArgsError::UnknownCommand(format!("perfil {other}"))),
+    };
+    let word = match rest {
+        [word] => word,
+        [] => return Err(ArgsError::MissingValue("perfil")),
+        [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+    };
+    let creates = sub == "crear";
+    let fine = if creates {
+        !word.is_empty() && !word.contains('/') && !word.starts_with('.')
+    } else {
+        is_valid_profile_name(word)
+    };
+    if !fine {
+        return Err(ArgsError::UnexpectedArgument(word.clone()));
+    }
+    Ok(Command::Profile(make(word.clone())))
+}
+
 fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsError> {
     let Some((first, rest)) = words.split_first() else {
         return match setup_flags.first() {
@@ -216,6 +293,15 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
     }
     if let Some(flag) = setup_flags.first() {
         return Err(ArgsError::UnexpectedArgument(flag.clone()));
+    }
+    if first == "perfil" {
+        return profile_of(rest);
+    }
+    if first == "panic" {
+        return match rest {
+            [] => Ok(Command::Panic { on: true }),
+            [extra, ..] => Err(ArgsError::UnexpectedArgument(extra.clone())),
+        };
     }
     if first == "undo" {
         return match rest {
@@ -273,7 +359,9 @@ mod tests {
                 command: Command::Status,
                 json: false,
                 all: false,
-                config: None
+                config: None,
+                yes: false,
+                dry_run: false
             }
         );
     }
@@ -466,5 +554,41 @@ mod tests {
             parse("drift extra"),
             Err(ArgsError::UnexpectedArgument("extra".to_owned()))
         );
+    }
+
+    #[test]
+    fn profile_commands_and_panic() {
+        assert_eq!(
+            parse("perfil").unwrap().command,
+            Command::Profile(ProfileCommand::List)
+        );
+        assert_eq!(
+            parse("perfil crear mpv").unwrap().command,
+            Command::Profile(ProfileCommand::Create("mpv.desktop".to_owned()))
+        );
+        assert_eq!(
+            parse("perfil crear org.gimp.GIMP.desktop --dry-run")
+                .unwrap()
+                .command,
+            Command::Profile(ProfileCommand::Create("org.gimp.GIMP.desktop".to_owned()))
+        );
+        assert!(parse("perfil quitar mpv --yes").unwrap().yes);
+        assert_eq!(
+            parse("perfil editar mpv").unwrap().command,
+            Command::Profile(ProfileCommand::Edit("mpv".to_owned()))
+        );
+        assert!(parse("perfil editar ../x").is_err());
+        assert!(parse("perfil ver").is_err());
+        assert!(parse("perfil ver a b").is_err());
+        assert!(parse("perfil saltar a").is_err());
+        assert_eq!(parse("panic").unwrap().command, Command::Panic { on: true });
+        assert_eq!(
+            parse("panic --off").unwrap().command,
+            Command::Panic { on: false }
+        );
+        assert!(parse("panic --dry-run").unwrap().dry_run);
+        assert!(parse("vulns --off").is_err());
+        assert!(parse("perfil ver mpv --yes").is_err());
+        assert!(parse("status --dry-run").is_err());
     }
 }

@@ -6,6 +6,7 @@ mod flatpak;
 mod journal;
 mod listeners;
 mod permissions;
+mod profiles;
 mod reviews;
 mod sensors;
 mod services;
@@ -31,6 +32,7 @@ pub use flatpak::render as render_flatpak;
 pub use journal::render as render_journal;
 pub use listeners::render as render_listeners;
 pub use permissions::render as render_permissions;
+pub use profiles::{render_list as render_profiles, render_view as render_profile, stamp};
 pub use sensors::render as render_sensors;
 pub use services::render as render_services;
 pub use vulns::render as render_vulns;
@@ -186,6 +188,13 @@ pub fn relative(rfc3339: &str, now: SystemTime) -> String {
         86_400..=172_799 => copy::YESTERDAY.to_owned(),
         _ => short_date(rfc3339).unwrap_or_else(|| copy::NONE_CELL.to_owned()),
     }
+}
+
+/// Control bytes become spaces: names and paths come from other programs' files.
+pub fn clean_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect()
 }
 
 /// The items that parse as `T`; one that does not is skipped.
