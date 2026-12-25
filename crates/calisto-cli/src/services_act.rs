@@ -474,7 +474,7 @@ pub const KILL_SWITCH: &str = "/etc/calisto/disabled";
 
 /// `roots` with actions off when the kill switch file exists.
 pub fn gated(mut roots: Roots, kill_switch: &std::path::Path) -> Roots {
-    roots.enabled &= std::fs::symlink_metadata(kill_switch).is_err();
+    roots.enabled &= !calisto_session::kill_switch_present(kill_switch);
     roots
 }
 
@@ -926,6 +926,8 @@ sudo systemctl stop avahi-daemon.service"
         assert!(manager.calls().is_empty());
         assert_eq!(term.applied, 0);
         assert!(gated(self::roots("kill-off"), &dir.join("absent")).enabled);
+        // A path that cannot be read as missing keeps actions off.
+        assert!(!gated(self::roots("kill-unreadable"), &switch.join("below")).enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

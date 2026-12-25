@@ -57,12 +57,24 @@ fn check_config(config: Option<&Path>) -> ExitCode {
     }
 }
 
+/// Whether an undo may re-apply a change. Undoing an original only puts things back and always
+/// runs; undoing an undo (a redo) runs the original calls again, so it follows the same switches
+/// and the same protected list as a new action.
+enum Forward {
+    Allowed,
+    /// The kill switch or `[actions] enabled = false`.
+    Off,
+    /// The configuration does not load: the protected list is unknown.
+    Unknown(String),
+}
+
 /// Undoes `target` (or every original change, newest first); the lines to print, or the failure.
 fn undo_ids(
     roots: &calisto_core::Roots,
     portal: &dyn calisto_core::PortalStore,
     target: Option<&str>,
     now: &str,
+    forward: &Forward,
 ) -> Result<Vec<String>, (Vec<String>, String)> {
     let ids = ids_to_undo(roots, target);
     if ids.is_empty() {
@@ -70,6 +82,20 @@ fn undo_ids(
     }
     let mut lines = Vec::new();
     for id in ids {
+        if calisto_core::is_redo(&id, roots) {
+            match forward {
+                Forward::Allowed => {}
+                Forward::Off => {
+                    let message = copy::undo_failed(
+                        &id,
+                        ResultStatus::Refused,
+                        Some(calisto_proto::Reason::Disabled),
+                    );
+                    return Err((lines, message));
+                }
+                Forward::Unknown(message) => return Err((lines, message.clone())),
+            }
+        }
         let result = calisto_core::undo_journal(&id, roots, portal, now);
         match result.status {
             ResultStatus::Applied => {
@@ -104,10 +130,25 @@ fn undo_ids(
     Ok(lines)
 }
 
-/// The extra protected units for an undo: an undo must still run when the configuration is
-/// broken, so a configuration that does not load adds none.
-fn undo_extra(path: Option<&std::path::Path>) -> Vec<String> {
-    calisto_core::load_config(path).map_or_else(|_| Vec::new(), |config| config.protected.units)
+/// The extra protected units for an undo and what a redo may do. An undo must still run when the
+/// configuration is broken, so one that does not load adds no protected unit and only blocks a redo.
+fn undo_policy(
+    path: Option<&std::path::Path>,
+    kill_switch: &std::path::Path,
+) -> (Vec<String>, Forward) {
+    let off = calisto_session::kill_switch_present(kill_switch);
+    match calisto_core::load_config(path) {
+        Ok(config) => {
+            let forward = if off || !config.actions.enabled {
+                Forward::Off
+            } else {
+                Forward::Allowed
+            };
+            (config.protected.units, forward)
+        }
+        Err(_) if off => (Vec::new(), Forward::Off),
+        Err(e) => (Vec::new(), Forward::Unknown(copy::config_invalid(&e))),
+    }
 }
 
 fn ids_to_undo(roots: &calisto_core::Roots, target: Option<&str>) -> Vec<String> {
@@ -148,11 +189,12 @@ fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
     let Some(state) = calisto_session::state_dir() else {
         return fail(copy::NO_JOURNAL_DIR);
     };
-    let extra = undo_extra(
+    let (extra, forward) = undo_policy(
         args.config
             .clone()
             .or_else(calisto_session::config_path)
             .as_deref(),
+        std::path::Path::new(services_act::KILL_SWITCH),
     );
     let manager = calisto_session::DbusUnitManager::for_peer(std::process::id(), extra);
     let portal = offline::CliPortal::new(&state);
@@ -171,7 +213,7 @@ fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
     let agent = wants_agent
         .then(|| ttyagent::TtyAgent::start(std::process::id()))
         .flatten();
-    let outcome = undo_ids(&roots, &store, target, &now);
+    let outcome = undo_ids(&roots, &store, target, &now, &forward);
     if let Some(agent) = agent {
         agent.stop();
     }
@@ -681,7 +723,14 @@ mod tests {
             "2026-12-24T10:00:00Z",
         );
         let id = result.undo_id.expect("a record");
-        let lines = undo_ids(&roots, &NoBus, Some(&id), "2026-12-24T10:01:00Z").expect("undone");
+        let lines = undo_ids(
+            &roots,
+            &NoBus,
+            Some(&id),
+            "2026-12-24T10:01:00Z",
+            &Forward::Allowed,
+        )
+        .expect("undone");
         assert!(lines[0].contains(&id));
         assert!(!roots.overrides.join("com.example.Chat").exists());
         let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
@@ -693,11 +742,25 @@ mod tests {
         for app in ["com.example.A", "com.example.B"] {
             let _ = run_actions(&[grant(app)], false, &roots, &NoBus, "2026-12-24T10:00:00Z");
         }
-        let lines = undo_ids(&roots, &NoBus, None, "2026-12-24T10:01:00Z").expect("undone");
+        let lines = undo_ids(
+            &roots,
+            &NoBus,
+            None,
+            "2026-12-24T10:01:00Z",
+            &Forward::Allowed,
+        )
+        .expect("undone");
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("j-000002"), "{lines:?}");
         assert!(!roots.overrides.join("com.example.A").exists());
-        let again = undo_ids(&roots, &NoBus, None, "2026-12-24T10:02:00Z").expect("nothing");
+        let again = undo_ids(
+            &roots,
+            &NoBus,
+            None,
+            "2026-12-24T10:02:00Z",
+            &Forward::Allowed,
+        )
+        .expect("nothing");
         assert_eq!(again, [copy::NOTHING_TO_UNDO]);
         let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
     }
@@ -713,24 +776,72 @@ mod tests {
             "2026-12-24T10:00:00Z",
         );
         assert!(result.undo_id.is_some());
-        let refused = undo_ids(&roots, &NoBus, Some("j-999999"), "2026-12-24T10:01:00Z")
-            .expect_err("unknown id");
+        let refused = undo_ids(
+            &roots,
+            &NoBus,
+            Some("j-999999"),
+            "2026-12-24T10:01:00Z",
+            &Forward::Allowed,
+        )
+        .expect_err("unknown id");
         assert!(refused.1.contains("j-999999"));
         assert!(copy::undo_refused("j-000001", Some(Reason::Bus)).contains("bus de sesión"));
         let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
     }
 
     #[test]
-    fn undo_runs_with_a_broken_configuration() {
+    fn undo_runs_with_a_broken_configuration_but_a_redo_does_not() {
         let dir = std::env::temp_dir().join(format!("calisto-cli-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
+        let absent = dir.join("no-kill-switch");
         let bad = dir.join("config.toml");
         std::fs::write(&bad, "this is = = not toml [").expect("config");
-        assert!(undo_extra(Some(&bad)).is_empty());
+        let (extra, forward) = undo_policy(Some(&bad), &absent);
+        assert!(extra.is_empty());
+        assert!(matches!(forward, Forward::Unknown(_)));
         let good = dir.join("good.toml");
         std::fs::write(&good, "[protected]\nunits = [\"sshd.service\"]\n").expect("config");
-        assert_eq!(undo_extra(Some(&good)), ["sshd.service"]);
+        let (extra, forward) = undo_policy(Some(&good), &absent);
+        assert_eq!(extra, ["sshd.service"]);
+        assert!(matches!(forward, Forward::Allowed));
+        let off = dir.join("off.toml");
+        std::fs::write(&off, "[actions]\nenabled = false\n").expect("config");
+        assert!(matches!(undo_policy(Some(&off), &absent).1, Forward::Off));
+        // The kill switch counts even when the configuration is broken.
+        let switch = dir.join("disabled");
+        std::fs::write(&switch, "").expect("switch");
+        assert!(matches!(undo_policy(Some(&good), &switch).1, Forward::Off));
+        assert!(matches!(undo_policy(Some(&bad), &switch).1, Forward::Off));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_redo_follows_the_switches_and_a_plain_undo_does_not() {
+        let roots = roots("redo");
+        let id = run_actions(
+            &[grant("com.example.Chat")],
+            false,
+            &roots,
+            &NoBus,
+            "2026-12-24T10:00:00Z",
+        )
+        .undo_id
+        .expect("a record");
+        let now = "2026-12-24T10:01:00Z";
+        // The original goes back whatever the switches say.
+        let off = Forward::Off;
+        undo_ids(&roots, &NoBus, Some(&id), now, &off).expect("plain undo");
+        let undo = "j-000002";
+        let refused = undo_ids(&roots, &NoBus, Some(undo), now, &off).expect_err("redo off");
+        assert!(refused.1.contains("desactivadas"), "{refused:?}");
+        assert!(!roots.overrides.join("com.example.Chat").exists());
+        let broken = Forward::Unknown("Configuración no válida: x".to_owned());
+        let refused = undo_ids(&roots, &NoBus, Some(undo), now, &broken).expect_err("redo broken");
+        assert!(refused.1.contains("Configuración no válida"), "{refused:?}");
+        assert!(!roots.overrides.join("com.example.Chat").exists());
+        undo_ids(&roots, &NoBus, Some(undo), now, &Forward::Allowed).expect("redo");
+        assert!(roots.overrides.join("com.example.Chat").exists());
+        let _ = std::fs::remove_dir_all(roots.overrides.parent().expect("base"));
     }
 }
