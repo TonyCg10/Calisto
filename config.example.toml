@@ -21,6 +21,9 @@ v4l2_scan = true      # find processes holding /dev/video* every 10 s
 [actions]
 enabled = true        # false: the service refuses act and undo; `calisto undo` still works
 
+[protected]
+units = []            # unit names added to the protected list (at most 64); nothing shortens it
+
 [aur]
 lookup = true         # false: no request to the AUR at a review; the gate says "no comprobado"
 

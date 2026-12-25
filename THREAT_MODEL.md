@@ -140,6 +140,7 @@ The design keeps those two apart.
 | Update and metadata downloads | A server returns hostile data | TLS, size bounds, strict parsing; an AppImage update must match the pinned key |
 | Quarantine | A restore puts malware back; a move loses a file | Restore is an explicit action that names the detection; a move across filesystems verifies the copy before it removes the source |
 | Actions (F3) | A process with the user's uid drives `act` to widen an application's permissions | It could already write the override files and call the permission store; `act` adds no privilege. Inputs are bounded and validated, every path is built by Calisto, a symlink or a non-regular file is refused, and `[actions] enabled = false` or the kill switch turns it off |
+| Unit actions (F6) | A process with the user's uid drives `act` to disable, mask or stop a unit | No privilege is added: systemd and polkit decide each call (`auth_admin_keep` for system units), exactly as for `systemctl` run by the same uid. The protected rule refuses a batch that reaches login, network, bus, journal, input or password prompts, or the requester's own units; unit names are checked before any bus call; Calisto never runs `sudo` and never asks `calistod` |
 | Action journal | The journal holds past override contents | Mode 0600 in a 0700 directory, newest 256 records keep contents; the files hold only what the user's own override files held |
 | Journal and baselines | Tampering hides a change or forges an undo | Files of the user are only as strong as the uid (section 5); the system journal sits under root |
 
@@ -157,7 +158,9 @@ A change that breaks one of these is a defect, whatever its purpose.
 5. No PKGBUILD is sourced or run outside the build sandbox.
 6. The nftables table `inet calisto` is the only place Calisto writes network
    rules, and its base chains have policy `accept`.
-7. No action touches the protected list.
+7. No action touches the protected list, and no unit action reaches a protected
+   unit by the rule of DESIGN.md section 8 (by any of its names, through the
+   graph's edges, or as the requester's own unit).
 8. Every change records its inverse before it runs, and `calisto undo` and
    `calisto panic` work without the services.
 9. Calisto deletes no file of the user.

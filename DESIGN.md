@@ -332,9 +332,18 @@ documentation and the package that owns its unit file), whether it starts at
 boot, what requires or wants it, and what it listens on (socket units and
 live sockets).
 
-Actions, from F6: disable, mask and stop, sent to systemd over D-Bus with
-interactive authorisation. Before an action Calisto lists the units that
-depend on the target. It refuses the protected list (section 8).
+Actions, from F6 (0.6, protocol v4): disable, mask and stop of service,
+socket and timer units, sent to systemd's manager over D-Bus with
+`AllowInteractiveAuth`; systemd asks polkit with its own actions
+(`manage-unit-files`, `manage-units`, `reload-daemon`), so Calisto gains no
+privilege. `calisto-session` makes the calls for Barita and `calisto` makes
+them in its own process, with `pkttyagent` on a terminal. The dry run lists
+what stops with the unit, what can no longer start, what wants it and what
+starts it again (its socket, timer or path, which join the same change).
+Every batch is one journal record with its inverse; `calisto undo` restores
+the enabled and active state, and `calisto undo ID --print` prints the
+`systemctl` commands for when Calisto cannot run. The protected rule
+(section 8) refuses a batch before any call.
 
 Starting, stopping and restarting during normal use stay in Hematita. Barita
 links there.
@@ -452,8 +461,17 @@ example `app-niri-sh-<n>.scope`).
   `greetd`, `systemd-logind`, `dbus` and `dbus-broker`, `polkit`,
   `NetworkManager`, `systemd-resolved`, `systemd-journald`, `user@`, the
   compositor, the session's shell, Calisto's own units, and the processes of
-  the terminal that runs the command. The list is code with tests; a
-  configuration file can extend it and cannot shorten it.
+  the terminal that runs the command. F6 adds `systemd-udevd`,
+  `systemd-user-sessions`, `getty@tty1`, `wpa_supplicant`, `iwd` and
+  `polkit-agent-helper.socket`. The list is code with tests; `[protected]
+  units` in `config.toml` can extend it and nothing shortens it.
+- **Protected rule (F6).** A unit action is refused when its reach, computed
+  from systemd's graph just before planning, holds a protected unit by any of
+  its names (aliases included) or a unit that owns the requester or one of
+  its ancestors. Stop reaches the active units that require, bind to, are
+  requisite of or consist of the unit, transitively; mask reaches the same
+  edges in any state plus the units it triggers; disable reaches the unit and
+  what it triggers. A walk past 4096 units refuses the action.
 - A sandboxed launch that fails says why and offers the unsandboxed command;
   it never fails silently.
 - Quarantine is the only automatic change, and it is a move with restore.
@@ -469,6 +487,8 @@ sudo nft delete table inet calisto
 sudo systemctl disable --now calistod
 systemctl --user disable --now calisto-session
 systemctl unmask <unit>
+systemctl enable <unit>
+systemctl start <unit>
 rm ~/.local/share/applications/calisto-*.desktop
 ```
 
@@ -537,3 +557,11 @@ Approved by the author on 2026-12-24.
 | D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
 | D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |
 | D15 | What the session relays | `listeners` unchanged except display names; `connections` and `destinations` are built in the session from `calistod`'s raw area | Naming applications in `calistod`: it would read desktop files of the home and run `pacman` |
+| F6-1 | Protected list | Named list (section 8) plus a rule over systemd's graph, plus six names | Named additions only: stale with every package |
+| F6-2 | Verbs in Barita | «Desactivar» and «Enmascarar», each with «Pararla también ahora» on; link «Detener hasta reiniciar»; «Abrir en Hematita» | Not recorded; F6 design, section 3 |
+| F6-3 | What starts the unit again | Its sockets, timers and paths join the same change, each with its own switch, on by default | Not recorded; F6 design, section 3 |
+| F6-4 | Where to undo | The notice right after, then the unit's card while the record is applied | Not recorded; F6 design, section 3 |
+| F6-5 | Static units | Disable off with the reason; mask allowed | Not recorded; F6 design, section 3 |
+| F6-6 | Masked outside Calisto | No unmask offered; the card points to Hematita or `systemctl unmask` | Not recorded; F6 design, section 3 |
+| F6-7 | Terminal confirmation | The plan is printed, the author types `s`; `--yes` skips; `--dry-run` prints only | Not recorded; F6 design, section 3 |
+| F6-8 | Mark in the table | Second line «desactivada con Calisto», undo icon in the lock column | Not recorded; F6 design, section 3 |
