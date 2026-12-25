@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use calisto_core::{BoundSocket, listener_items, parse_tcp, parse_udp};
-use calisto_proto::{AppRef, Area, ListenerItem};
+use calisto_proto::{AppKind, AppRef, Area, ListenerItem, bound_text};
 
-use crate::{Context, Source, app_of_pid, fd_links, own_pids};
+use super::calistod::{Feed, Link, View};
+use crate::{Context, Source, app_of_pid, default_data_dirs, display_name, fd_links, own_pids};
 
 const EVERY: Duration = Duration::from_secs(10);
 const SLICE: Duration = Duration::from_millis(250);
@@ -85,8 +87,36 @@ pub fn collect_listeners_once() -> Vec<ListenerItem> {
     collect_listeners(Path::new("/proc"), rustix::process::getuid().as_raw())
 }
 
-/// Rescans `/proc/net` every 10 s.
-pub struct ListenersSource;
+/// Publishes calistod's listeners (full attribution) while it answers, else rescans `/proc/net`
+/// every 10 s (own processes only).
+#[derive(Default)]
+pub struct ListenersSource {
+    link: Option<Arc<Link>>,
+}
+
+impl ListenersSource {
+    pub(crate) fn with_link(link: Arc<Link>) -> Self {
+        ListenersSource { link: Some(link) }
+    }
+}
+
+/// The names calistod could not know: display names come from desktop files of the home.
+fn named(mut items: Vec<ListenerItem>) -> Vec<ListenerItem> {
+    let dirs = default_data_dirs();
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for item in &mut items {
+        let Some(app) = item.app.as_mut() else {
+            continue;
+        };
+        if matches!(app.kind, AppKind::Flatpak | AppKind::Desktop) {
+            let name = names
+                .entry(app.id.clone())
+                .or_insert_with(|| display_name(&dirs, &app.id).unwrap_or_else(|| app.id.clone()));
+            app.name = bound_text(name);
+        }
+    }
+    items
+}
 
 impl Source for ListenersSource {
     fn area(&self) -> Area {
@@ -94,16 +124,47 @@ impl Source for ListenersSource {
     }
 
     fn spawn(self: Box<Self>, ctx: Context) -> JoinHandle<()> {
+        let link = self.link;
         thread::spawn(move || {
             let uid = rustix::process::getuid().as_raw();
-            ctx.publisher.detail(Area::Listeners, Some("own_only"));
+            let mut generation = u64::MAX;
+            let mut own_at: Option<Instant> = None;
+            // `None` until the first publish, then whether the last one was calistod's.
+            let mut full: Option<bool> = None;
             while !ctx.shutdown.load(Ordering::Acquire) {
-                ctx.publisher
-                    .publish(&collect_listeners(Path::new("/proc"), uid));
-                let mut waited = Duration::ZERO;
-                while waited < EVERY && !ctx.shutdown.load(Ordering::Acquire) {
+                let view = link.as_ref().map(|link| link.wait(generation, SLICE));
+                if let Some(View {
+                    generation: seen,
+                    listeners: Feed::Ready(items),
+                    ..
+                }) = &view
+                {
+                    if full != Some(true) {
+                        ctx.publisher.detail(Area::Listeners, None);
+                    }
+                    if full != Some(true) || *seen != generation {
+                        ctx.publisher.publish(&named(items.clone()));
+                    }
+                    full = Some(true);
+                    generation = *seen;
+                    own_at = None;
+                } else {
+                    if let Some(view) = &view {
+                        generation = view.generation;
+                    }
+                    if full != Some(false) {
+                        ctx.publisher.detail(Area::Listeners, Some("own_only"));
+                        full = Some(false);
+                        own_at = None;
+                    }
+                    if own_at.is_none_or(|at| at.elapsed() >= EVERY) {
+                        own_at = Some(Instant::now());
+                        ctx.publisher
+                            .publish(&collect_listeners(Path::new("/proc"), uid));
+                    }
+                }
+                if link.is_none() {
                     thread::sleep(SLICE);
-                    waited += SLICE;
                 }
             }
         })

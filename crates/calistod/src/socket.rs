@@ -272,7 +272,7 @@ pub fn accept_loop(
                             authority.as_ref(),
                             &slot,
                             read_deadline,
-                        )
+                        );
                     });
                 if let Err(e) = spawned {
                     log::warn(&format!("cannot start a connection thread: {e}"));

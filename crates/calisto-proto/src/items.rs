@@ -138,6 +138,7 @@ pub struct OverviewItem {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_or_null"
     )]
+    #[allow(clippy::option_option)] // absent, null and present are three wire states
     pub connections: Option<Option<OverviewConnections>>,
 }
 
@@ -149,6 +150,7 @@ pub struct OverviewConnections {
     pub learning: bool,
 }
 
+#[allow(clippy::option_option)] // absent, null and present are three wire states
 fn present_or_null<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,

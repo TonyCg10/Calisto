@@ -196,7 +196,15 @@ mod tests {
         assert_eq!(id("/x/app-foo.scope", None).0, AppKind::Unknown);
     }
 
-    const SEVEN: [(&str, Option<&str>, &str, &str, Option<&str>); 7] = [
+    /// cgroup, executable, key, unit-or-scope and the second expectation of each case.
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+    );
+    const SEVEN: [Case; 7] = [
         (
             "/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-one.ablaze.floorp-4074508135.scope",
             None,

@@ -7,7 +7,11 @@ use calisto_core::net::{RawEvent, SockRecord, TaskRecord};
 pub trait Kernel: Send {
     /// Connection events waiting in the ring buffer, decoded.
     fn events(&mut self) -> Vec<RawEvent>;
+    /// # Errors
+    /// The task iterator is not loaded or its run failed.
     fn tasks(&mut self) -> io::Result<Vec<TaskRecord>>;
+    /// # Errors
+    /// The socket iterator is not loaded or its run failed.
     fn socks(&mut self) -> io::Result<Vec<SockRecord>>;
     /// Loopback connections per cgroup since the last call.
     fn loopback(&mut self) -> Vec<(u64, u64)>;

@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use args::{Args, Command, parse_args};
 use calisto_proto::ResultStatus;
-use client::{ClientError, request, request_line, subscribe, subscribe_lines};
+use client::{ClientError, request, request_at, request_line, subscribe, subscribe_lines};
 use views::{RenderOptions, StatusParts};
 
 const EXIT_ERROR: u8 = 1;
@@ -131,6 +131,21 @@ fn items_of(socket: &Path, area: Area) -> Vec<Value> {
     }
 }
 
+/// The overview at version 3 when the service speaks it: only there does it carry `connections`.
+fn overview_of(socket: &Path, hello: &calisto_proto::Hello) -> Vec<Value> {
+    let get = Request::Get {
+        area: Area::Overview,
+        app: None,
+    };
+    if hello.supported_versions.contains(&3) {
+        return match request_at(socket, &get, 3) {
+            Ok(Message::Snapshot { items, .. }) => items,
+            _ => Vec::new(),
+        };
+    }
+    items_of(socket, Area::Overview)
+}
+
 fn empty_overview() -> OverviewItem {
     OverviewItem {
         connections: None,
@@ -167,7 +182,7 @@ fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientE
     let Message::Hello(hello) = request(socket, &Request::Hello)? else {
         return Err(ClientError::BadMessage("expected a hello".to_owned()));
     };
-    let overview = items_of(socket, Area::Overview)
+    let overview = overview_of(socket, &hello)
         .first()
         .and_then(|value| serde_json::from_value(value.clone()).ok())
         .unwrap_or_else(empty_overview);
@@ -256,6 +271,7 @@ fn watch_print(
 /// Why a command failed: the service said so, or the command needs one that is not there.
 enum Failure {
     Client(ClientError),
+    Message(String),
     NeedsService(&'static str),
 }
 
@@ -263,6 +279,37 @@ impl From<ClientError> for Failure {
     fn from(error: ClientError) -> Self {
         Failure::Client(error)
     }
+}
+
+fn connections_command(
+    socket: &Path,
+    app: Option<&str>,
+    new_only: bool,
+    args: &Args,
+    options: &RenderOptions,
+) -> Result<(), Failure> {
+    let query = views::ConnectionsQuery {
+        app,
+        new_only,
+        json: args.json,
+    };
+    let result = views::run_connections(&mut |req| request(socket, req), &query, options);
+    match result {
+        Ok(text) => println!("{text}"),
+        Err(views::RunError::Failed(why)) => return Err(Failure::Message(why)),
+        Err(views::RunError::Client(e)) if not_running(&e) && !args.json => {
+            println!(
+                "{}\n\n{}",
+                copy::SERVICE_STOPPED_NOTE,
+                views::down_text(views::REASON_CALISTOD_DOWN)
+            );
+        }
+        Err(views::RunError::Client(e)) if not_running(&e) => {
+            return Err(Failure::NeedsService(copy::JSON_NEEDS_SERVICE));
+        }
+        Err(views::RunError::Client(e)) => return Err(e.into()),
+    }
+    Ok(())
 }
 
 fn talk(args: &Args) -> Result<(), Failure> {
@@ -289,6 +336,9 @@ fn talk(args: &Args) -> Result<(), Failure> {
                 })
             };
             live(result, copy::WATCH_NEEDS_SERVICE)
+        }
+        (Command::Connections { app, new_only }, _) => {
+            connections_command(&socket?, app.as_deref(), *new_only, args, &options)
         }
         (Command::Area(Area::Journal), json) => {
             let items = offline::read_area(Area::Journal)
@@ -375,6 +425,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(Failure::Client(e)) => fail(&e.to_string()),
             Err(Failure::NeedsService(why)) => fail(why),
+            Err(Failure::Message(why)) => fail(&why),
         },
     }
 }

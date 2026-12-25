@@ -99,6 +99,13 @@ impl AreaStore {
 
     #[must_use]
     pub fn snapshot(&self) -> Message {
+        self.snapshot_for(None)
+    }
+
+    /// A snapshot of the items whose `app` field is `app` (protocol v3's filter), or of all of them.
+    /// Unfiltered `destinations` keep the most recently seen when the snapshot has to be cut.
+    #[must_use]
+    pub fn snapshot_for(&self, app: Option<&str>) -> Message {
         if self.state != AreaState::Ready {
             let message = match (&self.state, &self.reason) {
                 (AreaState::Unavailable, Some(reason)) => reason.clone(),
@@ -107,10 +114,25 @@ impl AreaStore {
             };
             return Message::Error(ProtocolError::new(ErrorCode::Unavailable, message));
         }
+        let mut chosen: Vec<&Value> = self
+            .items
+            .values()
+            .filter(|item| {
+                app.is_none_or(|app| item.get("app").and_then(Value::as_str) == Some(app))
+            })
+            .collect();
+        if app.is_none() && self.area == Area::Destinations {
+            let seen = |item: &Value| {
+                item.get("last_seen")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            chosen.sort_by_key(|item| std::cmp::Reverse(seen(item)));
+        }
         let mut items = Vec::new();
         let mut size = ENVELOPE_SLACK;
         let mut truncated = false;
-        for item in self.items.values() {
+        for item in chosen {
             let item_size = serde_json::to_vec(item).map_or(MAX_MESSAGE_BYTES, |v| v.len()) + 1;
             if items.len() >= MAX_ITEMS || size + item_size > MAX_MESSAGE_BYTES {
                 truncated = true;

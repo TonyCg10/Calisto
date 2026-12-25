@@ -209,6 +209,30 @@ impl KnownApps {
         })
     }
 
+    /// Does the application have any state?
+    #[must_use]
+    pub fn has_app(&self, app: &str) -> bool {
+        self.apps.contains_key(app)
+    }
+
+    /// The keys among `keys` (all for `None`) that are new at `now`, with the time they were marked.
+    #[must_use]
+    pub fn new_keys(&self, app: &str, keys: Option<&[String]>, now: u64) -> Vec<(String, u64)> {
+        let Some(state) = self.apps.get(app) else {
+            return Vec::new();
+        };
+        state
+            .known
+            .iter()
+            .filter(|(k, _)| keys.is_none_or(|list| list.iter().any(|x| x == *k)))
+            .filter_map(|(k, ks)| {
+                ks.new_since
+                    .filter(|since| now.saturating_sub(*since) < NEW_SECS)
+                    .map(|since| (k.clone(), since))
+            })
+            .collect()
+    }
+
     /// Acknowledges `keys`, or every new key of the application for `None`.
     pub fn ack(&mut self, app: &str, keys: Option<&[String]>) -> KnownUndo {
         let mut was_new = Vec::new();
@@ -368,6 +392,12 @@ impl KnownApps {
     #[must_use]
     pub fn app_count(&self) -> usize {
         self.apps.len()
+    }
+
+    /// Keys of every application.
+    #[must_use]
+    pub fn key_total(&self) -> usize {
+        self.apps.values().map(|a| a.known.len()).sum()
     }
 
     #[must_use]

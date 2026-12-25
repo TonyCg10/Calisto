@@ -30,6 +30,8 @@ const BUS_PATH: &str = "/org/freedesktop/Notifications";
 pub(crate) struct Notice {
     pub(crate) summary: String,
     pub(crate) body: String,
+    /// The `connections` key a `Ver` action opens in Barita; none for notices without one.
+    pub(crate) app: Option<String>,
 }
 
 /// What is kept between runs: the areas whose first population has passed, and the keys noticed.
@@ -53,6 +55,7 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
             Some(Notice {
                 summary: copy::ADVISORY_SUMMARY.to_owned(),
                 body: copy::advisory_body(&finding.package, &finding.installed, &fixed),
+                app: None,
             })
         }
         Area::Drift => {
@@ -60,6 +63,7 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
             Some(Notice {
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::drift_body(drift.kind, &drift.subject),
+                app: None,
             })
         }
         _ => None,
@@ -181,6 +185,7 @@ impl Noticer {
             fresh.push(Notice {
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::collapsed_body(u32::try_from(rest).unwrap_or(u32::MAX)),
+                app: None,
             });
             self.held = 0;
             fresh
@@ -214,14 +219,105 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// New destinations of one application, held until its notice may go out.
+struct Held {
+    name: String,
+    /// Distinct labels in arrival order, at most `MAX_LABELS`.
+    labels: Vec<String>,
+    last_sent: Option<u64>,
+}
+
+const MAX_LABELS: usize = 1024;
+const MAX_NOTICE_APPS: usize = 1024;
+/// One notice per application in this many seconds; what arrives meanwhile joins the next.
+pub(crate) const PER_APP_SECS: u64 = 600;
+
+/// Decides when an application's new destinations become a notice: at most one every 10 minutes.
+pub(crate) struct DestinationNoticer {
+    enabled: bool,
+    held: HashMap<String, Held>,
+}
+
+impl DestinationNoticer {
+    /// `enabled` is `[notifications] destinations`.
+    pub(crate) fn new(enabled: bool) -> Self {
+        DestinationNoticer {
+            enabled,
+            held: HashMap::new(),
+        }
+    }
+
+    /// `app` reached `label`. Nothing is kept when the switch of the application is off.
+    pub(crate) fn push(&mut self, app: &str, name: &str, label: &str, notify_on: bool) {
+        if !self.enabled || !notify_on {
+            return;
+        }
+        if self.held.len() >= MAX_NOTICE_APPS && !self.held.contains_key(app) {
+            return;
+        }
+        let held = self.held.entry(app.to_owned()).or_insert_with(|| Held {
+            name: name.to_owned(),
+            labels: Vec::new(),
+            last_sent: None,
+        });
+        if held.labels.len() < MAX_LABELS && !held.labels.iter().any(|l| l == label) {
+            held.labels.push(label.to_owned());
+        }
+    }
+
+    /// The notices due at `now` (unix seconds). `allowed` says whether the person still wants
+    /// notices from the application.
+    pub(crate) fn release(&mut self, now: u64, allowed: impl Fn(&str) -> bool) -> Vec<Notice> {
+        let mut out = Vec::new();
+        for (app, held) in &mut self.held {
+            if held.labels.is_empty() {
+                continue;
+            }
+            if !allowed(app) {
+                held.labels.clear();
+                continue;
+            }
+            if held
+                .last_sent
+                .is_some_and(|at| now.saturating_sub(at) < PER_APP_SECS)
+            {
+                continue;
+            }
+            let sites = held.labels.len();
+            let first: Vec<String> = held.labels.iter().take(2).cloned().collect();
+            out.push(Notice {
+                summary: copy::destinations_title(&held.name, sites),
+                body: copy::destinations_body(&first, sites),
+                app: Some(app.clone()),
+            });
+            held.labels.clear();
+            held.last_sent = Some(now);
+        }
+        // An application with nothing held and no recent notice is forgotten.
+        self.held.retain(|_, h| {
+            !h.labels.is_empty()
+                || h.last_sent
+                    .is_some_and(|at| now.saturating_sub(at) < PER_APP_SECS)
+        });
+        out
+    }
+}
+
 /// The session bus connection, made on first use; a failure is logged once.
-struct Bus {
+pub(crate) struct Bus {
     connection: Option<Connection>,
     complained: bool,
 }
 
 impl Bus {
-    fn send(&mut self, notice: &Notice) {
+    pub(crate) fn new() -> Self {
+        Bus {
+            connection: None,
+            complained: false,
+        }
+    }
+
+    pub(crate) fn send(&mut self, notice: &Notice) {
         if self.connection.is_none() {
             self.connection = crate::sources::portal::session_bus();
         }
@@ -229,8 +325,13 @@ impl Bus {
             self.complain("session bus not reachable");
             return;
         };
-        let hints: HashMap<&str, Variant<'_>> = HashMap::new();
-        let actions: Vec<&str> = Vec::new();
+        let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
+        let mut actions: Vec<&str> = Vec::new();
+        if let Some(app) = &notice.app {
+            // The action's id is `view`; the shell that shows the notice opens Barita on `x-calisto-app`.
+            actions.extend(["view", copy::VIEW_ACTION]);
+            hints.insert("x-calisto-app", Variant::from(app.as_str()));
+        }
         let result = connection.call_method(
             Some(BUS_NAME),
             BUS_PATH,
@@ -298,10 +399,7 @@ fn run(
     };
     let mut noticer = Noticer::new(stored, switches);
     let mut follower = Follower::new(publisher);
-    let mut bus = Bus {
-        connection: None,
-        complained: false,
-    };
+    let mut bus = Bus::new();
     while !shutdown.load(Ordering::Acquire) {
         let changed = follower.poll(POLL);
         let now = now_secs();
@@ -491,5 +589,82 @@ mod tests {
         };
         assert!(notice_for(&upsert, Area::Sensors).is_none());
         assert!(notice_for(&upsert, Area::Drift).is_some());
+    }
+
+    fn names(noticer: &mut DestinationNoticer, app: &str, labels: &[&str]) {
+        for label in labels {
+            noticer.push(app, "Floorp", label, true);
+        }
+    }
+
+    fn all_on(_: &str) -> bool {
+        true
+    }
+
+    #[test]
+    fn a_notice_names_the_first_two_sites_and_counts_the_rest() {
+        let mut n = DestinationNoticer::new(true);
+        names(&mut n, "a", &["x.com", "y.com", "z.com", "w.com", "v.com"]);
+        let out = n.release(1000, all_on);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].summary, "Floorp habló con 5 sitios nuevos");
+        assert_eq!(out[0].body, "x.com, y.com y 3 más");
+        assert_eq!(out[0].app.as_deref(), Some("a"));
+        names(&mut n, "b", &["x.com", "y.com"]);
+        let two = n.release(1000, all_on);
+        assert_eq!(two[0].summary, "Floorp habló con 2 sitios nuevos");
+        assert_eq!(two[0].body, "x.com y y.com");
+        names(&mut n, "c", &["x.com", "x.com"]);
+        let one = n.release(1000, all_on);
+        assert_eq!(one[0].summary, "Floorp habló con un sitio nuevo");
+        assert_eq!(one[0].body, "x.com");
+    }
+
+    #[test]
+    fn two_bursts_inside_ten_minutes_give_one_notice_and_the_second_folds_into_the_next() {
+        let mut n = DestinationNoticer::new(true);
+        names(&mut n, "a", &["x.com"]);
+        assert_eq!(n.release(1000, all_on).len(), 1);
+        names(&mut n, "a", &["y.com", "z.com"]);
+        assert!(n.release(1060, all_on).is_empty());
+        assert!(n.release(1599, all_on).is_empty());
+        let out = n.release(1600, all_on);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].body, "y.com y z.com");
+        assert!(n.release(1601, all_on).is_empty(), "nothing left to say");
+    }
+
+    #[test]
+    fn the_limit_is_per_application() {
+        let mut n = DestinationNoticer::new(true);
+        names(&mut n, "a", &["x.com"]);
+        assert_eq!(n.release(1000, all_on).len(), 1);
+        names(&mut n, "a", &["y.com"]);
+        names(&mut n, "b", &["y.com"]);
+        let out = n.release(1010, all_on);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].app.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_switch_and_the_persons_choice_silence_notices() {
+        let mut off = DestinationNoticer::new(false);
+        names(&mut off, "a", &["x.com"]);
+        assert!(off.release(1000, all_on).is_empty());
+        let mut n = DestinationNoticer::new(true);
+        n.push("a", "Floorp", "x.com", false);
+        assert!(
+            n.release(1000, all_on).is_empty(),
+            "off for this application"
+        );
+        names(&mut n, "b", &["x.com"]);
+        assert!(
+            n.release(1000, |_| false).is_empty(),
+            "turned off meanwhile"
+        );
+        assert!(
+            n.release(1001, all_on).is_empty(),
+            "and what was held is gone"
+        );
     }
 }

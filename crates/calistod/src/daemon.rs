@@ -114,25 +114,22 @@ fn check(options: &Options) -> i32 {
     }
 }
 
-fn resolved_thread(names: mpsc::Sender<Vec<(IpAddr, String)>>, running: Arc<AtomicBool>) {
+fn resolved_thread(names: &mpsc::Sender<Vec<(IpAddr, String)>>, running: &AtomicBool) {
     let mut wait = Duration::from_secs(1);
     while running.load(Ordering::Acquire) {
-        match Monitor::connect(std::path::Path::new(RESOLVED_SOCKET)) {
-            Ok(mut monitor) => {
-                wait = Duration::from_secs(1);
-                while running.load(Ordering::Acquire) {
-                    match monitor.poll() {
-                        Ok(pairs) if pairs.is_empty() => {}
-                        Ok(pairs) => {
-                            if names.send(pairs).is_err() {
-                                return;
-                            }
+        if let Ok(mut monitor) = Monitor::connect(std::path::Path::new(RESOLVED_SOCKET)) {
+            wait = Duration::from_secs(1);
+            while running.load(Ordering::Acquire) {
+                match monitor.poll() {
+                    Ok(pairs) if pairs.is_empty() => {}
+                    Ok(pairs) => {
+                        if names.send(pairs).is_err() {
+                            return;
                         }
-                        Err(_) => break,
                     }
+                    Err(_) => break,
                 }
             }
-            Err(_) => {}
         }
         // Reconnect with backoff 1 s to 30 s, checking the stop flag each second.
         for _ in 0..wait.as_secs() {
@@ -192,7 +189,7 @@ pub fn run(options: &Options) -> i32 {
         let flag = Arc::clone(&running);
         let _ = thread::Builder::new()
             .name("calistod-resolved".to_owned())
-            .spawn(move || resolved_thread(names_tx, flag));
+            .spawn(move || resolved_thread(&names_tx, &flag));
     }
     {
         let (listening, flag) = (Arc::clone(&bound), Arc::clone(&running));

@@ -15,6 +15,7 @@ use crate::flatpak::{KeyFile, effective, is_broad, is_valid_app_id, parse_keyfil
 use crate::flatpak_edit::{OverrideDoc, mode_str, validate_field};
 use crate::fsutil::{create_dir_mode, read_capped, write_atomic_mode};
 use crate::journal::{self, Record};
+use crate::net::KnownUndo;
 use crate::portal::PORTAL_TABLES;
 
 const MAX_ACTIONS: usize = 256;
@@ -27,6 +28,8 @@ const MAX_PORTAL_EFFECTS: usize = 8;
 const MAX_PORTAL_DATA_BYTES: usize = 16 * 1024;
 const MAX_PORTAL_APPS: usize = 256;
 const MAX_PORTAL_TEXT_BYTES: usize = 1024;
+/// An ack of every new destination of one application holds at most as many keys as it keeps.
+const MAX_KNOWN_KEYS: usize = 4096;
 const NEW_FILE_MODE: u32 = 0o644;
 const NEW_DIR_MODE: u32 = 0o755;
 
@@ -61,8 +64,25 @@ impl IdState {
     }
 }
 
+/// The known destinations the protocol v3 actions change. Only `calisto-session` holds them;
+/// a service without a store refuses both actions.
+pub trait KnownStore {
+    /// Is `app` a key of the `connections` area now?
+    fn knows(&self, app: &str) -> bool;
+    /// Read-only: the undo of what `action` would change, `None` when it would change nothing.
+    fn peek(&self, action: &Action) -> Option<KnownUndo>;
+    /// Marks `keys` (destination keys without their `<app>|` prefix) as known.
+    fn ack(&self, app: &str, keys: &[String]);
+    fn notify(&self, app: &str, on: Option<bool>);
+    fn revert(&self, undo: &KnownUndo);
+}
+
 /// The portal permission store. An absent id is an empty map.
 pub trait PortalStore {
+    /// The known-destination state, when this service keeps one.
+    fn known(&self) -> Option<&dyn KnownStore> {
+        None
+    }
     /// The whole id, `None` when the store has none. The default knows no data.
     ///
     /// # Errors
@@ -146,11 +166,22 @@ pub(crate) enum JEffect {
         index: usize,
         after_acked: bool,
     },
+    /// A change of the known destinations. `undo` puts it back; `on` is the new notice switch of a
+    /// `connection_notify`. `reversed` is set on the record of an undo.
+    Known {
+        undo: KnownUndo,
+        on: Option<bool>,
+        reversed: bool,
+    },
 }
 
 impl JEffect {
     /// The effects a client sees: a whole id shows one portal effect per application it held.
     pub(crate) fn wire(&self) -> Vec<Effect> {
+        if matches!(self, JEffect::Known { .. }) {
+            // The wire's effects describe files and the portal; this change is told by `status`.
+            return Vec::new();
+        }
         let JEffect::PortalId {
             table,
             id,
@@ -221,6 +252,12 @@ impl JEffect {
                 after: None,
             },
             JEffect::Drift { key, .. } => Effect::Drift { key },
+            // Never asked for: `wire` answers first.
+            JEffect::Known { undo, .. } => Effect::Drift {
+                key: match undo {
+                    KnownUndo::Ack { app, .. } | KnownUndo::Notify { app, .. } => app,
+                },
+            },
         }
     }
 
@@ -277,6 +314,11 @@ impl JEffect {
                 index,
                 after_acked: !after_acked,
             },
+            JEffect::Known { undo, on, reversed } => JEffect::Known {
+                undo,
+                on,
+                reversed: !reversed,
+            },
         }
     }
 
@@ -295,7 +337,7 @@ impl JEffect {
                 *before = None;
                 *after = None;
             }
-            JEffect::Drift { .. } => {}
+            JEffect::Drift { .. } | JEffect::Known { .. } => {}
         }
     }
 
@@ -338,6 +380,14 @@ impl JEffect {
                         .all(|state| state.as_ref().is_none_or(IdState::fits))
             }
             JEffect::Drift { key, .. } => validate_field(key).is_ok(),
+            JEffect::Known { undo, .. } => match undo {
+                KnownUndo::Ack { app, was_new } => {
+                    validate_field(app).is_ok()
+                        && was_new.len() <= MAX_KNOWN_KEYS
+                        && was_new.iter().all(|(key, _)| validate_field(key).is_ok())
+                }
+                KnownUndo::Notify { app, .. } => validate_field(app).is_ok(),
+            },
         }
     }
 }
@@ -438,8 +488,14 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 && validate_field(id).is_ok()
                 && valid_app(app, false)
         }
-        // Protocol v3 actions belong to calisto-session, not to this executor.
-        Action::ConnectionNotify { .. } | Action::DestinationAck { .. } => false,
+        Action::ConnectionNotify { app, .. } => validate_field(app).is_ok(),
+        Action::DestinationAck { app, keys } => {
+            validate_field(app).is_ok()
+                && keys.as_ref().is_none_or(|keys| {
+                    (1..=calisto_proto::MAX_ACK_KEYS).contains(&keys.len())
+                        && keys.iter().all(|key| validate_field(key).is_ok())
+                })
+        }
         Action::DriftAck { key } => validate_field(key).is_ok(),
     };
     if ok {
@@ -584,6 +640,8 @@ pub(crate) fn matches(
             before,
             after,
         } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
+        // The store reverts what is still there and leaves what left the set, so it always holds.
+        JEffect::Known { .. } => Ok(true),
         JEffect::Drift {
             key, after_acked, ..
         } => {
@@ -656,6 +714,23 @@ fn apply(
             };
             set_acked(roots, key, item, *index, acked)
         }
+        JEffect::Known { undo, on, reversed } => {
+            let store = portal.known().ok_or(Reason::InvalidTarget)?;
+            // Forward is the action itself; backward is its undo.
+            if *reversed == (side == Side::After) {
+                store.revert(undo);
+            } else {
+                match undo {
+                    KnownUndo::Ack { app, was_new } => {
+                        let keys: Vec<String> =
+                            was_new.iter().map(|(key, _)| key.clone()).collect();
+                        store.ack(app, &keys);
+                    }
+                    KnownUndo::Notify { app, .. } => store.notify(app, *on),
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -727,6 +802,7 @@ struct Planner<'a> {
     grants: BTreeMap<(String, String), Grants>,
     drift: Option<DriftSim>,
     drift_effects: Vec<JEffect>,
+    known_effects: Vec<JEffect>,
     broad: bool,
     /// Ids a batch touched, and ids it wiped whole: the two never mix in one batch.
     portal_touched: BTreeSet<(String, String)>,
@@ -743,6 +819,7 @@ impl<'a> Planner<'a> {
             grants: BTreeMap::new(),
             drift: None,
             drift_effects: Vec::new(),
+            known_effects: Vec::new(),
             broad: false,
             portal_touched: BTreeSet::new(),
             portal_wiped: BTreeSet::new(),
@@ -819,6 +896,15 @@ impl<'a> Planner<'a> {
             self.grants.insert(key.clone(), grants);
         }
         Ok(self.grants.entry(key).or_default())
+    }
+
+    /// What a v3 action would change in the known destinations; an unknown application is refused.
+    fn known_peek(&self, action: &Action, app: &str) -> Result<Option<KnownUndo>, Fail> {
+        let store = self.portal.known().ok_or(refused(Reason::InvalidTarget))?;
+        if !store.knows(app) {
+            return Err(refused(Reason::InvalidTarget));
+        }
+        Ok(store.peek(action))
     }
 
     fn drift(&mut self) -> &mut DriftSim {
@@ -952,8 +1038,25 @@ impl<'a> Planner<'a> {
                     after_acked: true,
                 });
             }
-            Action::ConnectionNotify { .. } | Action::DestinationAck { .. } => {
-                return Err(refused(Reason::InvalidTarget));
+            Action::ConnectionNotify { app, on } => {
+                let undo = self.known_peek(action, app)?;
+                if let Some(undo) = undo {
+                    self.known_effects.push(JEffect::Known {
+                        undo,
+                        on: *on,
+                        reversed: false,
+                    });
+                }
+            }
+            Action::DestinationAck { app, .. } => {
+                let undo = self.known_peek(action, app)?;
+                if let Some(undo) = undo {
+                    self.known_effects.push(JEffect::Known {
+                        undo,
+                        on: None,
+                        reversed: false,
+                    });
+                }
             }
         }
         Ok(())
@@ -1029,6 +1132,7 @@ impl<'a> Planner<'a> {
             }
         }
         effects.extend(self.drift_effects);
+        effects.extend(self.known_effects);
         let portal_effects = effects
             .iter()
             .filter(|e| matches!(e, JEffect::Portal { .. } | JEffect::PortalId { .. }))
@@ -2240,5 +2344,171 @@ mod tests {
             !f.portal.snapshot()[&("devices".into(), "camera".into())]
                 .contains_key("com.example.A")
         );
+    }
+
+    mod known {
+        use std::cell::RefCell;
+
+        use super::*;
+        use crate::net::KnownApps;
+
+        const NOW_SECS: u64 = 1_800_000_000;
+        const APP: &str = "flatpak:one.example.App";
+
+        /// Known destinations in memory, with `a` and `b` marked new for `APP`.
+        struct Known(RefCell<KnownApps>);
+
+        impl KnownStore for Known {
+            fn knows(&self, app: &str) -> bool {
+                app == APP
+            }
+            fn peek(&self, action: &Action) -> Option<KnownUndo> {
+                let mut copy = self.0.borrow().clone();
+                let undo = match action {
+                    Action::ConnectionNotify { app, on } => copy.set_notify(app, *on),
+                    Action::DestinationAck { app, keys } => copy.ack(app, keys.as_deref()),
+                    _ => return None,
+                };
+                let changed = match &undo {
+                    KnownUndo::Ack { was_new, .. } => !was_new.is_empty(),
+                    KnownUndo::Notify { app, prev, .. } => {
+                        let on = match action {
+                            Action::ConnectionNotify { on, .. } => *on,
+                            _ => None,
+                        };
+                        let _ = app;
+                        *prev != on
+                    }
+                };
+                changed.then_some(undo)
+            }
+            fn ack(&self, app: &str, keys: &[String]) {
+                self.0.borrow_mut().ack(app, Some(keys));
+            }
+            fn notify(&self, app: &str, on: Option<bool>) {
+                self.0.borrow_mut().set_notify(app, on);
+            }
+            fn revert(&self, undo: &KnownUndo) {
+                self.0.borrow_mut().apply_undo(undo);
+            }
+        }
+
+        struct WithKnown<'a>(&'a FakePortal, Option<&'a Known>);
+
+        impl PortalStore for WithKnown<'_> {
+            fn known(&self) -> Option<&dyn KnownStore> {
+                self.1.map(|k| k as &dyn KnownStore)
+            }
+            fn lookup(&self, t: &str, i: &str) -> Result<BTreeMap<String, Vec<String>>, Reason> {
+                self.0.lookup(t, i)
+            }
+            fn set(&self, t: &str, i: &str, a: &str, v: &[String]) -> Result<(), Reason> {
+                self.0.set(t, i, a, v)
+            }
+            fn delete(&self, t: &str, i: &str, a: &str) -> Result<(), Reason> {
+                self.0.delete(t, i, a)
+            }
+        }
+
+        fn known() -> Known {
+            let mut apps = KnownApps::new(0);
+            apps.observe(APP, "a", NOW_SECS);
+            apps.observe(APP, "b", NOW_SECS);
+            Known(RefCell::new(apps))
+        }
+
+        fn ack(keys: Option<&[&str]>) -> Action {
+            Action::DestinationAck {
+                app: APP.to_owned(),
+                keys: keys.map(|k| k.iter().map(|k| (*k).to_owned()).collect()),
+            }
+        }
+
+        fn notify(on: Option<bool>) -> Action {
+            Action::ConnectionNotify {
+                app: APP.to_owned(),
+                on,
+            }
+        }
+
+        #[test]
+        fn an_ack_and_a_notify_are_journaled_dry_runnable_and_undone() {
+            let f = Fixture::new("known");
+            let known = known();
+            let portal = WithKnown(&f.portal, Some(&known));
+            let new_count = || known.0.borrow().new_count(APP, NOW_SECS);
+            assert_eq!(new_count(), 2);
+
+            let dry = run(&[ack(Some(&["a"]))], true, &f.roots, &portal, NOW);
+            assert_eq!(
+                (dry.status, dry.dry_run),
+                (ResultStatus::Applied, true),
+                "{dry:?}"
+            );
+            assert_eq!(new_count(), 2, "a dry run touches nothing");
+            assert!(crate::journal::list(&f.roots).is_empty());
+
+            let done = run(
+                &[ack(Some(&["a"])), notify(Some(false))],
+                false,
+                &f.roots,
+                &portal,
+                NOW,
+            );
+            assert_eq!(done.status, ResultStatus::Applied, "{done:?}");
+            assert_eq!(new_count(), 1);
+            assert_eq!(known.0.borrow().notify_choice(APP), Some(false));
+            let id = done.undo_id.unwrap();
+
+            let undone = journal::undo(&id, &f.roots, &portal, NOW);
+            assert_eq!(undone.status, ResultStatus::Applied, "{undone:?}");
+            assert_eq!(new_count(), 2);
+            assert_eq!(known.0.borrow().notify_choice(APP), None);
+            // The undo is a record too, and undoing it applies the change again.
+            let redone = journal::undo(&undone.undo_id.unwrap(), &f.roots, &portal, NOW);
+            assert_eq!(redone.status, ResultStatus::Applied, "{redone:?}");
+            assert_eq!(new_count(), 1);
+            assert_eq!(known.0.borrow().notify_choice(APP), Some(false));
+        }
+
+        #[test]
+        fn a_change_that_changes_nothing_is_already_and_leaves_no_record() {
+            let f = Fixture::new("known");
+            let known = known();
+            let portal = WithKnown(&f.portal, Some(&known));
+            let r = run(
+                &[notify(None), ack(Some(&["zzz"]))],
+                false,
+                &f.roots,
+                &portal,
+                NOW,
+            );
+            assert_eq!(r.status, ResultStatus::Already, "{r:?}");
+            assert!(crate::journal::list(&f.roots).is_empty());
+        }
+
+        #[test]
+        fn an_unknown_application_or_no_store_is_refused() {
+            let f = Fixture::new("known");
+            let known = known();
+            let other = Action::ConnectionNotify {
+                app: "flatpak:nope".to_owned(),
+                on: Some(true),
+            };
+            let with = WithKnown(&f.portal, Some(&known));
+            let r = run(&[other], false, &f.roots, &with, NOW);
+            assert_eq!(
+                (r.status, r.reason),
+                (ResultStatus::Refused, Some(Reason::InvalidTarget))
+            );
+            let without = WithKnown(&f.portal, None);
+            let r = run(&[notify(Some(true))], false, &f.roots, &without, NOW);
+            assert_eq!(
+                (r.status, r.reason),
+                (ResultStatus::Refused, Some(Reason::InvalidTarget))
+            );
+            let empty = run(&[ack(Some(&[]))], false, &f.roots, &with, NOW);
+            assert_eq!(empty.reason, Some(Reason::InvalidTarget));
+        }
     }
 }

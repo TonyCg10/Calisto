@@ -234,7 +234,7 @@ impl Memory {
             .iter()
             .filter(|(k, _)| app.is_none_or(|a| k.0 == a))
             .collect();
-        rows.sort_by(|a, b| (b.1.last, b.1.seq).cmp(&(a.1.last, a.1.seq)));
+        rows.sort_by_key(|row| std::cmp::Reverse((row.1.last, row.1.seq)));
         rows.into_iter()
             .map(|((app, host, port, proto), e)| DestinationItem {
                 key: format!("{app}|{host}:{port}/{}", proto_word(*proto)),

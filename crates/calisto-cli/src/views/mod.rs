@@ -1,5 +1,6 @@
 //! Spanish views of each area: plain-text tables, relative times and optional colour.
 
+mod connections;
 mod drift;
 mod flatpak;
 mod journal;
@@ -22,6 +23,9 @@ use crate::copy;
 
 pub use status::{StatusParts, render_status};
 
+pub use connections::{
+    Query as ConnectionsQuery, REASON_CALISTOD_DOWN, RunError, down_text, run_connections,
+};
 pub use drift::render as render_drift;
 pub use flatpak::render as render_flatpak;
 pub use journal::render as render_journal;

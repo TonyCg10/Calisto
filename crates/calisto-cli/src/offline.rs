@@ -16,7 +16,7 @@ use crate::copy;
 use crate::views::{StatusParts, decode};
 
 const MAX_DRIFT_BYTES: u64 = 4 * 1024 * 1024;
-const AREAS: [Area; 7] = [
+const AREAS: [Area; 8] = [
     Area::Vulnerabilities,
     Area::Services,
     Area::Listeners,
@@ -24,6 +24,7 @@ const AREAS: [Area; 7] = [
     Area::Permissions,
     Area::Drift,
     Area::Reviews,
+    Area::Connections,
 ];
 
 /// The user's roots with actions on: the command line reads and undoes with the service stopped.
@@ -83,7 +84,9 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
             Ok(values(&calisto_core::list_journal(&roots)))
         }
         // Served by calistod through calisto-session; not read in this process.
-        Area::Connections | Area::Destinations => Err("calistod is not running".to_owned()),
+        Area::Connections | Area::Destinations => {
+            Err(crate::views::REASON_CALISTOD_DOWN.to_owned())
+        }
     }
 }
 

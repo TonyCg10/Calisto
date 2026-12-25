@@ -301,9 +301,14 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
     let version = request.version;
     let reply = match request.request {
         Request::Hello => ask(tx, |reply| Command::Hello { version, reply }),
-        Request::Get { area, .. } => ask(tx, |reply| Command::Get { area, reply }),
-        Request::Subscribe { areas, .. } => {
-            subscribe(stream, tx, version, areas);
+        Request::Get { area, app } => ask(tx, |reply| Command::Get {
+            area,
+            version,
+            app,
+            reply,
+        }),
+        Request::Subscribe { areas, app } => {
+            subscribe(stream, tx, version, areas, app);
             return;
         }
         request @ (Request::Act { .. } | Request::Undo { .. }) => {
@@ -330,6 +335,7 @@ fn subscribe(
     tx: &Sender<Command>,
     version: u32,
     areas: Vec<calisto_proto::Area>,
+    app: Option<String>,
 ) {
     let Ok(writer_stream) = stream.try_clone() else {
         return;
@@ -346,6 +352,7 @@ fn subscribe(
                 id,
                 version,
                 areas,
+                app,
                 queue,
             })
             .is_err()

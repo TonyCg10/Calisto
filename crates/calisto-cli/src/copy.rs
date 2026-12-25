@@ -15,6 +15,7 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   vulns                  vulnerabilidades de los paquetes instalados
   services               servicios en marcha
   listeners              puertos a la escucha
+  connections            con quién habla cada aplicación; --app APP, --new
   sensors                micrófono, cámara y pantalla en uso
   permissions            permisos concedidos a las aplicaciones
   drift                  cambios respecto a la línea base
@@ -34,6 +35,8 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
 
 Opciones:
   --all                  muestra también lo que no es amplio ni arranca al inicio
+  --app CLAVE|NOMBRE     todos los destinos de una aplicación (solo connections)
+  --new                  solo los destinos nuevos (solo connections)
   --json                 imprime cada mensaje del servicio tal como llegó
   --config RUTA          archivo de configuración (solo check-config)";
 
@@ -98,8 +101,7 @@ pub const NONE_CELL: &str = "-";
 pub const OWN_ONLY_FOOTER: &str = "Solo se identifican tus procesos; el resto llega con calistod";
 pub const ORPHAN_HEADING: &str = "Ajustes de aplicaciones no instaladas";
 pub const BROAD_MARK: &str = "amplio";
-pub const STATUS_FOOTER: &str =
-    "Detalle: calisto vulns | sensors | permissions | reviews | listeners | services | drift";
+pub const STATUS_FOOTER: &str = "Detalle: calisto vulns | sensors | permissions | reviews | listeners | connections | services | drift";
 
 pub const EMPTY_VULNS: &str = "Ningún paquete instalado tiene un fallo conocido.";
 pub const EMPTY_SENSORS: &str = "Nada usa la cámara, el micrófono ni la pantalla.";
@@ -170,6 +172,153 @@ pub fn status_reviews(never: u32, total: usize) -> String {
         (0, n) => format!("{n} paquetes, todos revisados"),
         (never, total) => format!("{never} de {total} paquetes sin revisar"),
     }
+}
+
+// ---- connections ----
+
+pub const LABEL_CONNECTIONS: &str = "Conexiones";
+pub const START_CALISTOD: &str = "sudo systemctl enable --now calistod";
+pub const DISABLED_FILE: &str = "/etc/calisto/disabled";
+pub const EMPTY_CONNECTIONS: &str = "\
+Todavía no hay conexiones.
+calistod acaba de arrancar. Las conexiones aparecen aquí en cuanto una aplicación abre la primera.";
+pub const NO_NEW_DESTINATIONS: &str = "Ningún destino nuevo.";
+pub const CONNECTIONS_DOWN_ABSENT: &str = "\
+Falta el servicio de sistema de Calisto.
+Las conexiones las ve calistod, que corre aparte con permisos del sistema. Las demás áreas no lo necesitan. Para arrancarlo:";
+pub const CONNECTIONS_DOWN_DISABLED: &str = "\
+La vista de red está desactivada.
+El interruptor de emergencia está puesto: calistod no mira nada. Para volver a activarla, borra este archivo y reinicia el servicio:";
+pub const CONNECTIONS_DOWN_REFUSED: &str = "\
+Esta sesión no puede ver las conexiones.
+Calisto solo las enseña a quien está sentado delante del equipo: una sesión local y activa. Por SSH o con la sesión bloqueada no responde.";
+pub const CONNECTIONS_DOWN_OLD: &str = "\
+Este calisto-session no conoce las conexiones.
+Es anterior a la versión 0.4 del protocolo; actualiza Calisto y reinicia el servicio.";
+pub const CONNECTIONS_NO_KERNEL: &str =
+    "La red funciona igual: Calisto solo mira. Las demás áreas siguen funcionando.";
+pub const STATUS_CONNECTIONS_ABSENT: &str =
+    "calistod no está en marcha: sudo systemctl enable --now calistod";
+pub const STATUS_CONNECTIONS_DISABLED: &str = "desactivadas (interruptor de emergencia)";
+pub const STATUS_CONNECTIONS_REFUSED: &str = "calistod no deja ver las conexiones a esta sesión";
+pub const STATUS_CONNECTIONS_STARTING: &str = "calistod está arrancando";
+pub const STATUS_CONNECTIONS_OLD: &str = "este calisto-session no las conoce; actualízalo";
+
+pub fn connections_unreadable(reason: &str) -> String {
+    format!("No se pueden leer las conexiones.\nCalisto dice: {reason}\n{CONNECTIONS_NO_KERNEL}")
+}
+
+pub fn apps_count(n: usize) -> String {
+    if n == 1 {
+        "1 aplicación".to_owned()
+    } else {
+        format!("{n} aplicaciones")
+    }
+}
+
+pub fn destinations_count(n: u64) -> String {
+    if n == 1 {
+        "1 destino".to_owned()
+    } else {
+        format!("{n} destinos")
+    }
+}
+
+pub fn new_destinations_count(n: u64) -> String {
+    if n == 1 {
+        "1 nuevo".to_owned()
+    } else {
+        format!("{n} nuevos")
+    }
+}
+
+pub fn connections_summary(
+    apps: usize,
+    destinations: u64,
+    new: u64,
+    learning: Option<&str>,
+) -> String {
+    let mut text = format!(
+        "{} · {} hoy",
+        apps_count(apps),
+        destinations_count(destinations)
+    );
+    if let Some(date) = learning {
+        text.push_str(" · aprendiendo hasta el ");
+        text.push_str(date);
+    }
+    if new > 0 {
+        text.push_str(" · ");
+        text.push_str(&new_destinations_count(new));
+    }
+    text
+}
+
+pub fn status_connections(apps: u32, destinations: u32, new: u32, learning: bool) -> String {
+    let mut text = format!(
+        "{} · {} hoy",
+        apps_count(apps as usize),
+        destinations_count(u64::from(destinations))
+    );
+    if new > 0 {
+        text.push_str(" · ");
+        text.push_str(&new_destinations_count(u64::from(new)));
+    } else if learning {
+        text.push_str(" · aprendiendo");
+    }
+    text
+}
+
+pub fn new_summary(destinations: u64, apps: usize) -> String {
+    let what = if destinations == 1 {
+        "1 destino nuevo".to_owned()
+    } else {
+        format!("{destinations} destinos nuevos")
+    };
+    format!("{what} · {}", apps_count(apps))
+}
+
+pub fn app_group(name: &str, rule: &str) -> String {
+    format!("{name}  ({rule})")
+}
+
+pub fn app_group_total(name: &str, rule: &str, destinations: u64) -> String {
+    format!("{name}  ({rule}) · {}", destinations_count(destinations))
+}
+
+pub fn more_destinations(more: u64, hint: &str) -> String {
+    format!("  … y {more} más: calisto connections --app {hint}")
+}
+
+pub const NEW_MARK: &str = "nuevo";
+pub const RULE_FLATPAK: &str = "flatpak";
+pub const RULE_APP: &str = "aplicación";
+pub const RULE_USER_UNIT: &str = "servicio de usuario";
+pub const RULE_SYSTEM_UNIT: &str = "servicio del sistema";
+pub const RULE_EXE: &str = "por su ejecutable";
+
+/// The service a port names, or `TCP 631` when it names none.
+pub fn port_service(proto: Proto, port: u16) -> String {
+    match (proto, port) {
+        (Proto::Tcp, 443) => "HTTPS".to_owned(),
+        (Proto::Udp, 443) => "HTTPS (QUIC)".to_owned(),
+        (Proto::Tcp, 80) => "HTTP sin cifrar".to_owned(),
+        (_, 53) => "DNS".to_owned(),
+        (Proto::Udp, 5353) => "mDNS".to_owned(),
+        (Proto::Tcp, 22) => "SSH".to_owned(),
+        (proto, port) => format!("{} {port}", self::proto(proto)),
+    }
+}
+
+pub fn app_unknown(query: &str) -> String {
+    format!("ninguna aplicación se llama «{query}»; mira «calisto connections»")
+}
+
+pub fn app_ambiguous(query: &str, keys: &[String]) -> String {
+    format!(
+        "«{query}» coincide con varias aplicaciones; usa su clave: {}",
+        keys.join(", ")
+    )
 }
 
 pub const NO_FIX: &str = "sin arreglo";
