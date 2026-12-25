@@ -134,6 +134,7 @@ items = json.loads(sys.stdin.read())["message"]["items"]
 by_lan = [i for i in items if lan in i["addresses"] and i["port"] == 9]
 by_name = [i for i in items if i.get("name") == name and i["port"] == 9]
 print("lan item:", by_lan and by_lan[0]["app"], "| name item:", by_name and by_name[0]["app"])
+print("port 9 items:", [(i["app"], i.get("name"), i["addresses"][:2]) for i in items if i["port"] == 9])
 sys.exit(0 if by_lan and by_name else 1)' "$name" "$lan"; then
     pass "the fixture scope shows its LAN address and the name $name on port 9"
 else
