@@ -272,6 +272,9 @@ the block cannot leave them without a network.
 
 ## F8: Antivirus (0.8)
 
+**Status:** Calisto's part built on branch `f8-antivirus` (`docs/evidence/2026-12-f8.md`), not merged; protocol
+version 4 until F6's version is numbered. Barita's pages are delivery E2 in Celestina.
+
 ### Outcome
 
 New downloads and AppImage files are scanned when they arrive and the rest
@@ -279,8 +282,10 @@ in quiet hours, with no resident scanner and no file ever deleted.
 
 ### In
 
-- The on-demand, isolated user `clamd`; the watch; the quiet-hours timer and
-  its conditions; quarantine and restore; areas `scans` and `quarantine`.
+- The on-demand, isolated user `clamd`; the watch; the daily pass and its
+  conditions; the quick scan and path scans; quarantine, restore and
+  exemptions; areas `scans` and `quarantine`; the `scan` and `quarantine`
+  commands.
 
 ### Out
 

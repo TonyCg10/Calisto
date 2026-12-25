@@ -296,7 +296,7 @@ speak its newest.
 | F5 | Areas `profiles` and `appimages`; actions to create and edit a profile and to install, update and roll back an AppImage |
 | F6 | Actions on units: disable, mask, stop, with the dependent units in the dry run |
 | F7 | Network rules on the system socket, with the confirmation window; mode `enforce` |
-| F8 | Areas `scans` and `quarantine`; actions to scan, quarantine and restore |
+| F8 | Version 4 ([PROTOCOL-V4.md](PROTOCOL-V4.md)): areas `scans` and `quarantine`, requests `scan` and `scan_stop`, actions `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove`, `overview.antivirus`. The number is fixed at merge |
 
 An action's result will carry one status, in the vocabulary Celestina and
 Melibea already use: `applied`, `already`, `refused` (Calisto did not try),

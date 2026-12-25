@@ -144,6 +144,9 @@ fn details(
             out.push(av::missing_folder(&tilde(&folder.path, home)));
         }
     }
+    if engine.unwatched > 0 {
+        out.push(av::unwatched(engine.unwatched));
+    }
     if engine.old {
         let at = engine
             .signatures
@@ -298,6 +301,7 @@ mod tests {
                 daily: Some(28_221),
             },
             old: false,
+            unwatched: 0,
             watched: vec![
                 WatchedPath {
                     path: "/home/u/Descargas".to_owned(),

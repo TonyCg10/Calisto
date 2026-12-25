@@ -90,8 +90,16 @@ pub struct ScanEngineItem {
     /// Signatures older than the configured days.
     pub old: bool,
     pub watched: Vec<WatchedPath>,
+    /// Folders left unwatched past the 8192-watch cap; the daily pass still covers them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unwatched: u64,
     pub job: Option<ScanJob>,
     pub daily: ScanDaily,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl ScanEngineItem {

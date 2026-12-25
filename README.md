@@ -52,7 +52,7 @@ out again.
 | Services | What starts at boot, what listens on which port, what depends on a unit, and disabling or masking it with a warning |
 | Network | Which process connects where, a notice on a new destination, and blocking per application |
 | Vulnerabilities | A notice when an installed package has a known advisory |
-| Antivirus | ClamAV run for you: new downloads when they arrive, the rest in quiet hours, quarantine with restore |
+| Antivirus | ClamAV run for you inside bubblewrap: new downloads when they arrive, a daily pass when the machine is idle on mains, a quick scan of the places a program would hide, quarantine that moves and never deletes, restore with «No volver a avisar» (`calisto scan`, `calisto quarantine`) |
 
 Calisto reuses bubblewrap, the XDG portals, systemd, nftables, eBPF, ClamAV,
 curl, pacman and paru. [DESIGN.md](DESIGN.md) says, per area, what it integrates

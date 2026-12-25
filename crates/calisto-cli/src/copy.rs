@@ -842,6 +842,18 @@ Examen rápido: programas abiertos, lo que arranca contigo, ~/.local/bin, tus Ap
 No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Qkk).";
     /// Preview section 8.
     pub const APPIMAGE_LATER: &str = "La carpeta de AppImage llega con F5.";
+
+    /// Not in the preview: folders past the inotify cap.
+    pub fn unwatched(n: u64) -> String {
+        if n == 1 {
+            "1 carpeta sin vigilar al llegar: hay demasiadas. El repaso diario sí la mira."
+                .to_owned()
+        } else {
+            format!(
+                "{n} carpetas sin vigilar al llegar: hay demasiadas. El repaso diario sí las mira."
+            )
+        }
+    }
     /// Barita section 6, ClamAV missing.
     pub const MISSING_TITLE: &str = "ClamAV no está instalado";
     pub const MISSING_BODY: &str = "Calisto usa ClamAV para buscar virus y no lo instala por su cuenta. Con estas dos órdenes queda instalado y con las firmas al día; la vigilancia empieza sola en cuanto estén:";

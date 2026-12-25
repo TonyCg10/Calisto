@@ -387,23 +387,47 @@ age of its data.
 
 ### 6.8 Antivirus
 
-- **Engine.** A `clamd` instance of the user's own, started on demand and
-  stopped when idle, isolated read-only with no network. It reads the
-  signature database that the system's `freshclam` already maintains. A
-  resident system `clamd` would hold more than 1 GB of memory, and on-access
-  scanning with fanotify can block file opens; Calisto uses neither.
-- **On arrival.** A watch on the downloads directory and on the AppImage
-  directory scans a file once its writer closed it. Partial downloads wait.
-- **The rest.** A user timer scans the configured paths at the lowest CPU and
-  IO priority, only on mains power and while the session is idle.
+F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
+
+- **Engine.** A `clamd` of the user's own inside `calisto-session`'s reach,
+  started on the first queued file and stopped after 60 s without one. It runs
+  under `nice 19`, `ionice -c 3` and bubblewrap with every namespace unshared
+  (no network), no home, no session bus and no display socket; it sees `/usr`,
+  the signature database `/var/lib/clamav`, `/etc/clamav/certs` and its runtime
+  directory `$XDG_RUNTIME_DIR/calisto/clamd/` only. Calisto opens each file
+  itself (`O_NOFOLLOW`, regular files) and hands the descriptor over
+  `SCM_RIGHTS` with `zFILDES`; `clamd` never receives a path. Reply 4 KiB,
+  120 s per file. A dead engine restarts once per job; three failed starts make
+  the area `unavailable`. New signatures from the system's `freshclam` restart
+  it at the next job. A resident system `clamd` would hold about 1 GB, and
+  on-access scanning with fanotify can block file opens; Calisto uses neither.
+- **On arrival.** inotify on the downloads, documents and AppImage directories
+  and the folders the person adds (at most 8192 watches). Partial downloads
+  (`.part`, `.crdownload`, `.download`, `.partial`, `.tmp`, `.!qB`) wait for
+  the rename; a file is queued 2 s after its last event.
+- **Daily pass.** Once a day, the first time the machine is on mains, above
+  30 % battery and idle for 10 minutes (logind `IdleHint`, or `LockedHint`); it
+  stops when that ends and resumes from its cursor. It covers the watched
+  folders and the quick scan's places, 200 000 files and depth 32 at most,
+  `CACHEDIR.TAG` honoured, no symlink followed. Three days without a complete
+  pass give one notice.
+- **Quick scan and path scan.** The person starts them. The quick scan covers
+  the executables of their running processes outside `/usr`, what starts with
+  the session, `~/.local/bin`, AppImage files under the home and own
+  executables in `/tmp`, `/var/tmp` and `/dev/shm`. Not covered: memory and
+  `/usr`.
 - **Quarantine.** A detection moves the file to
-  `$XDG_DATA_HOME/calisto/quarantine/` with its original path, hash and
-  signature name recorded. Across filesystems Calisto copies, verifies and
-  only then removes the source. Restore moves it back. Calisto deletes
-  nothing.
+  `$XDG_DATA_HOME/calisto/quarantine/q-NNNNNN/` (`data` 0400, `record.json`
+  0600) after the journal records the move. The move refuses when the path no
+  longer names the scanned inode; across filesystems Calisto copies from the
+  scanned descriptor, verifies the SHA-256 and only then removes the source.
+  A detection in a running program or one that starts with the session is
+  reported, not moved (`held`); «Mover a cuarentena» moves it. Restore checks
+  the hash, recreates a missing directory and never overwrites: an occupied
+  path gets `name (devuelto).ext`. «No volver a avisar» adds an exemption keyed
+  by SHA-256 and signature. Calisto deletes nothing.
 
 ClamAV detects by signature and its signatures lean toward Windows malware.
-This area is last in the roadmap for that reason.
 
 ### 6.9 Drift
 
@@ -457,6 +481,7 @@ example `app-niri-sh-<n>.scope`).
 - A sandboxed launch that fails says why and offers the unsandboxed command;
   it never fails silently.
 - Quarantine is the only automatic change, and it is a move with restore.
+  `calisto quarantine restore` works with the service stopped.
 
 **Undo.** Each service keeps an append-only journal: the action, its inverse
 and its state. `calisto undo <id>` and `calisto undo --all` replay inverses.
@@ -470,7 +495,12 @@ sudo systemctl disable --now calistod
 systemctl --user disable --now calisto-session
 systemctl unmask <unit>
 rm ~/.local/share/applications/calisto-*.desktop
+mv ~/.local/share/calisto/quarantine/q-000001/data <original path>
+rm -r ~/.local/share/calisto/quarantine/q-000001
 ```
+
+The last two lines restore a quarantined file by hand and remove it for good;
+`record.json` beside `data` names the original path.
 
 ## 9. Storage
 
@@ -481,7 +511,10 @@ rm ~/.local/share/applications/calisto-*.desktop
 | `$XDG_STATE_HOME/calisto/` | Drift baselines, the AUR approval record (`aur/approvals.json`), acknowledged drift keys (`drift-acks.json`) |
 | `$XDG_STATE_HOME/calisto/journal/` | The action journal: one `j-NNNNNN.json` per change, mode 0600 in a 0700 directory, with the previous and written contents of what the change touched |
 | `$XDG_DATA_HOME/flatpak/overrides/` | Flatpak overrides: the only files outside Calisto's directories that F3 writes, one change at a time and only on request |
-| `$XDG_DATA_HOME/calisto/` | AppImage versions, quarantine |
+| `$XDG_STATE_HOME/calisto/scan/` | Antivirus state: added folders (`paths.json`), exemptions (`allow.json`, at most 1024), the daily pass cursor (`pass.json`), scan history |
+| `$XDG_DATA_HOME/calisto/quarantine/q-NNNNNN/` | A quarantined file: `data` (0400) and `record.json` (0600) in a 0700 directory |
+| `$XDG_RUNTIME_DIR/calisto/clamd/` | The engine's configuration and socket while it runs (0700) |
+| `$XDG_DATA_HOME/calisto/` | AppImage versions |
 | `$XDG_CONFIG_HOME/paru/paru.conf` | Two `[bin]` keys and `MinimumReleaseAge`, only on `calisto aur setup --write`, with a `.calisto-backup` copy; paru keeps its own clones |
 | `$XDG_RUNTIME_DIR/calisto.sock` | Session socket |
 | `/etc/calisto/calistod.toml`, `/etc/calisto/disabled` | System settings, the kill switch |
@@ -537,3 +570,16 @@ Approved by the author on 2026-12-24.
 | D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
 | D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |
 | D15 | What the session relays | `listeners` unchanged except display names; `connections` and `destinations` are built in the session from `calistod`'s raw area | Naming applications in `calistod`: it would read desktop files of the home and run `pacman` |
+| D16 | What the daily pass covers | Downloads, documents and the AppImage directory, extendable, plus the quick scan's places | The whole home: gigabytes of build trees; downloads only |
+| D17 | Scans the person starts | A quick scan and a scan of a chosen path | None |
+| D18 | Quiet hours | Once a day, the first time on mains and idle for 10 min; stop when that ends | A time window; manual only |
+| D19 | False positives | Restore offers «No volver a avisar», on by default: an exemption by SHA-256 and signature | No exemption; exemption by path |
+| D20 | Where the work runs | Inside `calisto-session`; `clamd` in bubblewrap with no home, scanning descriptors Calisto passes | systemd timer and user unit: no idle condition; `clamscan` per batch |
+| D21 | Sidebar in Barita | One entry «Antivirus», tabs Análisis and Cuarentena, the quarantine count on the entry | Two entries |
+| D22 | Notices | On a detection, and once when the daily pass is 3 days late | One per scan |
+| D23 | Restore from a notice | Never; the notice opens Barita | A button on the notice |
+| D24 | Restore onto an occupied path | `name (devuelto).ext`; the other file is untouched | Refuse |
+| D25 | Adding folders | From Barita or the command line, undoable, in Calisto's state | `config.toml` only |
+| D26 | Deleting from quarantine | Calisto does not; the person removes the directory | A delete button |
+| D27 | Idle | The Celestina shell sets logind `IdleHint`; Calisto reads logind and falls back to `LockedHint` | `LockedHint` only |
+| D28 | Programs that start with the session | A detection there is reported, not moved; «Mover a cuarentena» moves it | Moving everything on its own |

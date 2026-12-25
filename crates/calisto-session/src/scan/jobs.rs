@@ -1175,6 +1175,10 @@ impl Worker {
                 },
                 old,
                 watched,
+                unwatched: self
+                    .watcher
+                    .as_ref()
+                    .map_or(0, |w| u64::try_from(w.refused()).unwrap_or(u64::MAX)),
                 job,
                 daily: ScanDaily {
                     last: self.pass.last_complete.map(|t| rfc3339(at(t))),

@@ -48,6 +48,7 @@ Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are his
 - `job` is `null` when idle. `job.kind`: `arrival`, `daily`, `quick` or `path`. `total` is `null` while files are
   still being counted; `current` is `null` between files.
 - `daily.late`: no complete pass for the configured days.
+- `unwatched`: folders left without a watch past the 8192-watch cap; the daily pass still covers them. Absent when 0.
 - History `kind`: as `job.kind`. `scope` is a path or a word (`watched`, `quick`). `stopped`: a person or a
   condition ended the job; what was scanned counts.
 
