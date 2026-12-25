@@ -12,16 +12,16 @@ use crate::{Host, Refusal, copy, info};
 
 pub const READY: Duration = Duration::from_secs(5);
 
-/// The running proxy, once its socket exists.
+/// The running proxy, once its socket exists. `bwrap` is its box; the proxy runs inside it.
 ///
 /// # Errors
 /// The proxy did not start, exited, or its socket did not appear within [`READY`].
-pub fn start(host: &mut dyn Host, spec: &mut BoxSpec, program: &Path) -> Result<Child, Refusal> {
+pub fn start(host: &mut dyn Host, spec: &mut BoxSpec, bwrap: &Path) -> Result<Child, Refusal> {
     let identity = info::memfd(&spec.flatpak_info)
         .map_err(|e| Refusal::new(copy::host_failed(&e.to_string())))?;
     spec.proxy_flatpak_info_fd = raw(&identity);
     let mut argv = spec.proxy_argv();
-    argv[0] = OsString::from(program);
+    argv[0] = OsString::from(bwrap);
     let mut child = host
         .spawn(&argv, &[identity.as_fd()])
         .map_err(|e| Refusal::new(copy::host_failed(&format!("xdg-dbus-proxy: {e}"))))?;

@@ -195,6 +195,25 @@ fn require(program: &Path, what: &str) -> Result<(), Refusal> {
     }
 }
 
+/// The profile's program as the box will see it: under the real `$HOME` the box has its own home, so the
+/// file is looked for there; elsewhere at its host path. bwrap reports its own setup before `execvp`, so a
+/// missing program would otherwise look like the app exiting 1 rather than a box that never started.
+fn require_program(exec: &[String], home: &Path, own_home: &Path) -> Result<(), Refusal> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(program) = exec.first().map(Path::new) else {
+        return Err(Refusal::new(copy::MISMATCH));
+    };
+    let host = match program.strip_prefix(home) {
+        Ok(inside) => own_home.join(inside),
+        Err(_) => program.to_owned(),
+    };
+    fs::metadata(&host)
+        .ok()
+        .filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .map(|_| ())
+        .ok_or_else(|| Refusal::new(copy::missing_program(&program.display().to_string())))
+}
+
 /// Everything up to the box's exit code; the cleanup runs when this returns, on every path.
 fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     let profile = load(host, &args.name)?;
@@ -209,6 +228,7 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     if !profile::exec::files_within_bounds(files) {
         return Err(Refusal::new(copy::TOO_MANY_FILES));
     }
+    require_program(&profile.exec, &env.profile.home, &resolved.home)?;
     require(&env.bwrap, "bubblewrap")?;
     require(&env.proxy, "xdg-dbus-proxy")?;
 
@@ -230,7 +250,7 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
 
     cleanup.context =
         Some(host.security_context(&spec.wayland_socket, &spec.id, &spec.instance)?);
-    cleanup.proxy = Some(proxy::start(host, &mut spec, &env.proxy)?);
+    cleanup.proxy = Some(proxy::start(host, &mut spec, &env.bwrap)?);
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| env.profile.home.clone());
     let (box_args, forwarded) = docs::forward(host, &spec.id, files, &cwd, &spec.runtime_dir)?;

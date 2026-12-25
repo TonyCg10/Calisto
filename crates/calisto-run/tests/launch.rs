@@ -84,7 +84,7 @@ impl Fake {
     }
 
     fn mpv(&self) {
-        let exec = vec!["/usr/bin/mpv".to_owned(), "--".to_owned()];
+        let exec = vec!["/usr/bin/env".to_owned(), "--".to_owned()];
         let profile = default_profile("mpv.desktop", "mpv", exec, &Offered::default());
         self.write_profile("mpv", &render(&profile));
     }
@@ -186,7 +186,7 @@ fn panic_set_execs_the_entry_command() {
     let flag = fake.env.profile.state_home.join("calisto/panic");
     fs::create_dir_all(flag.parent().unwrap()).unwrap();
     fs::write(&flag, "").unwrap();
-    let command = os(&["/usr/bin/mpv", "--", "a.mkv"]);
+    let command = os(&["/usr/bin/env", "--", "a.mkv"]);
     let mut argv = os(&["mpv", "--"]);
     argv.extend(command.clone());
     assert_eq!(run(&argv, &mut fake), Outcome::ExecFailed);
@@ -263,7 +263,7 @@ fn a_failed_box_cleans_up() {
     let mut fake = Fake::new(&root);
     fake.mpv();
     fake.run = BoxRun::Fails;
-    let outcome = run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut fake);
+    let outcome = run(&os(&["mpv", "--", "/usr/bin/env", "--"]), &mut fake);
     assert_eq!(outcome, Outcome::Refused);
     assert!(
         fake.notices[0].1.starts_with("La caja no pudo arrancar"),
@@ -291,7 +291,7 @@ fn the_box_exit_code_passes_through_and_runtime_goes() {
     fake.mpv();
     fake.run = BoxRun::Runs(3, 0);
     assert_eq!(
-        run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut fake),
+        run(&os(&["mpv", "--", "/usr/bin/env", "--"]), &mut fake),
         Outcome::Exited(3)
     );
     assert!(fake.notices.is_empty());
@@ -313,12 +313,12 @@ fn two_instances_do_not_share_runtime() {
     let mut second = Fake::new(&root);
     second.run = BoxRun::Runs(0, 1500);
     let slow = std::thread::spawn(move || {
-        let outcome = run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut second);
+        let outcome = run(&os(&["mpv", "--", "/usr/bin/env", "--"]), &mut second);
         (outcome, second)
     });
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(
-        run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut first),
+        run(&os(&["mpv", "--", "/usr/bin/env", "--"]), &mut first),
         Outcome::Exited(0)
     );
     let still: Vec<PathBuf> = fs::read_dir(root.join("run/calisto"))
@@ -360,7 +360,7 @@ fn file_arguments_are_rewritten_under_doc() {
     fake.mpv();
     let video = root.join("vídeo 1.mkv");
     fs::write(&video, "x").unwrap();
-    let mut argv = os(&["mpv", "--", "/usr/bin/mpv", "--"]);
+    let mut argv = os(&["mpv", "--", "/usr/bin/env", "--"]);
     argv.push(video.clone().into_os_string());
     argv.push("https://example.org/v".into());
     assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
@@ -381,6 +381,35 @@ fn file_arguments_are_rewritten_under_doc() {
             .windows(2)
             .any(|w| w[0] == "--bind-try" && w[1] == doc),
         "doc dir not mounted"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_program_missing_from_the_box_is_refused() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    // Under `$HOME` the box has its own home: the program is looked for there, not in the real home.
+    let inside = fake.env.profile.home.join("bin/app");
+    fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    fs::write(&inside, "").unwrap();
+    let profile = default_profile(
+        "app.desktop",
+        "app",
+        vec![inside.display().to_string()],
+        &Offered::default(),
+    );
+    fake.write_profile("app", &render(&profile));
+    let outcome = run(
+        &[OsString::from("app"), "--".into(), inside.into_os_string()],
+        &mut fake,
+    );
+    assert_eq!(outcome, Outcome::Refused);
+    assert!(fake.spawned.is_empty());
+    assert!(
+        fake.notices[0].1.starts_with("No se encontró el programa"),
+        "{}",
+        fake.notices[0].1
     );
     fs::remove_dir_all(root).unwrap();
 }

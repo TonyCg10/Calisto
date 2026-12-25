@@ -1,0 +1,311 @@
+//! Spec 12 exit tests: the probe in a real bwrap box sees only its paths, has no network and no user
+//! namespaces; with `CALISTO_WAYLAND_TEST=1` its Wayland socket hides the seven privileged globals; the
+//! panic flag makes `calisto-run` exec the entry's own command. Skipped (and said) without bwrap.
+
+use std::any::Any;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::net::TcpListener;
+use std::os::fd::BorrowedFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use calisto_core::profile::{Env, Offered, default_profile, render};
+use calisto_proto::PathMode;
+use calisto_run::real::RealHost;
+use calisto_run::{Choice, Host, Outcome, Refusal, RunEnv, run};
+
+const HIDDEN: [&str; 7] = [
+    "zwlr_screencopy_manager_v1",
+    "ext_image_copy_capture_manager_v1",
+    "zwlr_data_control_manager_v1",
+    "ext_data_control_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
+    "zwp_virtual_keyboard_manager_v1",
+    "zwlr_layer_shell_v1",
+];
+
+fn wayland_test() -> bool {
+    std::env::var_os("CALISTO_WAYLAND_TEST").is_some_and(|v| v == "1")
+}
+
+/// `target/<profile>/examples/calisto-probe`, built by `cargo test` with the other examples.
+fn probe_binary() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples/calisto-probe")
+}
+
+fn usable_bwrap() -> bool {
+    Command::new("/usr/bin/bwrap")
+        .args([
+            "--unshare-user",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/lib",
+            "/lib64",
+            "--",
+            "/usr/bin/true",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+        && Path::new("/usr/bin/xdg-dbus-proxy").is_file()
+}
+
+/// The real host without a scope or a notice; without `CALISTO_WAYLAND_TEST` the Wayland socket is a
+/// bare listener no compositor serves.
+struct Exit {
+    real: RealHost,
+    refused: Option<String>,
+}
+
+impl Host for Exit {
+    fn env(&self) -> &RunEnv {
+        self.real.env()
+    }
+    fn exec(&mut self, argv: &[OsString]) -> io::Error {
+        self.real.exec(argv)
+    }
+    fn start_scope(&mut self, _: &str) -> Result<(), String> {
+        Err("no scope in tests".into())
+    }
+    fn security_context(
+        &mut self,
+        socket: &Path,
+        id: &str,
+        instance: &str,
+    ) -> Result<Box<dyn Any>, Refusal> {
+        if wayland_test() {
+            return self.real.security_context(socket, id, instance);
+        }
+        UnixListener::bind(socket)
+            .map(|l| Box::new(l) as Box<dyn Any>)
+            .map_err(|e| Refusal::new(e.to_string()))
+    }
+    fn add_documents(&mut self, _: &str, _: &[PathBuf]) -> Result<Vec<String>, String> {
+        Err("no documents in tests".into())
+    }
+    fn spawn(&mut self, argv: &[OsString], keep: &[BorrowedFd<'_>]) -> io::Result<Child> {
+        self.real.spawn(argv, keep)
+    }
+    fn notify(&mut self, _: &str, body: &str, _: &str) -> Choice {
+        self.refused = Some(body.to_owned());
+        Choice::Dismissed
+    }
+    fn say(&mut self, _: &str) {}
+}
+
+struct Setup {
+    root: PathBuf,
+    host: Exit,
+    probe_home: PathBuf,
+    granted: PathBuf,
+    sibling: PathBuf,
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn setup(tag: &str, network: bool) -> Setup {
+    let root = std::env::temp_dir().join(format!("calisto-exit-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let runtime = root.join("run");
+    let granted = root.join("data/granted");
+    let sibling = root.join("data/sibling");
+    for dir in [&home, &runtime, &granted, &sibling] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(granted.join("granted.txt"), "yes").unwrap();
+    fs::write(sibling.join("secret.txt"), "no").unwrap();
+    let mut env = Env::new(&home, &runtime);
+    if let Some(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        .ok()
+        .and_then(|a| a.strip_prefix("unix:path=").map(PathBuf::from))
+    {
+        env.session_bus = bus;
+    }
+    let probe_home = env.profile_home("org.calisto.run.probe");
+    fs::create_dir_all(&probe_home).unwrap();
+    let probe = probe_home.join("calisto-probe");
+    fs::copy(probe_binary(), &probe).expect("the calisto-probe example is built by cargo test");
+    let mut profile = default_profile(
+        "probe.desktop",
+        "probe",
+        // The box sees its own home at the real `$HOME`, so the program's path is the inside one.
+        vec![home.join("calisto-probe").display().to_string()],
+        &Offered::default(),
+    );
+    profile.values.network = network;
+    profile
+        .paths
+        .insert(granted.display().to_string(), PathMode::Ro);
+    let profiles = env.config_home.join("calisto/profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    fs::write(profiles.join("probe.toml"), render(&profile)).unwrap();
+    let run_env = RunEnv {
+        profile: env,
+        bwrap: PathBuf::from("/usr/bin/bwrap"),
+        proxy: PathBuf::from("/usr/bin/xdg-dbus-proxy"),
+    };
+    Setup {
+        host: Exit {
+            real: RealHost::new(run_env),
+            refused: None,
+        },
+        root,
+        probe_home,
+        granted,
+        sibling,
+    }
+}
+
+/// Runs the probe in its box with `args`; returns its report.
+fn probe(setup: &mut Setup, args: &[&str]) -> String {
+    let report = setup.probe_home.join("report.txt");
+    let _ = fs::remove_file(&report);
+    let mut argv: Vec<OsString> = vec![
+        "probe".into(),
+        "--".into(),
+        setup
+            .host
+            .env()
+            .profile
+            .home
+            .join("calisto-probe")
+            .into_os_string(),
+    ];
+    argv.extend(args.iter().map(OsString::from));
+    let outcome = run(&argv, &mut setup.host);
+    assert_eq!(
+        outcome,
+        Outcome::Exited(0),
+        "refused: {:?}",
+        setup.host.refused
+    );
+    fs::read_to_string(&report).unwrap_or_default()
+}
+
+fn ready() -> bool {
+    if usable_bwrap() {
+        return true;
+    }
+    eprintln!("skipped: bwrap with user namespaces or xdg-dbus-proxy is not available here");
+    false
+}
+
+#[test]
+fn the_box_sees_its_paths_only() {
+    if !ready() {
+        return;
+    }
+    let mut s = setup("paths", false);
+    let real_home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    let (granted, sibling, own) = (
+        s.granted.display().to_string(),
+        s.sibling.display().to_string(),
+        s.host.env().profile.home.display().to_string(),
+    );
+    let report = probe(&mut s, &["ls", &granted, &sibling, &real_home, &own]);
+    assert!(report.contains(&format!("ls {granted} ok 1")), "{report}");
+    assert!(report.contains(&format!("ls {sibling} denied")), "{report}");
+    assert!(
+        report.contains(&format!("ls {real_home} denied"))
+            || !Path::new(&real_home).starts_with("/home"),
+        "{report}"
+    );
+    assert!(report.contains(&format!("ls {own} ok")), "{report}");
+    assert!(
+        !s.host
+            .env()
+            .profile
+            .runtime_dir
+            .join("calisto")
+            .read_dir()
+            .unwrap()
+            .any(|_| true),
+        "runtime left"
+    );
+}
+
+#[test]
+fn without_network_nothing_connects() {
+    if !ready() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = listener.local_addr().unwrap().to_string();
+    let mut s = setup("net", false);
+    let report = probe(&mut s, &["tcp", &local, "192.0.2.1:80"]);
+    assert!(report.contains(&format!("tcp {local} failed")), "{report}");
+    assert!(report.contains("tcp 192.0.2.1:80 failed"), "{report}");
+    assert!(!report.contains("connected"), "{report}");
+}
+
+#[test]
+fn nested_user_namespaces_fail() {
+    if !ready() {
+        return;
+    }
+    let mut s = setup("userns", false);
+    let report = probe(&mut s, &["userns"]);
+    assert_eq!(report.trim(), "userns refused");
+}
+
+#[test]
+fn the_wayland_socket_hides_privileged_globals() {
+    if !wayland_test() {
+        eprintln!(
+            "skipped: set CALISTO_WAYLAND_TEST=1 under a compositor with wp_security_context_v1"
+        );
+        return;
+    }
+    if !ready() {
+        return;
+    }
+    let mut s = setup("wayland", false);
+    let report = probe(&mut s, &["wayland"]);
+    assert!(report.contains("global wl_compositor"), "{report}");
+    for hidden in HIDDEN {
+        assert!(
+            !report.contains(&format!("global {hidden}\n"))
+                && !report.ends_with(&format!("global {hidden}")),
+            "{hidden} visible: {report}"
+        );
+    }
+}
+
+#[test]
+fn panic_makes_calisto_run_exec_the_entry_command() {
+    let root = std::env::temp_dir().join(format!("calisto-exit-{}-panic", std::process::id()));
+    let state = root.join("state");
+    fs::create_dir_all(state.join("calisto")).unwrap();
+    fs::write(state.join("calisto/panic"), "").unwrap();
+    let marker = root.join("ran");
+    let status = Command::new(env!("CARGO_BIN_EXE_calisto-run"))
+        .args(["mpv", "--", "/usr/bin/touch"])
+        .arg(&marker)
+        .env("HOME", &root)
+        .env("XDG_RUNTIME_DIR", &root)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_CONFIG_HOME", root.join("no-config"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(marker.exists(), "the entry's own command did not run");
+    fs::remove_dir_all(root).unwrap();
+}

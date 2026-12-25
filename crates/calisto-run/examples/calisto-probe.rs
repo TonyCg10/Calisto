@@ -1,0 +1,83 @@
+//! Test fixture for `calisto-run`'s exit tests: runs inside a real box and reports what it can reach.
+//! `ls DIR…` lists and reads, `tcp ADDR…` connects, `userns` tries a user namespace, `wayland` lists globals.
+//! Lines go to `$HOME/report.txt` (the profile's own home), which the test reads from outside.
+
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::io::Write;
+use std::net::{SocketAddr, TcpStream};
+use std::process::Command;
+use std::time::Duration;
+
+fn main() {
+    let lines = report();
+    let path = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("report.txt"));
+    if let Some(Ok(mut file)) = path.map(|p| OpenOptions::new().create(true).append(true).open(p)) {
+        let _ = file.write_all(lines.join("\n").as_bytes());
+    }
+}
+
+fn report() -> Vec<String> {
+    let mut out = Vec::new();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((mode, rest)) = args.split_first() else {
+        out.push("usage".into());
+        return out;
+    };
+    match mode.as_str() {
+        "ls" => {
+            for dir in rest {
+                match fs::read_dir(dir) {
+                    Ok(entries) => {
+                        let mut read = 0;
+                        for entry in entries.flatten() {
+                            let mut text = String::new();
+                            if fs::File::open(entry.path())
+                                .and_then(|mut f| f.read_to_string(&mut text))
+                                .is_ok()
+                            {
+                                read += 1;
+                            }
+                        }
+                        out.push(format!("ls {dir} ok {read}"));
+                    }
+                    Err(e) => out.push(format!("ls {dir} denied {}", e.kind())),
+                }
+            }
+        }
+        "tcp" => {
+            for addr in rest {
+                let result = addr
+                    .parse::<SocketAddr>()
+                    .map_err(|e| e.to_string())
+                    .and_then(|a| {
+                        TcpStream::connect_timeout(&a, Duration::from_secs(2))
+                            .map_err(|e| e.kind().to_string())
+                    });
+                match result {
+                    Ok(_) => out.push(format!("tcp {addr} connected")),
+                    Err(e) => out.push(format!("tcp {addr} failed {e}")),
+                }
+            }
+        }
+        "userns" => {
+            let status = Command::new("/usr/bin/unshare")
+                .args(["--user", "/usr/bin/true"])
+                .status();
+            match status {
+                Ok(s) if s.success() => out.push(format!("userns created")),
+                Ok(_) | Err(_) => out.push(format!("userns refused")),
+            }
+        }
+        "wayland" => match calisto_run::secctx::globals() {
+            Ok(globals) => {
+                for (interface, _) in globals {
+                    out.push(format!("global {interface}"));
+                }
+            }
+            Err(e) => out.push(format!("wayland failed {}", e.reason)),
+        },
+        _ => out.push("usage".into()),
+    }
+    out
+}

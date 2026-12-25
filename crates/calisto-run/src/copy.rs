@@ -33,6 +33,11 @@ pub fn missing_tool(what: &str, path: &str) -> String {
 }
 
 #[must_use]
+pub fn missing_program(path: &str) -> String {
+    format!("No se encontró el programa {path} dentro de la caja.")
+}
+
+#[must_use]
 pub fn document_refused(file: &str) -> String {
     format!("No se pudo compartir «{file}» con la aplicación.")
 }
