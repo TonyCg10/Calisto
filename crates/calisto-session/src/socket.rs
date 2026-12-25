@@ -317,6 +317,8 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
                 .ok()
                 .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
         }
+        // C4 routes these to the scan jobs.
+        Request::Scan { .. } | Request::ScanStop => None,
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(

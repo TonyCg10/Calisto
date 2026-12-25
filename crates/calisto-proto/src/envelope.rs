@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS,
-    ProtocolError, SUPPORTED_VERSIONS,
+    Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_PATH_BYTES, MAX_REQUEST_BYTES,
+    MAX_SUBSCRIBE_AREAS, ProtocolError, SUPPORTED_VERSIONS, ScanWhat,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +33,14 @@ pub enum Request {
     Undo {
         id: String,
     },
+    /// Protocol v4: queue a scan; `path` only with `what: path`.
+    Scan {
+        what: ScanWhat,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    /// Protocol v4: stop the running job.
+    ScanStop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,6 +78,11 @@ enum RawRequest {
     Undo {
         id: String,
     },
+    Scan {
+        what: ScanWhat,
+        path: Option<String>,
+    },
+    ScanStop {},
 }
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
@@ -108,6 +121,46 @@ fn check_app(app: Option<&str>, areas: &[Area], version: u32) -> Result<(), Prot
     Ok(())
 }
 
+/// `q-` and six digits.
+fn is_quarantine_id(id: &str) -> bool {
+    id.strip_prefix("q-")
+        .is_some_and(|n| n.len() == 6 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn check_path(path: &str) -> Result<(), ProtocolError> {
+    if path.is_empty() || path.len() > MAX_PATH_BYTES || path.contains('\0') {
+        return Err(invalid(
+            "path is empty, longer than 4096 bytes or holds NUL",
+        ));
+    }
+    Ok(())
+}
+
+fn check_v4_action(action: &Action) -> Result<(), ProtocolError> {
+    match action {
+        Action::QuarantineRestore { id, .. } | Action::QuarantineMove { id } => {
+            if !is_quarantine_id(id) {
+                return Err(invalid("id is not a quarantine id (q-NNNNNN)"));
+            }
+        }
+        Action::ScanAllowRevoke { sha256, signature } => {
+            if sha256.len() != 64
+                || !sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(invalid("sha256 is 64 lowercase hex digits"));
+            }
+            if signature.is_empty() || signature.len() > crate::MAX_TEXT_UNITS {
+                return Err(invalid("signature is empty or too long"));
+            }
+        }
+        Action::ScanPathAdd { path } | Action::ScanPathRemove { path } => check_path(path)?,
+        _ => {}
+    }
+    Ok(())
+}
+
 fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> {
     for action in actions {
         if action.kind().min_version() > version {
@@ -123,6 +176,7 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
         {
             return Err(invalid("destination_ack takes one to 64 keys"));
         }
+        check_v4_action(action)?;
     }
     Ok(())
 }
@@ -188,6 +242,24 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             }
             Request::Undo { id }
         }
+        RawRequest::Scan { what, path } => {
+            if version < 4 {
+                return Err(invalid("scan needs protocol version 4"));
+            }
+            match (what, &path) {
+                (ScanWhat::Path, Some(p)) => check_path(p)?,
+                (ScanWhat::Path, None) => return Err(invalid("scan path needs a path")),
+                (_, Some(_)) => return Err(invalid("path is valid only with what path")),
+                (_, None) => {}
+            }
+            Request::Scan { what, path }
+        }
+        RawRequest::ScanStop {} => {
+            if version < 4 {
+                return Err(invalid("scan_stop needs protocol version 4"));
+            }
+            Request::ScanStop
+        }
     };
     Ok(RequestEnvelope { version, request })
 }
@@ -212,7 +284,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
     }
 
     #[test]

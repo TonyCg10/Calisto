@@ -18,6 +18,8 @@ pub mod pipewire;
 pub mod portal;
 pub mod procnet;
 pub mod protected;
+pub mod quarantine;
+pub mod scan;
 pub mod store;
 pub mod time;
 pub mod units;
@@ -29,8 +31,8 @@ pub use child::{
     ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output, run_child_with_input,
 };
 pub use config::{
-    ActionsConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig, SensorConfig,
-    VulnConfig, load_config, parse_config,
+    ActionsConfig, AvConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig,
+    SensorConfig, VulnConfig, load_config, parse_config,
 };
 pub use drift::{
     Baseline, Observed, Stored, acks_path, advance, diff, expire, listener_key, merge, merge_acked,

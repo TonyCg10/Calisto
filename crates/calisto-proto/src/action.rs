@@ -1,8 +1,8 @@
-//! Actions of protocols v2 and v3 (`act`), their results and effects.
+//! Actions of protocols v2 to v4 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Bus, BusPolicy, EntryMode, Permission};
+use crate::{AllowEntry, Bus, BusPolicy, EntryMode, Permission};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,10 +27,20 @@ pub enum ActionKind {
     ConnectionNotify,
     /// Protocol v3.
     DestinationAck,
+    /// Protocol v4.
+    QuarantineRestore,
+    /// Protocol v4.
+    QuarantineMove,
+    /// Protocol v4.
+    ScanAllowRevoke,
+    /// Protocol v4.
+    ScanPathAdd,
+    /// Protocol v4.
+    ScanPathRemove,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 9] = [
+    pub const ALL: [ActionKind; 14] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -40,12 +50,22 @@ impl ActionKind {
         ActionKind::DriftAck,
         ActionKind::ConnectionNotify,
         ActionKind::DestinationAck,
+        ActionKind::QuarantineRestore,
+        ActionKind::QuarantineMove,
+        ActionKind::ScanAllowRevoke,
+        ActionKind::ScanPathAdd,
+        ActionKind::ScanPathRemove,
     ];
 
     /// The first protocol version that accepts the kind.
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
+            ActionKind::QuarantineRestore
+            | ActionKind::QuarantineMove
+            | ActionKind::ScanAllowRevoke
+            | ActionKind::ScanPathAdd
+            | ActionKind::ScanPathRemove => 4,
             ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
             _ => 2,
         }
@@ -101,6 +121,28 @@ pub enum Action {
         app: String,
         keys: Option<Vec<String>>,
     },
+    /// Protocol v4: `id` is `q-NNNNNN`; `allow` also exempts the file's hash and signature.
+    QuarantineRestore {
+        id: String,
+        allow: bool,
+    },
+    /// Protocol v4: moves a `held` item into quarantine.
+    QuarantineMove {
+        id: String,
+    },
+    /// Protocol v4: `sha256` is 64 lowercase hex digits.
+    ScanAllowRevoke {
+        sha256: String,
+        signature: String,
+    },
+    /// Protocol v4: a directory under the home.
+    ScanPathAdd {
+        path: String,
+    },
+    /// Protocol v4.
+    ScanPathRemove {
+        path: String,
+    },
 }
 
 impl Action {
@@ -116,6 +158,11 @@ impl Action {
             Action::DriftAck { .. } => ActionKind::DriftAck,
             Action::ConnectionNotify { .. } => ActionKind::ConnectionNotify,
             Action::DestinationAck { .. } => ActionKind::DestinationAck,
+            Action::QuarantineRestore { .. } => ActionKind::QuarantineRestore,
+            Action::QuarantineMove { .. } => ActionKind::QuarantineMove,
+            Action::ScanAllowRevoke { .. } => ActionKind::ScanAllowRevoke,
+            Action::ScanPathAdd { .. } => ActionKind::ScanPathAdd,
+            Action::ScanPathRemove { .. } => ActionKind::ScanPathRemove,
         }
     }
 }
@@ -140,6 +187,8 @@ pub enum Reason {
     ChangedSince,
     Io,
     Bus,
+    /// Protocol v4: a scan is already queued or running.
+    Busy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +216,25 @@ pub enum Effect {
     },
     Drift {
         key: String,
+    },
+    /// Protocol v4: a file moved into quarantine or back (`from` and `to` are paths).
+    Quarantine {
+        id: String,
+        from: String,
+        to: String,
+    },
+    /// Protocol v4: an exemption added (`before` null) or revoked (`after` null).
+    ScanAllow {
+        sha256: String,
+        signature: String,
+        before: Option<AllowEntry>,
+        after: Option<AllowEntry>,
+    },
+    /// Protocol v4: a watched folder added or removed.
+    ScanPath {
+        path: String,
+        before: bool,
+        after: bool,
     },
 }
 

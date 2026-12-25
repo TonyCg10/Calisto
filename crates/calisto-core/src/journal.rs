@@ -192,7 +192,12 @@ fn summary(action: &Action) -> JournalSummary {
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
-        Action::DriftAck { .. } => None,
+        Action::DriftAck { .. }
+        | Action::QuarantineRestore { .. }
+        | Action::QuarantineMove { .. }
+        | Action::ScanAllowRevoke { .. }
+        | Action::ScanPathAdd { .. }
+        | Action::ScanPathRemove { .. } => None,
     };
     JournalSummary {
         kind: action.kind(),

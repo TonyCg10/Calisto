@@ -497,6 +497,12 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
+        // Shapes are checked by the decoder; the session's scan actions check their targets.
+        Action::QuarantineRestore { .. }
+        | Action::QuarantineMove { .. }
+        | Action::ScanAllowRevoke { .. }
+        | Action::ScanPathAdd { .. }
+        | Action::ScanPathRemove { .. } => true,
     };
     if ok {
         Ok(())
@@ -1021,6 +1027,12 @@ impl<'a> Planner<'a> {
                     grant.1 = None;
                 }
             }
+            // F8 actions: wired in C5.
+            Action::QuarantineRestore { .. }
+            | Action::QuarantineMove { .. }
+            | Action::ScanAllowRevoke { .. }
+            | Action::ScanPathAdd { .. }
+            | Action::ScanPathRemove { .. } => return Err(refused(Reason::Disabled)),
             Action::DriftAck { key } => {
                 let sim = self.drift();
                 if sim.acks.iter().any(|k| k == key) {
