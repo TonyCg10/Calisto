@@ -1,0 +1,77 @@
+//! Spanish words `calisto-run` shows: the notice when a box cannot start and the terminal lines.
+
+pub const APP_NAME: &str = "Calisto";
+pub const UNPROFILED_ACTION: &str = "Abrir sin perfil esta vez";
+pub const BARITA_ACTION: &str = "Ver en Barita";
+
+/// Summary of the notice: «mpv no se abrió aislada».
+#[must_use]
+pub fn notice_summary(app: &str) -> String {
+    format!("{app} no se abrió aislada")
+}
+
+pub const NO_COMPOSITOR: &str = "No hay conexión con el compositor Wayland.";
+pub const NO_SECURITY_CONTEXT: &str =
+    "El compositor no ofrece la conexión restringida (wp_security_context_v1).";
+pub const MISMATCH: &str =
+    "La entrada y el perfil no coinciden: la orden no empieza por la del perfil.";
+pub const NO_PROFILE: &str = "No tiene perfil de Calisto.";
+pub const PROXY_NOT_READY: &str = "El filtro del bus de sesión no arrancó a tiempo.";
+pub const TOO_MANY_FILES: &str = "Se le pasaron demasiados archivos de una vez.";
+
+#[must_use]
+pub fn profile_error(line: Option<u32>, text: &str) -> String {
+    match line {
+        Some(line) => format!("Su perfil tiene un error en la línea {line}: {text}."),
+        None => format!("Su perfil tiene un error: {text}."),
+    }
+}
+
+#[must_use]
+pub fn missing_tool(what: &str, path: &str) -> String {
+    format!("No se encontró {what} ({path}).")
+}
+
+#[must_use]
+pub fn document_refused(file: &str) -> String {
+    format!("No se pudo compartir «{file}» con la aplicación.")
+}
+
+#[must_use]
+pub fn box_failed(detail: &str) -> String {
+    format!("La caja no pudo arrancar: {detail}.")
+}
+
+#[must_use]
+pub fn host_failed(detail: &str) -> String {
+    format!("No se pudo preparar la caja: {detail}.")
+}
+
+/// The terminal lines of a refusal, with the command that opens it unprofiled once.
+#[must_use]
+pub fn terminal_refusal(name: &str, reason: &str, command: &str) -> String {
+    let mut reason = reason.trim_end_matches('.').to_owned();
+    if let Some(first) = reason.chars().next() {
+        let lower: String = first.to_lowercase().collect();
+        reason.replace_range(..first.len_utf8(), &lower);
+    }
+    format!(
+        "calisto-run: no se pudo aislar {name}: {reason}.\nNo se ha abierto. Para abrirla sin perfil esta vez:\n  calisto-run --sin-perfil {name} -- {command}\n"
+    )
+}
+
+pub const USAGE: &str = "uso: calisto-run [--sin-perfil] <perfil> -- <orden> [argumentos…]\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_refusal_lowers_the_reason() {
+        assert_eq!(
+            terminal_refusal("mpv", NO_SECURITY_CONTEXT, "/usr/bin/mpv video.mkv"),
+            "calisto-run: no se pudo aislar mpv: el compositor no ofrece la conexión restringida (wp_security_context_v1).\n\
+             No se ha abierto. Para abrirla sin perfil esta vez:\n  calisto-run --sin-perfil mpv -- /usr/bin/mpv video.mkv\n"
+        );
+    }
+}

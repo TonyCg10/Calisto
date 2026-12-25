@@ -1,0 +1,29 @@
+[package]
+name = "calisto-run"
+description = "The `calisto-run` launcher: starts an application inside its Calisto profile's box"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "calisto-run"
+path = "src/main.rs"
+
+[dependencies]
+calisto-proto = { path = "../calisto-proto" }
+# calisto-core: the profile model (parse, validate, box shape) and the time format of the failure record.
+calisto-core = { path = "../calisto-core" }
+# serde_json: the last-failure record Barita reads.
+serde_json.workspace = true
+# rustix: memfd for `/.flatpak-info`, the close-on-exec flag of the fds the children inherit, process groups.
+rustix.workspace = true
+# zbus: systemd's transient scope, the document portal and the notice, blocking API on the session bus.
+zbus.workspace = true
+# wayland-client, wayland-protocols: the security-context socket (spec 4.5).
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+
+[lints]
+workspace = true

@@ -22,6 +22,10 @@ rustix = { version = "1", features = ["fs", "process"] }
 aya = "0.16"
 # nix: SO_PEERPIDFD and SO_PEERCRED of a socket peer without unsafe (rustix has no pidfd option).
 nix = { version = "0.31", default-features = false, features = ["socket", "user"] }
+# wayland-client and wayland-protocols: `calisto-run` creates the box's restricted socket through
+# wp_security_context_v1 (staging). Pure Rust backend (no libwayland); used for the security context only.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

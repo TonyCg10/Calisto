@@ -1,0 +1,117 @@
+//! The refusal notice (spec 5.6): «Abrir sin perfil esta vez» and «Ver en Barita», answered within 60 s.
+
+use std::collections::HashMap;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use zbus::MatchRule;
+use zbus::blocking::{Connection, MessageIterator};
+use zbus::message::Type as MessageType;
+use zbus::zvariant::Value;
+
+use crate::{Choice, copy};
+
+pub const WAIT: Duration = Duration::from_secs(60);
+const NAME: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+pub const UNPROFILED: &str = "unprofiled";
+pub const BARITA: &str = "barita";
+
+/// Shows the notice and waits for an answer. No server, or no answer in [`WAIT`]: [`Choice::Dismissed`].
+#[must_use]
+pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) -> Choice {
+    let Ok(rule) = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .interface(NAME)
+        .and_then(|b| b.path(PATH))
+        .map(|builder| builder.build())
+    else {
+        return Choice::Dismissed;
+    };
+    // Subscribe before showing, so an instant click is not lost.
+    let Ok(signals) = MessageIterator::for_match_rule(rule, connection, Some(16)) else {
+        return Choice::Dismissed;
+    };
+    let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+    hints.insert("x-calisto-app", Value::from(app_id));
+    hints.insert("urgency", Value::from(1u8));
+    let actions = [
+        UNPROFILED,
+        copy::UNPROFILED_ACTION,
+        BARITA,
+        copy::BARITA_ACTION,
+    ];
+    let Ok(reply) = connection.call_method(
+        Some(NAME),
+        PATH,
+        Some(NAME),
+        "Notify",
+        &(
+            copy::APP_NAME,
+            0u32,
+            "",
+            summary,
+            escape_markup(body).as_str(),
+            &actions[..],
+            hints,
+            i32::try_from(WAIT.as_millis()).unwrap_or(i32::MAX),
+        ),
+    ) else {
+        return Choice::Dismissed;
+    };
+    let Ok(id) = reply.body().deserialize::<u32>() else {
+        return Choice::Dismissed;
+    };
+    let (send, receive) = mpsc::channel();
+    // The iterator blocks; the thread is left behind when the wait ends, and goes with the process.
+    std::thread::spawn(move || {
+        for message in signals.flatten() {
+            let header = message.header();
+            let member = header.member().map(|m| m.as_str().to_owned());
+            let choice = match member.as_deref() {
+                Some("ActionInvoked") => match message.body().deserialize::<(u32, String)>() {
+                    Ok((n, action)) if n == id => Some(choice_of(&action)),
+                    _ => None,
+                },
+                Some("NotificationClosed") => match message.body().deserialize::<(u32, u32)>() {
+                    Ok((n, _)) if n == id => Some(Choice::Dismissed),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(choice) = choice {
+                let _ = send.send(choice);
+                return;
+            }
+        }
+    });
+    receive.recv_timeout(WAIT).unwrap_or(Choice::Dismissed)
+}
+
+fn choice_of(action: &str) -> Choice {
+    match action {
+        UNPROFILED => Choice::Unprofiled,
+        BARITA => Choice::Barita,
+        _ => Choice::Dismissed,
+    }
+}
+
+/// Notification bodies may carry markup; a profile's text must not.
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_map_to_choices() {
+        assert_eq!(choice_of(UNPROFILED), Choice::Unprofiled);
+        assert_eq!(choice_of(BARITA), Choice::Barita);
+        assert_eq!(choice_of("default"), Choice::Dismissed);
+        assert_eq!(escape_markup("<b>&"), "&lt;b&gt;&amp;");
+    }
+}

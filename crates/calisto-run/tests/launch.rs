@@ -1,0 +1,386 @@
+//! Launch order, refusals and cleanup of `calisto-run` against a fake host (no bwrap, no bus, no compositor).
+
+use std::any::Any;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::fd::BorrowedFd;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use calisto_core::profile::{Env, Offered, default_profile, render};
+use calisto_run::{Choice, Host, Outcome, Refusal, RunEnv, run};
+
+static SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// What the fake box does when bwrap is spawned.
+#[derive(Clone, Copy)]
+enum BoxRun {
+    /// Writes its info, exits with this code after `ms`.
+    Runs(i32, u64),
+    /// Exits 1 before writing info: the box never started.
+    Fails,
+}
+
+struct Fake {
+    env: RunEnv,
+    run: BoxRun,
+    choice: Choice,
+    spawned: Vec<Vec<OsString>>,
+    execed: Option<Vec<OsString>>,
+    scopes: Vec<String>,
+    notices: Vec<(String, String, String)>,
+    documents: Vec<PathBuf>,
+    /// Runtime directories that existed when the box was spawned.
+    seen: Vec<PathBuf>,
+    proxies: Vec<u32>,
+}
+
+fn temp() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "calisto-run-test-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn os(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+impl Fake {
+    fn new(root: &Path) -> Fake {
+        let home = root.join("home");
+        let runtime = root.join("run");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&runtime).unwrap();
+        let profile = Env::new(&home, &runtime);
+        Fake {
+            env: RunEnv {
+                profile,
+                bwrap: PathBuf::from("/usr/bin/true"),
+                proxy: PathBuf::from("/usr/bin/true"),
+            },
+            run: BoxRun::Runs(0, 0),
+            choice: Choice::Dismissed,
+            spawned: Vec::new(),
+            execed: None,
+            scopes: Vec::new(),
+            notices: Vec::new(),
+            documents: Vec::new(),
+            seen: Vec::new(),
+            proxies: Vec::new(),
+        }
+    }
+
+    fn write_profile(&self, name: &str, text: &str) {
+        let dir = self.env.profiles_dir();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{name}.toml")), text).unwrap();
+    }
+
+    fn mpv(&self) {
+        let exec = vec!["/usr/bin/mpv".to_owned(), "--".to_owned()];
+        let profile = default_profile("mpv.desktop", "mpv", exec, &Offered::default());
+        self.write_profile("mpv", &render(&profile));
+    }
+
+    fn runtime(&self) -> &Path {
+        &self.env.profile.runtime_dir
+    }
+
+    fn bwrap_argv(&self) -> &[OsString] {
+        self.spawned
+            .iter()
+            .find(|a| !a.iter().any(|w| w == "/usr/bin/xdg-dbus-proxy"))
+            .expect("bwrap spawned")
+    }
+}
+
+impl Host for Fake {
+    fn env(&self) -> &RunEnv {
+        &self.env
+    }
+
+    fn exec(&mut self, argv: &[OsString]) -> io::Error {
+        self.execed = Some(argv.to_vec());
+        io::Error::other("fake exec")
+    }
+
+    fn start_scope(&mut self, unit: &str) -> Result<(), String> {
+        self.scopes.push(unit.to_owned());
+        Err("fake manager".to_owned())
+    }
+
+    fn security_context(
+        &mut self,
+        socket: &Path,
+        _: &str,
+        _: &str,
+    ) -> Result<Box<dyn Any>, Refusal> {
+        let listener = UnixListener::bind(socket).map_err(|e| Refusal::new(e.to_string()))?;
+        Ok(Box::new(listener))
+    }
+
+    fn add_documents(&mut self, _: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {
+        self.documents.extend_from_slice(files);
+        Ok((0..files.len()).map(|i| format!("doc{i}")).collect())
+    }
+
+    fn spawn(&mut self, argv: &[OsString], _: &[BorrowedFd<'_>]) -> io::Result<Child> {
+        self.spawned.push(argv.to_vec());
+        if argv.iter().any(|w| w == "/usr/bin/xdg-dbus-proxy") {
+            // The proxy's socket is the word after `unix:path=…`.
+            let at = argv
+                .iter()
+                .position(|w| w.to_string_lossy().starts_with("unix:path="))
+                .unwrap();
+            let listener = UnixListener::bind(&argv[at + 1])?;
+            std::mem::forget(listener);
+            let child = Command::new("sleep").arg("30").spawn()?;
+            self.proxies.push(child.id());
+            return Ok(child);
+        }
+        for dir in fs::read_dir(self.runtime().join("calisto"))?.flatten() {
+            self.seen.push(dir.path());
+        }
+        match self.run {
+            BoxRun::Runs(code, ms) => {
+                let info = fs::read_dir(self.runtime().join(".flatpak"))?
+                    .flatten()
+                    .map(|d| d.path().join("bwrapinfo.json"))
+                    .find(|p| fs::metadata(p).is_ok_and(|m| m.len() == 0))
+                    .expect("an empty info file");
+                fs::write(info, "{\"child-pid\": 1}")?;
+                Command::new("sh")
+                    .args(["-c", &format!("sleep {}; exit {code}", ms as f64 / 1000.0)])
+                    .spawn()
+            }
+            BoxRun::Fails => Command::new("false").spawn(),
+        }
+    }
+
+    fn notify(&mut self, summary: &str, body: &str, app_id: &str) -> Choice {
+        self.notices
+            .push((summary.to_owned(), body.to_owned(), app_id.to_owned()));
+        self.choice
+    }
+
+    fn say(&mut self, _: &str) {}
+}
+
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+        && !fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "))
+}
+
+#[test]
+fn panic_set_execs_the_entry_command() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.mpv();
+    let flag = fake.env.profile.state_home.join("calisto/panic");
+    fs::create_dir_all(flag.parent().unwrap()).unwrap();
+    fs::write(&flag, "").unwrap();
+    let command = os(&["/usr/bin/mpv", "--", "a.mkv"]);
+    let mut argv = os(&["mpv", "--"]);
+    argv.extend(command.clone());
+    assert_eq!(run(&argv, &mut fake), Outcome::ExecFailed);
+    assert_eq!(fake.execed, Some(command));
+    assert!(fake.spawned.is_empty() && fake.notices.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sin_perfil_execs_without_a_profile() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let outcome = run(
+        &os(&["--sin-perfil", "none", "--", "/usr/bin/x"]),
+        &mut fake,
+    );
+    assert_eq!(outcome, Outcome::ExecFailed);
+    assert_eq!(fake.execed, Some(os(&["/usr/bin/x"])));
+    assert!(fake.spawned.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_invalid_profile_is_refused_before_any_box() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.write_profile("gimp", "format = 1\nfilesystem = 2\n");
+    let outcome = run(&os(&["gimp", "--", "/usr/bin/gimp"]), &mut fake);
+    assert_eq!(outcome, Outcome::Refused);
+    assert!(fake.spawned.is_empty() && fake.execed.is_none());
+    let (summary, body, id) = &fake.notices[0];
+    assert_eq!(summary, "gimp no se abrió aislada");
+    assert!(body.starts_with("Su perfil tiene un error"), "{body}");
+    assert_eq!(id, "org.calisto.run.gimp");
+    let record = fs::read_to_string(fake.env.failure_file("gimp")).unwrap();
+    assert!(
+        record.contains("\"reason\"") && record.contains("\"at\""),
+        "{record}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_entry_that_does_not_match_its_profile_is_refused() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.mpv();
+    let outcome = run(&os(&["mpv", "--", "/usr/bin/sh", "-c", "mpv"]), &mut fake);
+    assert_eq!(outcome, Outcome::Refused);
+    assert!(fake.spawned.is_empty());
+    assert!(
+        fake.notices[0]
+            .1
+            .starts_with("La entrada y el perfil no coinciden")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_refusal_opens_unprofiled_once_on_request() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.choice = Choice::Unprofiled;
+    let outcome = run(&os(&["nada", "--", "/usr/bin/nada", "x"]), &mut fake);
+    assert_eq!(outcome, Outcome::ExecFailed);
+    assert_eq!(fake.execed, Some(os(&["/usr/bin/nada", "x"])));
+    assert_eq!(fake.notices[0].1, "No tiene perfil de Calisto.");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_failed_box_cleans_up() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.mpv();
+    fake.run = BoxRun::Fails;
+    let outcome = run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut fake);
+    assert_eq!(outcome, Outcome::Refused);
+    assert!(
+        fake.notices[0].1.starts_with("La caja no pudo arrancar"),
+        "{}",
+        fake.notices[0].1
+    );
+    assert_eq!(fake.seen.len(), 1);
+    assert!(!fake.seen[0].exists(), "instance dir left behind");
+    let flatpak = fake.runtime().join(".flatpak");
+    assert_eq!(
+        fs::read_dir(&flatpak).unwrap().count(),
+        0,
+        "bwrapinfo left behind"
+    );
+    assert!(!alive(fake.proxies[0]), "proxy left running");
+    // The scope was asked for even though the fake manager refused it.
+    assert!(fake.scopes[0].starts_with("app-calisto-org.calisto.run.mpv-"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_box_exit_code_passes_through_and_runtime_goes() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.mpv();
+    fake.run = BoxRun::Runs(3, 0);
+    assert_eq!(
+        run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut fake),
+        Outcome::Exited(3)
+    );
+    assert!(fake.notices.is_empty());
+    assert!(!fake.seen[0].exists());
+    assert!(!alive(fake.proxies[0]));
+    let argv = fake.bwrap_argv();
+    assert_eq!(argv[0], "/usr/bin/true");
+    assert!(argv.iter().any(|w| w == "--unshare-net"));
+    assert_eq!(argv.last().unwrap(), "--");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn two_instances_do_not_share_runtime() {
+    let root = temp();
+    let mut first = Fake::new(&root);
+    first.mpv();
+    first.run = BoxRun::Runs(0, 300);
+    let mut second = Fake::new(&root);
+    second.run = BoxRun::Runs(0, 1500);
+    let slow = std::thread::spawn(move || {
+        let outcome = run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut second);
+        (outcome, second)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        run(&os(&["mpv", "--", "/usr/bin/mpv", "--"]), &mut first),
+        Outcome::Exited(0)
+    );
+    let still: Vec<PathBuf> = fs::read_dir(root.join("run/calisto"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path())
+        .collect();
+    assert_eq!(still.len(), 1, "the other box lost its runtime: {still:?}");
+    let (outcome, second) = slow.join().unwrap();
+    assert_eq!(outcome, Outcome::Exited(0));
+    assert_ne!(first.scopes[0], second.scopes[0]);
+    // The source of the bind whose target is `$XDG_RUNTIME_DIR/bus`: each box has its own proxy.
+    let bus = |f: &Fake| {
+        let argv = f.bwrap_argv();
+        let i = argv
+            .iter()
+            .position(|w| w.to_string_lossy().ends_with("/run/bus"))
+            .unwrap();
+        argv[i - 1].clone()
+    };
+    assert_ne!(bus(&first), bus(&second));
+    let wayland = |f: &Fake| {
+        let argv = f.bwrap_argv();
+        let i = argv
+            .iter()
+            .position(|w| w.to_string_lossy().ends_with("/wayland"))
+            .unwrap();
+        argv[i].clone()
+    };
+    assert_ne!(wayland(&first), wayland(&second));
+    assert!(!still[0].exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn file_arguments_are_rewritten_under_doc() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.mpv();
+    let video = root.join("vídeo 1.mkv");
+    fs::write(&video, "x").unwrap();
+    let mut argv = os(&["mpv", "--", "/usr/bin/mpv", "--"]);
+    argv.push(video.clone().into_os_string());
+    argv.push("https://example.org/v".into());
+    assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
+    assert_eq!(fake.documents, vec![video]);
+    let bwrap = fake.bwrap_argv();
+    let tail: Vec<&OsString> = bwrap.iter().rev().take(2).collect();
+    assert_eq!(tail[0], "https://example.org/v");
+    assert_eq!(
+        *tail[1],
+        fake.runtime().join("doc/doc0/vídeo 1.mkv").into_os_string()
+    );
+    let doc = fake
+        .runtime()
+        .join("doc/by-app/org.calisto.run.mpv")
+        .into_os_string();
+    assert!(
+        bwrap
+            .windows(2)
+            .any(|w| w[0] == "--bind-try" && w[1] == doc),
+        "doc dir not mounted"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
