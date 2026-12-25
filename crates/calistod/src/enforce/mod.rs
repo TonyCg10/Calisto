@@ -8,7 +8,7 @@ mod tracker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use calisto_core::netrule::{
     self, Dest, HEALTHY_AFTER, IpNet, Refusal, Rule, RuleId, Window, WindowEnd, change_hex,
@@ -20,6 +20,7 @@ use calisto_proto::{
     RuleState,
 };
 
+use crate::daemon::unix_now;
 use crate::log;
 use crate::nft::{AppChain, ChainDest, ChainRule, NftError, Ruleset};
 
@@ -90,12 +91,6 @@ pub struct Enforcer {
     last_counters: Option<Instant>,
     /// Set when the area's items or state changed.
     pub dirty: bool,
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 fn chain_dest(dest: &Dest) -> ChainDest {

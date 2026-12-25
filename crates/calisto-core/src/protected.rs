@@ -36,6 +36,11 @@ pub fn is_network_protected(unit: &str) -> bool {
     is_protected(unit) || NETWORK_EXTRA.contains(&unit)
 }
 
+/// Every named unit of `is_network_protected`, for lists shown to people; `user@` units are a pattern.
+pub fn network_protected_units() -> impl Iterator<Item = &'static str> {
+    PROTECTED.iter().chain(NETWORK_EXTRA).copied()
+}
+
 #[cfg(test)]
 mod protected_tests {
     use super::*;

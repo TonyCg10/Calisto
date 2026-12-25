@@ -750,6 +750,12 @@ mod tests {
         for (unit, _) in copy::PROTECTED_UNITS {
             assert!(calisto_core::is_network_protected(unit), "{unit}");
         }
+        for unit in calisto_core::protected::network_protected_units() {
+            assert!(
+                copy::PROTECTED_UNITS.iter().any(|(u, _)| *u == unit),
+                "{unit} has no text"
+            );
+        }
         assert!(protected_text().contains("NetworkManager.service"));
     }
 }
