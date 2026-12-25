@@ -5,6 +5,9 @@
 # socket and kill switch under /run/calisto-test. It never touches /run/calisto, /etc or /usr, and removes
 # everything it made. Prints PASS or FAIL per step; exits 1 if any step failed.
 #
+# polkit must know the action org.calisto.read. When the policy file is not installed the script copies it to
+# /usr/share/polkit-1/actions for the length of the run and removes it again (the only write outside /run).
+#
 # Step 1 sends one TCP connection to this machine's own LAN address (port 9) and one to a resolved name
 # (port 9): the name is the machine's own hostname when resolved gives it a non-loopback address, otherwise
 # example.com, which the script prints first. Both connections only send a SYN; nothing is transferred.
@@ -25,6 +28,8 @@ user_id=$(id -u "$SUDO_USER")
 dir=/run/calisto-test
 sock=$dir/calistod.sock
 fails=0
+policy_added=0
+policy_dest=/usr/share/polkit-1/actions/org.calisto.policy
 units=""
 
 as_user() {
@@ -35,9 +40,18 @@ as_user() {
 cleanup() {
     for unit in $units; do systemctl stop "$unit" >/dev/null 2>&1; systemctl reset-failed "$unit" >/dev/null 2>&1; done
     as_user systemctl --user stop calisto-root-test-fixture.scope >/dev/null 2>&1
-        rm -rf "$dir"
+        [ "$policy_added" -eq 0 ] || rm -f "$policy_dest"
+    rm -rf "$dir"
 }
 trap cleanup EXIT HUP INT TERM
+
+if [ ! -e "$policy_dest" ]; then
+    install -m 0644 -o root -g root "$repo_root/dist/system/org.calisto.policy" "$policy_dest" || exit 1
+    policy_added=1
+    echo "note: installed $policy_dest for this run; it is removed at the end"
+    i=0
+    while ! pkaction --action-id org.calisto.read >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+fi
 
 pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1${2:+: $2}"; fails=$((fails + 1)); }
