@@ -81,6 +81,7 @@ pub fn overview(
             .or_else(|| cache_as_of.map(str::to_owned))
     });
     OverviewItem {
+        connections: None,
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: vulnerabilities

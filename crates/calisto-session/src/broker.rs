@@ -495,6 +495,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         ) else {
             panic!("not a snapshot")
@@ -513,6 +514,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         );
         assert!(started.elapsed() >= Duration::from_millis(250));
@@ -536,6 +538,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         ) else {
             panic!("not an error")
@@ -559,6 +562,7 @@ mod tests {
             &service,
             Request::Get {
                 area: Area::Sensors,
+                app: None,
             },
         ) else {
             panic!("not an error")
@@ -647,6 +651,7 @@ mod tests {
                         &mut stream,
                         Request::Subscribe {
                             areas: vec![Area::Sensors],
+                            app: None,
                         },
                     );
                     let mut reader = BufReader::new(stream);
@@ -690,6 +695,7 @@ mod tests {
             &mut stuck,
             Request::Subscribe {
                 areas: vec![Area::Sensors],
+                app: None,
             },
         );
         let mut healthy = connect(&service);
@@ -697,6 +703,7 @@ mod tests {
             &mut healthy,
             Request::Subscribe {
                 areas: vec![Area::Sensors],
+                app: None,
             },
         );
         let received = Arc::new(Mutex::new(0u64));
@@ -777,6 +784,7 @@ mod tests {
             &mut stream,
             Request::Subscribe {
                 areas: vec![Area::Sensors],
+                app: None,
             },
         );
         let mut reader = BufReader::new(stream);
@@ -802,6 +810,7 @@ mod tests {
             &mut stream,
             Request::Subscribe {
                 areas: vec![Area::Sensors, Area::Drift],
+                app: None,
             },
         );
         let mut reader = BufReader::new(stream);

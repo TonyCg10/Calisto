@@ -554,6 +554,7 @@ mod tests {
             2,
             Request::Subscribe {
                 areas: vec![Area::Flatpak, Area::Journal],
+                app: None,
             },
         );
         let mut reader = BufReader::new(watcher);

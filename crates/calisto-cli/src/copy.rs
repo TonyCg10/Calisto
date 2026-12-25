@@ -639,6 +639,8 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::PortalSet => "Permiso del portal",
         ActionKind::PortalDelete => "Quitar permiso del portal",
         ActionKind::DriftAck => "Cambio visto",
+        ActionKind::ConnectionNotify => "Aviso de conexiones",
+        ActionKind::DestinationAck => "Destinos vistos",
     }
 }
 

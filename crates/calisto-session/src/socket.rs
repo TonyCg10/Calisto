@@ -301,8 +301,8 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
     let version = request.version;
     let reply = match request.request {
         Request::Hello => ask(tx, |reply| Command::Hello { version, reply }),
-        Request::Get { area } => ask(tx, |reply| Command::Get { area, reply }),
-        Request::Subscribe { areas } => {
+        Request::Get { area, .. } => ask(tx, |reply| Command::Get { area, reply }),
+        Request::Subscribe { areas, .. } => {
             subscribe(stream, tx, version, areas);
             return;
         }

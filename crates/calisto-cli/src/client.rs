@@ -46,8 +46,8 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
 fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
         Request::Hello => return LATEST_VERSION,
-        Request::Get { area } => std::slice::from_ref(area),
-        Request::Subscribe { areas } => areas,
+        Request::Get { area, .. } => std::slice::from_ref(area),
+        Request::Subscribe { areas, .. } => areas,
         _ => &[],
     };
     areas
@@ -144,6 +144,7 @@ pub fn subscribe_lines(
         &mut stream,
         &Request::Subscribe {
             areas: areas.to_vec(),
+            app: None,
         },
     )?;
     let mut reader = BufReader::new(stream);
@@ -261,8 +262,14 @@ mod tests {
         };
         assert_eq!(hello.areas.len(), 10);
         assert_eq!(hello.mode, calisto_proto::Mode::Observe);
-        let Message::Error(error) = request(&socket, &Request::Get { area: Area::Drift }).unwrap()
-        else {
+        let Message::Error(error) = request(
+            &socket,
+            &Request::Get {
+                area: Area::Drift,
+                app: None,
+            },
+        )
+        .unwrap() else {
             panic!("not an error")
         };
         assert_eq!(error.code, ErrorCode::Unavailable);

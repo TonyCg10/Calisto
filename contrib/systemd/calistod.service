@@ -1,0 +1,32 @@
+[Unit]
+Description=Calisto: observe which application connects where (no blocking)
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/calisto/calistod
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=calisto
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON
+AmbientCapabilities=CAP_BPF CAP_PERFMON
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service bpf perf_event_open
+MemoryMax=96M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

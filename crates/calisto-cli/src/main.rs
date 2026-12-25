@@ -125,7 +125,7 @@ fn not_running(error: &ClientError) -> bool {
 }
 
 fn items_of(socket: &Path, area: Area) -> Vec<Value> {
-    match request(socket, &Request::Get { area }) {
+    match request(socket, &Request::Get { area, app: None }) {
         Ok(Message::Snapshot { items, .. }) => items,
         _ => Vec::new(),
     }
@@ -133,6 +133,7 @@ fn items_of(socket: &Path, area: Area) -> Vec<Value> {
 
 fn empty_overview() -> OverviewItem {
     OverviewItem {
+        connections: None,
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: None,
@@ -181,7 +182,7 @@ fn status_live(socket: &Path, options: &RenderOptions) -> Result<String, ClientE
 }
 
 fn area_live(socket: &Path, area: Area, options: &RenderOptions) -> Result<String, ClientError> {
-    match request(socket, &Request::Get { area })? {
+    match request(socket, &Request::Get { area, app: None })? {
         Message::Snapshot { items, .. } => {
             Ok(views::render_area(area, &items, options).unwrap_or_default())
         }
@@ -267,7 +268,7 @@ impl From<ClientError> for Failure {
 fn talk(args: &Args) -> Result<(), Failure> {
     let options = render_options(args);
     let socket = calisto_session::socket_path().map_err(|_| ClientError::NoSocket);
-    let get = |area| Request::Get { area };
+    let get = |area| Request::Get { area, app: None };
     let live = |result: Result<(), ClientError>, needs: &'static str| match result {
         Err(e) if not_running(&e) => Err(Failure::NeedsService(needs)),
         other => other.map_err(Failure::from),

@@ -438,6 +438,8 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 && validate_field(id).is_ok()
                 && valid_app(app, false)
         }
+        // Protocol v3 actions belong to calisto-session, not to this executor.
+        Action::ConnectionNotify { .. } | Action::DestinationAck { .. } => false,
         Action::DriftAck { key } => validate_field(key).is_ok(),
     };
     if ok {
@@ -949,6 +951,9 @@ impl<'a> Planner<'a> {
                     index,
                     after_acked: true,
                 });
+            }
+            Action::ConnectionNotify { .. } | Action::DestinationAck { .. } => {
+                return Err(refused(Reason::InvalidTarget));
             }
         }
         Ok(())

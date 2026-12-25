@@ -82,6 +82,8 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
             let roots = journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
             Ok(values(&calisto_core::list_journal(&roots)))
         }
+        // Served by calistod through calisto-session; not read in this process.
+        Area::Connections | Area::Destinations => Err("calistod is not running".to_owned()),
     }
 }
 

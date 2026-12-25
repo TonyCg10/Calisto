@@ -1,4 +1,4 @@
-//! Calisto local protocol v1: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v3: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -9,6 +9,7 @@ mod hello;
 mod items;
 mod journal_item;
 mod message;
+mod net_item;
 mod text;
 
 pub use action::{
@@ -20,24 +21,29 @@ pub use envelope::{Request, RequestEnvelope, decode_request, encode_request};
 pub use flatpak_item::{
     Bus, BusEntry, BusPolicy, ContextEntry, EntryMode, EnvEntry, FlatpakItem, Origin, Permission,
 };
-pub use hello::{AreaState, AreaStatus, Hello, Mode};
+pub use hello::{AreaState, AreaStatus, Hello, Mode, NetDetail};
 pub use items::{
     Attribution, DriftItem, DriftKind, Exposure, Item, ListenerItem, OverviewItem, PermSource,
-    PermissionItem, Proto, ReviewItem, ReviewState, Scope, SensorItem, SensorKind, SensorVia,
-    ServiceItem, SetBy, Severity, VulnSource, VulnerabilityItem,
+    PermissionItem, Proto, Reach, ReviewItem, ReviewState, Scope, SensorItem, SensorKind,
+    SensorVia, ServiceItem, SetBy, Severity, VulnSource, VulnerabilityItem,
 };
 pub use items::{
-    OverviewDrift, OverviewListeners, OverviewPermissions, OverviewReviews, OverviewSensors,
-    OverviewServices, OverviewVulnerabilities,
+    OverviewConnections, OverviewDrift, OverviewListeners, OverviewPermissions, OverviewReviews,
+    OverviewSensors, OverviewServices, OverviewVulnerabilities,
 };
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
 pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
+pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
 pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2];
-pub const LATEST_VERSION: u32 = 2;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3];
+pub const LATEST_VERSION: u32 = 3;
+/// Addresses listed per `destinations` item; the rest is `addresses_more`.
+pub const MAX_DEST_ADDRESSES: usize = 8;
+/// Keys in one `destination_ack`.
+pub const MAX_ACK_KEYS: usize = 64;
 pub const MAX_ACTIONS: usize = 64;
 /// Bounds of the `flatpak` area (PROTOCOL-V2.md): list entries and `raw` bytes.
 pub const MAX_FLATPAK_LIST: usize = 256;
@@ -65,6 +71,10 @@ mod fixture_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v2")
     }
 
+    fn fixture_dir_v3() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v3")
+    }
+
     fn typed_round_trip(area: Area, item: &Value) {
         fn go<T: Item + serde::de::DeserializeOwned>(item: &Value) {
             let typed: T = serde_json::from_value(item.clone()).expect("typed item");
@@ -81,6 +91,8 @@ mod fixture_tests {
             Area::Reviews => go::<ReviewItem>(item),
             Area::Flatpak => go::<FlatpakItem>(item),
             Area::Journal => go::<JournalItem>(item),
+            Area::Connections => go::<ConnectionItem>(item),
+            Area::Destinations => go::<DestinationItem>(item),
         }
     }
 
@@ -92,6 +104,138 @@ mod fixture_tests {
     #[test]
     fn v2_fixtures_round_trip() {
         assert_eq!(round_trip_dir(&fixture_dir_v2()), 6);
+    }
+
+    #[test]
+    fn v3_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v3()), 7);
+    }
+
+    #[test]
+    fn v1_and_v2_hellos_list_no_v3_area() {
+        for (dir, version) in [(fixture_dir(), 1), (fixture_dir_v2(), 2)] {
+            let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
+            for line in text.lines().filter(|l| l.contains(r#""type":"hello""#)) {
+                if line.contains("request") {
+                    continue;
+                }
+                let Message::Hello(hello) = decode_message(line.as_bytes()).unwrap().1 else {
+                    panic!("not a hello: {line}");
+                };
+                assert!(hello.areas.keys().all(|a| a.min_version() <= version));
+                assert!(hello.actions.iter().all(|k| k.min_version() <= version));
+            }
+        }
+        assert!(!Area::for_version(2).contains(&Area::Destinations));
+        assert!(Area::for_version(3).contains(&Area::Connections));
+    }
+
+    #[test]
+    fn v3_overview_connections_is_absent_below_v3_and_null_when_not_ready() {
+        let text = std::fs::read_to_string(fixture_dir().join("overview.jsonl")).unwrap();
+        let line = text.lines().next().unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.connections, None);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("connections")
+                .is_none()
+        );
+        let null: OverviewItem = {
+            let mut v = items[0].clone();
+            v["connections"] = Value::Null;
+            serde_json::from_value(v).unwrap()
+        };
+        assert_eq!(null.connections, Some(None));
+        assert_eq!(
+            serde_json::to_value(&null).unwrap()["connections"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn v3_calistod_detail_is_an_object() {
+        let text = std::fs::read_to_string(fixture_dir_v3().join("hello.jsonl")).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.contains(r#""service":"calistod""#))
+            .unwrap();
+        let Message::Hello(hello) = decode_message(line.as_bytes()).unwrap().1 else {
+            panic!("not a hello");
+        };
+        let detail = hello.areas[&Area::Destinations].net_detail().unwrap();
+        assert_eq!(detail.dropped, 0);
+        assert_eq!(detail.programs[0], "tcp_connect");
+    }
+
+    fn v3_line(request: &str) -> String {
+        format!(r#"{{"version":3,"request":{request}}}"#)
+    }
+
+    #[test]
+    fn v3_app_needs_the_single_destinations_area_at_v3() {
+        for request in [
+            r#"{"type":"get","area":"connections","app":"flatpak:x"}"#,
+            r#"{"type":"get","area":"listeners","app":"flatpak:x"}"#,
+            r#"{"type":"subscribe","areas":["destinations","listeners"],"app":"flatpak:x"}"#,
+            r#"{"type":"subscribe","areas":["destinations","destinations"],"app":"flatpak:x"}"#,
+        ] {
+            assert_eq!(
+                decode_request(v3_line(request).as_bytes())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRequest,
+                "{request}"
+            );
+        }
+        let v2 =
+            r#"{"version":2,"request":{"type":"get","area":"destinations","app":"flatpak:x"}}"#;
+        assert_eq!(
+            decode_request(v2.as_bytes()).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+        for request in [
+            r#"{"type":"get","area":"destinations","app":"flatpak:x"}"#,
+            r#"{"type":"subscribe","areas":["destinations"],"app":"flatpak:x"}"#,
+        ] {
+            assert!(
+                decode_request(v3_line(request).as_bytes()).is_ok(),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_destination_ack_takes_one_to_64_keys() {
+        let line = |n: usize| {
+            let keys = serde_json::to_string(&vec!["k"; n]).unwrap();
+            v3_line(&format!(
+                r#"{{"type":"act","dry_run":false,"actions":[{{"kind":"destination_ack","app":"a","keys":{keys}}}]}}"#
+            ))
+        };
+        for n in [0, 65] {
+            assert_eq!(
+                decode_request(line(n).as_bytes()).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{n} keys"
+            );
+        }
+        for n in [1, 64] {
+            assert!(decode_request(line(n).as_bytes()).is_ok(), "{n} keys");
+        }
+    }
+
+    #[test]
+    fn v3_actions_are_refused_at_v2() {
+        let line = r#"{"version":2,"request":{"type":"act","dry_run":false,"actions":[{"kind":"connection_notify","app":"a","on":true}]}}"#;
+        assert_eq!(
+            decode_request(line.as_bytes()).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
     }
 
     #[test]

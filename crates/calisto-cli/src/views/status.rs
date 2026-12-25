@@ -209,6 +209,7 @@ mod tests {
 
     fn overview() -> OverviewItem {
         OverviewItem {
+            connections: None,
             key: "overview".to_owned(),
             vulnerabilities: OverviewVulnerabilities {
                 total: Some(22),

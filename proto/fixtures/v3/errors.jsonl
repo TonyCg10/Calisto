@@ -1,0 +1,8 @@
+{"version":3,"message":{"type":"error","code":"invalid_request","message":"app is valid only with the single area destinations"}}
+{"version":3,"message":{"type":"error","code":"invalid_request","message":"app needs protocol version 3"}}
+{"version":3,"message":{"type":"error","code":"invalid_request","message":"destination_ack takes one to 64 keys"}}
+{"version":3,"message":{"type":"error","code":"unauthorized","message":"polkit refused the request"}}
+{"version":3,"message":{"type":"error","code":"busy","message":"too many connections"}}
+{"version":3,"message":{"type":"error","code":"unavailable","message":"area destinations is not ready"}}
+{"version":3,"message":{"type":"error","code":"unknown_area","message":"no area named connection"}}
+{"version":3,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 7; supported version is 1, 2, 3","supported_versions":[1,2,3]}}

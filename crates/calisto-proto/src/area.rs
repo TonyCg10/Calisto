@@ -1,4 +1,4 @@
-//! The areas of protocols v1 and v2 and their wire names.
+//! The areas of protocols v1 to v3 and their wire names.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,10 +17,14 @@ pub enum Area {
     Flatpak,
     /// Protocol v2.
     Journal,
+    /// Protocol v3.
+    Connections,
+    /// Protocol v3.
+    Destinations,
 }
 
 impl Area {
-    pub const ALL: [Area; 10] = [
+    pub const ALL: [Area; 12] = [
         Area::Overview,
         Area::Vulnerabilities,
         Area::Services,
@@ -31,6 +35,8 @@ impl Area {
         Area::Reviews,
         Area::Flatpak,
         Area::Journal,
+        Area::Connections,
+        Area::Destinations,
     ];
 
     #[must_use]
@@ -46,6 +52,8 @@ impl Area {
             Area::Reviews => "reviews",
             Area::Flatpak => "flatpak",
             Area::Journal => "journal",
+            Area::Connections => "connections",
+            Area::Destinations => "destinations",
         }
     }
 
@@ -53,6 +61,7 @@ impl Area {
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
+            Area::Connections | Area::Destinations => 3,
             Area::Flatpak | Area::Journal => 2,
             _ => 1,
         }
@@ -89,6 +98,8 @@ mod tests {
         assert_eq!(Area::from_name("sensor"), None);
         assert_eq!(Area::Flatpak.min_version(), 2);
         assert_eq!(Area::Journal.min_version(), 2);
+        assert_eq!(Area::Connections.min_version(), 3);
+        assert_eq!(Area::Destinations.min_version(), 3);
         assert_eq!(Area::Reviews.min_version(), 1);
     }
 }

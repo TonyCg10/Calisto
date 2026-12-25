@@ -1,4 +1,4 @@
-//! Actions of protocol v2 (`act`), their results and effects.
+//! Actions of protocols v2 and v3 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
@@ -23,10 +23,14 @@ pub enum ActionKind {
     PortalSet,
     PortalDelete,
     DriftAck,
+    /// Protocol v3.
+    ConnectionNotify,
+    /// Protocol v3.
+    DestinationAck,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 7] = [
+    pub const ALL: [ActionKind; 9] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -34,7 +38,18 @@ impl ActionKind {
         ActionKind::PortalSet,
         ActionKind::PortalDelete,
         ActionKind::DriftAck,
+        ActionKind::ConnectionNotify,
+        ActionKind::DestinationAck,
     ];
+
+    /// The first protocol version that accepts the kind.
+    #[must_use]
+    pub fn min_version(self) -> u32 {
+        match self {
+            ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
+            _ => 2,
+        }
+    }
 }
 
 /// One change. `app` is an application id or `global`; the service checks it.
@@ -76,6 +91,16 @@ pub enum Action {
     DriftAck {
         key: String,
     },
+    /// Protocol v3: `on` null clears the person's choice.
+    ConnectionNotify {
+        app: String,
+        on: Option<bool>,
+    },
+    /// Protocol v3: `keys` 1 to 64 destination keys, or null for all of the application.
+    DestinationAck {
+        app: String,
+        keys: Option<Vec<String>>,
+    },
 }
 
 impl Action {
@@ -89,6 +114,8 @@ impl Action {
             Action::PortalSet { .. } => ActionKind::PortalSet,
             Action::PortalDelete { .. } => ActionKind::PortalDelete,
             Action::DriftAck { .. } => ActionKind::DriftAck,
+            Action::ConnectionNotify { .. } => ActionKind::ConnectionNotify,
+            Action::DestinationAck { .. } => ActionKind::DestinationAck,
         }
     }
 }

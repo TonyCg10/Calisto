@@ -186,7 +186,9 @@ fn summary(action: &Action) -> JournalSummary {
         Action::FlatpakEntry { app, .. }
         | Action::FlatpakBus { app, .. }
         | Action::FlatpakEnv { app, .. }
-        | Action::FlatpakReset { app } => Some(app.clone()),
+        | Action::FlatpakReset { app }
+        | Action::ConnectionNotify { app, .. }
+        | Action::DestinationAck { app, .. } => Some(app.clone()),
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
