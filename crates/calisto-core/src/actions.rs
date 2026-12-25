@@ -437,7 +437,11 @@ impl JEffect {
                 *before = None;
                 *after = None;
             }
-            JEffect::Drift { .. } | JEffect::Known { .. } | JEffect::AurPending { .. } => {}
+            JEffect::AurPending { review, .. } => {
+                review.warnings.clear();
+                review.hosts.clear();
+            }
+            JEffect::Drift { .. } | JEffect::Known { .. } => {}
         }
     }
 
@@ -874,8 +878,14 @@ fn apply(
             // Forward is the action itself, which takes the review away; backward puts it back.
             if *reversed == (side == Side::After) {
                 store.restore_pending(review)
-            } else {
+            } else if store
+                .pending(pkgbase)
+                .is_none_or(|now| now.content_hash == review.content_hash)
+            {
+                // A newer review of other content, written meanwhile, is not the one answered.
                 store.drop_pending(pkgbase)
+            } else {
+                Ok(())
             }
         }
         JEffect::Known { undo, on, reversed } => {
@@ -1102,6 +1112,10 @@ impl<'a> Planner<'a> {
         })?;
         if dir.content != pending.content_hash {
             return Err(refused(Reason::Changed));
+        }
+        // A host list cut at 32 would write a smaller approval than the terminal does.
+        if pending.hosts_more > 0 {
+            return Err(refused(Reason::InvalidTarget));
         }
         // A report cut at 32 warnings may have hidden a serious one.
         let serious = pending.warnings_more > 0

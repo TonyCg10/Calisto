@@ -23,7 +23,7 @@ Branch `aur-window-approval`. Spec: `docs/superpowers/specs/2026-12-25-aur-windo
 - Reject is journaled and undoable (undo puts the review back). Approve undo restores the earlier approval and the review.
 - `calisto undo` offline now carries the AUR store, so window approvals undo from the CLI.
 - A report with `warnings_more > 0` counts as serious (typed name required).
-- Version bump (0.4.1) is left to the merge; the v4 hello fixture already says 0.4.1.
+- Workspace version bumped to 0.4.1 (patch + 1); re-bump if main moves before the merge.
 
 ## Checks
 
@@ -39,4 +39,7 @@ Branch `aur-window-approval`. Spec: `docs/superpowers/specs/2026-12-25-aur-windo
 
 ## Review
 
-(filled by the final review)
+Round 1, Opus 5.5 (subagent, manual diff review: the `code-review` skill diffed `main` against itself and reviewed main's own commits, so its 4 findings are out of scope and unverified). No serious defects; hash binding, typed name, v1-v3 intact confirmed.
+Fixed: drop of a pending review now skips a newer review of other content; journal `strip` empties the review; approval refused (`invalid_target`) when `hosts_more > 0`; payload kinds cleaned in CLI output; undo-after-build limit documented in PROTOCOL-V4.
+Not fixed, for the author: `calisto aur approve` and `calisto undo` ignore the kill switch (like the gate); area `aur_pending` can pass 1 MiB only with 64 huge reviews; `contrib/systemd/calisto-session.service` Description still says read-only.
+Rounds: 1 of 3. Defects: 6 low, 0 serious. Battery runs: 1 full plus a re-run of fmt, clippy and the touched crates' tests after the fixes.

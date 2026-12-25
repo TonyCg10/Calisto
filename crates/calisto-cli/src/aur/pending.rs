@@ -125,11 +125,15 @@ pub fn render_review(review: &PendingReview, colour: bool) -> String {
     }
     if review.kind == PendingKind::Payload {
         lines.push(String::new());
-        lines.push(copy::aur::payload_kinds_line(&review.payload_kinds));
+        lines.push(copy::aur::payload_kinds_line(&clean_kinds(review)));
     }
     lines.push(String::new());
     lines.push(copy::aur::LIMIT.to_owned());
     lines.join("\n")
+}
+
+fn clean_kinds(review: &PendingReview) -> Vec<String> {
+    review.payload_kinds.iter().map(|k| clean(k)).collect()
 }
 
 /// What the person answered.
@@ -146,7 +150,7 @@ fn ask(review: &PendingReview, t: &mut Terminal) -> Answer {
     let name = clean(&review.pkgbase);
     if !needs_name(review) {
         let prompt = if review.kind == PendingKind::Payload {
-            copy::aur::payload_prompt(&review.payload_kinds)
+            copy::aur::payload_prompt(&clean_kinds(review))
         } else {
             copy::aur::mild_prompt(review.warnings.len())
         };

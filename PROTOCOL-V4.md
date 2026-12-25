@@ -56,6 +56,8 @@ older than 7 days dropped). Key = the package base.
 - The origin of the change is `ventana` in the approval log (`calisto aur log`).
 - Effects: `{"target":"aur_approval","pkgbase","version","accepted":[rule ids],"payload":[kinds]}` and `{"target":"aur_pending","pkgbase"}`. An approval returns both (the record written, then the review dropped); a rejection returns the second only.
 - A payload review can only add kinds to an approval of the same content; with no approval, or one of other content, it is `changed`.
+- Once paru has listed the built packages the approval record changes (its package list), so undo then refuses with `changed_since`.
+- A review whose `hosts_more` is above 0 cannot be approved from a client (`invalid_target`): the approval would hold fewer hosts than a terminal's.
 - A rejection is journaled and can be undone: undo puts the review back.
 
 ## 4. Gate exit code
