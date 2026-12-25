@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use calisto_proto::{
     Action, ActionResult, Bus, BusPolicy, DriftItem, Effect, EntryState, Permission, Reason,
-    ResultStatus, Warning,
+    ResultStatus, Scope, UnitOp, UnitStateWire, Warning, valid_unit_name,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,7 @@ use crate::fsutil::{create_dir_mode, read_capped, write_atomic_mode};
 use crate::journal::{self, Record};
 use crate::net::KnownUndo;
 use crate::portal::PORTAL_TABLES;
+use crate::unit_actions::{self, LinkChange, UnitManager};
 
 const MAX_ACTIONS: usize = 256;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -83,6 +84,10 @@ pub trait PortalStore {
     fn known(&self) -> Option<&dyn KnownStore> {
         None
     }
+    /// The systemd managers, when this service can call them; without them unit actions are refused.
+    fn units(&self) -> Option<&dyn UnitManager> {
+        None
+    }
     /// The whole id, `None` when the store has none. The default knows no data.
     ///
     /// # Errors
@@ -120,13 +125,15 @@ pub trait PortalStore {
 }
 
 /// A refusal or failure: the status and the reason the result carries.
-pub(crate) type Fail = (ResultStatus, Reason);
+pub type Fail = (ResultStatus, Reason);
 
-pub(crate) fn refused(reason: Reason) -> Fail {
+#[must_use]
+pub fn refused(reason: Reason) -> Fail {
     (ResultStatus::Refused, reason)
 }
 
-pub(crate) fn failed(reason: Reason) -> Fail {
+#[must_use]
+pub fn failed(reason: Reason) -> Fail {
     (ResultStatus::Failed, reason)
 }
 
@@ -172,6 +179,23 @@ pub(crate) enum JEffect {
         undo: KnownUndo,
         on: Option<bool>,
         reversed: bool,
+    },
+    /// One unit as a batch changed it. `ops` are the changes that took place, in execution order;
+    /// `reversed` marks an undo, whose ops run as enable, unmask and start. `links` are what the file
+    /// call reported (the symlinks a disable removed, the one a mask made).
+    Unit {
+        scope: Scope,
+        unit: String,
+        ops: Vec<UnitOp>,
+        before: UnitStateWire,
+        after: UnitStateWire,
+        #[serde(default)]
+        links: Vec<LinkChange>,
+        #[serde(default)]
+        reversed: bool,
+        /// Position among the stops of the batch: triggers stop first and start last.
+        #[serde(default)]
+        stop_rank: u32,
     },
 }
 
@@ -258,6 +282,14 @@ impl JEffect {
                     KnownUndo::Ack { app, .. } | KnownUndo::Notify { app, .. } => app,
                 },
             },
+            JEffect::Unit {
+                scope,
+                unit,
+                ops,
+                before,
+                after,
+                ..
+            } => unit_actions::bare_wire(scope, unit, ops, before, after),
         }
     }
 
@@ -319,6 +351,26 @@ impl JEffect {
                 on,
                 reversed: !reversed,
             },
+            // The links belong to the call that made them; the other direction reports its own.
+            JEffect::Unit {
+                scope,
+                unit,
+                ops,
+                before,
+                after,
+                reversed,
+                stop_rank,
+                ..
+            } => JEffect::Unit {
+                scope,
+                unit,
+                ops,
+                before: after,
+                after: before,
+                links: Vec::new(),
+                reversed: !reversed,
+                stop_rank,
+            },
         }
     }
 
@@ -337,6 +389,7 @@ impl JEffect {
                 *before = None;
                 *after = None;
             }
+            JEffect::Unit { links, .. } => links.clear(),
             JEffect::Drift { .. } | JEffect::Known { .. } => {}
         }
     }
@@ -388,6 +441,7 @@ impl JEffect {
                 }
                 KnownUndo::Notify { app, .. } => validate_field(app).is_ok(),
             },
+            JEffect::Unit { .. } => unit_actions::is_sane(self),
         }
     }
 }
@@ -406,7 +460,7 @@ impl Side {
         }
     }
 
-    fn pick<'a, T>(self, before: &'a T, after: &'a T) -> &'a T {
+    pub(crate) fn pick<'a, T>(self, before: &'a T, after: &'a T) -> &'a T {
         match self {
             Side::Before => before,
             Side::After => after,
@@ -497,8 +551,9 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
-        // F6 C3
-        Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. } => false,
+        Action::UnitDisable { unit, .. }
+        | Action::UnitMask { unit, .. }
+        | Action::UnitStop { unit, .. } => valid_unit_name(unit),
     };
     if ok {
         Ok(())
@@ -644,6 +699,10 @@ pub(crate) fn matches(
         } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
         // The store reverts what is still there and leaves what left the set, so it always holds.
         JEffect::Known { .. } => Ok(true),
+        JEffect::Unit { .. } => {
+            let units = portal.units().ok_or(Reason::InvalidTarget)?;
+            unit_actions::at_side(units, effect, side)
+        }
         JEffect::Drift {
             key, after_acked, ..
         } => {
@@ -716,6 +775,8 @@ fn apply(
             };
             set_acked(roots, key, item, *index, acked)
         }
+        // Unit effects run through `unit_actions`, which orders their calls across effects.
+        JEffect::Unit { .. } => Err(Reason::InvalidTarget),
         JEffect::Known { undo, on, reversed } => {
             let store = portal.known().ok_or(Reason::InvalidTarget)?;
             // Forward is the action itself; backward is its undo.
@@ -1060,7 +1121,7 @@ impl<'a> Planner<'a> {
                     });
                 }
             }
-            // F6 C3
+            // `run` sends unit batches to `unit_actions`; a mixed batch never gets here.
             Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. } => {
                 return Err(refused(Reason::InvalidTarget));
             }
@@ -1157,6 +1218,13 @@ impl<'a> Planner<'a> {
     }
 }
 
+fn is_unit_action(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. }
+    )
+}
+
 fn plan(actions: &[Action], roots: &Roots, portal: &dyn PortalStore) -> Result<Plan, Fail> {
     let mut planner = Planner::new(roots, portal);
     for action in actions {
@@ -1180,6 +1248,14 @@ pub fn run(
     }
     if actions.len() > MAX_ACTIONS || actions.iter().any(|a| validate(a).is_err()) {
         return ActionResult::failure(ResultStatus::Refused, Reason::InvalidTarget, dry_run);
+    }
+    // Unit actions call systemd and need their own order and undo; they never mix with the rest.
+    let unit_actions = actions.iter().filter(|a| is_unit_action(a)).count();
+    if unit_actions > 0 {
+        if unit_actions != actions.len() {
+            return ActionResult::failure(ResultStatus::Refused, Reason::InvalidTarget, dry_run);
+        }
+        return unit_actions::run(actions, dry_run, roots, portal, now);
     }
     let mut planned = plan(actions, roots, portal);
     if let Ok(first) = &planned {
