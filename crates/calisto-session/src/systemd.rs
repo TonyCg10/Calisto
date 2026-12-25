@@ -116,7 +116,16 @@ pub(crate) fn properties(
     path: &str,
     interface: &str,
 ) -> Option<HashMap<String, OwnedValue>> {
-    call(conn, dest, path, PROPERTIES, "GetAll", &(interface,)).ok()
+    properties_checked(conn, dest, path, interface).ok()
+}
+
+fn properties_checked(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    interface: &str,
+) -> Result<HashMap<String, OwnedValue>, zbus::Error> {
+    call(conn, dest, path, PROPERTIES, "GetAll", &(interface,))
 }
 
 pub(crate) fn text(map: &mut HashMap<String, OwnedValue>, key: &str) -> String {
@@ -134,8 +143,33 @@ pub(crate) fn names(map: &mut HashMap<String, OwnedValue>, key: &str) -> Vec<Str
     list
 }
 
-/// Reads the units of one manager within `budget`. A read cut short is an error: a partial list
-/// would read as mass removal.
+/// Why a read of one manager failed; `error` is set when a call failed, so the caller can tell a
+/// broken transport from a budget or a cap.
+#[derive(Debug)]
+pub(crate) struct ReadFail {
+    text: String,
+    error: Option<zbus::Error>,
+}
+
+impl ReadFail {
+    fn call(what: &str, error: zbus::Error) -> ReadFail {
+        ReadFail {
+            text: format!("systemd {what}: {error}"),
+            error: Some(error),
+        }
+    }
+
+    fn other(text: &str) -> ReadFail {
+        ReadFail {
+            text: text.to_owned(),
+            error: None,
+        }
+    }
+}
+
+/// Reads the units of one manager within `budget`, skipping a unit whose properties cannot be read
+/// and cutting lists at the caps. A read cut short is an error: a partial list would read as mass
+/// removal.
 ///
 /// # Errors
 /// A call failed, or the budget ran out.
@@ -144,24 +178,41 @@ pub(crate) fn read_scope(
     dest: &str,
     budget: Duration,
 ) -> Result<ScopeRead, String> {
+    read_units(conn, dest, budget, false, MAX_UNITS).map_err(|fail| fail.text)
+}
+
+/// With `strict`, a unit that cannot be read or a list over its cap is an error too: an action
+/// judges the whole graph, and a missing unit would read as one that has no edges.
+pub(crate) fn read_units(
+    conn: &Connection,
+    dest: &str,
+    budget: Duration,
+    strict: bool,
+    cap: usize,
+) -> Result<ScopeRead, ReadFail> {
     let started = Instant::now();
-    let manager = |method: &str| format!("systemd {method}");
     let loaded: Vec<LoadedTuple> = call(conn, dest, MANAGER_PATH, MANAGER, "ListUnits", &())
-        .map_err(|e| format!("{}: {e}", manager("ListUnits")))?;
+        .map_err(|e| ReadFail::call("ListUnits", e))?;
     let files: Vec<(String, String)> =
         call(conn, dest, MANAGER_PATH, MANAGER, "ListUnitFiles", &())
-            .map_err(|e| format!("{}: {e}", manager("ListUnitFiles")))?;
+            .map_err(|e| ReadFail::call("ListUnitFiles", e))?;
+    let loaded: Vec<LoadedTuple> = loaded
+        .into_iter()
+        .filter(|unit| !unit.0.ends_with(".device"))
+        .collect();
+    if strict && (loaded.len() > cap || files.len() > MAX_FILES) {
+        return Err(ReadFail::other("systemd list over its cap"));
+    }
     let mut read = ScopeRead::default();
-    for unit in loaded.into_iter().take(MAX_UNITS) {
+    for unit in loaded.into_iter().take(cap) {
         if started.elapsed() > budget {
-            return Err("systemd collection ran past its deadline".to_owned());
+            return Err(ReadFail::other("systemd collection ran past its deadline"));
         }
         let (name, description, _, active, _, _, path, ..) = unit;
-        if name.ends_with(".device") {
-            continue;
-        }
-        let Some(mut map) = properties(conn, dest, path.as_str(), UNIT) else {
-            continue;
+        let mut map = match properties_checked(conn, dest, path.as_str(), UNIT) {
+            Ok(map) => map,
+            Err(error) if strict => return Err(ReadFail::call("GetAll", error)),
+            Err(_) => continue,
         };
         let mut wants = names(&mut map, "Wants");
         wants.extend(names(&mut map, "Requires"));
@@ -484,6 +535,8 @@ pub struct DbusUnitManager {
     own: Vec<String>,
     extra: Vec<String>,
     stop_wait: Duration,
+    system_wait: Duration,
+    user_wait: Duration,
 }
 
 impl DbusUnitManager {
@@ -517,6 +570,8 @@ impl DbusUnitManager {
             own: calisto_own(),
             extra,
             stop_wait: STOP_WAIT,
+            system_wait: PROMPT_TIMEOUT,
+            user_wait: READ_TIMEOUT,
         }
     }
 
@@ -532,6 +587,8 @@ impl DbusUnitManager {
             own: pid.map_or_else(calisto_own, |pid| own_units_of(proc_root, pid)),
             extra: self.extra.clone(),
             stop_wait: self.stop_wait,
+            system_wait: self.system_wait,
+            user_wait: self.user_wait,
         }
     }
 
@@ -541,27 +598,56 @@ impl DbusUnitManager {
         self
     }
 
-    /// A call with `AllowInteractiveAuth`, on the connection that waits for a prompt.
-    fn flagged<B, R>(&self, scope: Scope, method: &str, body: &B) -> Result<R, Fail>
+    #[cfg(test)]
+    pub(crate) fn with_call_wait(mut self, wait: Duration) -> DbusUnitManager {
+        self.system_wait = wait;
+        self.user_wait = wait;
+        self
+    }
+
+    /// A call with `AllowInteractiveAuth`, on the connection that waits for a prompt. The proxy
+    /// call has no timer of its own, so it runs on a helper thread and this waits a bounded time;
+    /// a call that is not answered in time is `Failed`, and its thread ends with the reply or the
+    /// connection error.
+    fn flagged<B, R>(&self, scope: Scope, method: &str, body: B) -> Result<R, Fail>
     where
-        B: Serialize + DynamicType,
-        R: DeserializeOwned + Type,
+        B: Serialize + DynamicType + Send + 'static,
+        R: DeserializeOwned + Type + Send + 'static,
     {
         let bus = self.buses.get(scope);
         let conn = bus
             .connection(true)
             .map_err(|reason| (ResultStatus::Failed, reason))?;
-        let outcome = (|| {
-            let proxy: Proxy<'_> = ProxyBuilder::new(&conn)
-                .destination(bus.dest)?
-                .path(MANAGER_PATH)?
-                .interface(MANAGER)?
-                .cache_properties(CacheProperties::No)
-                .build()?;
-            proxy
-                .call_with_flags::<_, _, R>(method, MethodFlags::AllowInteractiveAuth.into(), body)?
-                .ok_or(zbus::Error::InvalidReply)
-        })();
+        let wait = match scope {
+            Scope::System => self.system_wait,
+            Scope::User => self.user_wait,
+        };
+        let (tx, rx) = mpsc::channel();
+        let (dest, method) = (bus.dest, method.to_owned());
+        thread::Builder::new()
+            .name("calisto-unit-call".to_owned())
+            .spawn(move || {
+                let outcome = (|| {
+                    let proxy: Proxy<'_> = ProxyBuilder::new(&conn)
+                        .destination(dest)?
+                        .path(MANAGER_PATH)?
+                        .interface(MANAGER)?
+                        .cache_properties(CacheProperties::No)
+                        .build()?;
+                    proxy
+                        .call_with_flags::<_, _, R>(
+                            method.as_str(),
+                            MethodFlags::AllowInteractiveAuth.into(),
+                            &body,
+                        )?
+                        .ok_or(zbus::Error::InvalidReply)
+                })();
+                let _ = tx.send(outcome);
+            })
+            .map_err(|_| (ResultStatus::Failed, Reason::Bus))?;
+        let Ok(outcome) = rx.recv_timeout(wait) else {
+            return Err((ResultStatus::Failed, Reason::Bus));
+        };
         outcome.map_err(|error| {
             bus.forget(true, &error);
             fail_of_name(error_name(&error).as_deref())
@@ -572,10 +658,62 @@ impl DbusUnitManager {
         &self,
         scope: Scope,
         method: &str,
-        body: &(Vec<&str>, u64),
+        body: (Vec<String>, u64),
     ) -> Result<Vec<LinkChange>, Fail> {
         self.flagged::<_, Vec<(String, String, String)>>(scope, method, body)
             .map(links)
+    }
+
+    /// `FragmentPath` of a loaded unit; unreadable or unloaded is `None`.
+    fn fragment_of(&self, scope: Scope, unit: &str) -> Option<String> {
+        let bus = self.buses.get(scope);
+        let conn = bus.connection(false).ok()?;
+        let path: OwnedObjectPath =
+            call(&conn, bus.dest, MANAGER_PATH, MANAGER, "GetUnit", &(unit,)).ok()?;
+        let value: OwnedValue = call(
+            &conn,
+            bus.dest,
+            path.as_str(),
+            PROPERTIES,
+            "Get",
+            &(UNIT, "FragmentPath"),
+        )
+        .ok()?;
+        String::try_from(value)
+            .ok()
+            .filter(|path| !path.is_empty())
+            .map(clip)
+    }
+
+    /// Subscribes to job results before a call that starts a job.
+    fn watch(&self, scope: Scope) -> Result<Receiver<(String, String)>, Fail> {
+        let bus = self.buses.get(scope);
+        let conn = bus
+            .connection(true)
+            .map_err(|reason| (ResultStatus::Failed, reason))?;
+        // Subscribed first: a job that ends before the call returns must not be missed.
+        let jobs = watch_jobs(&conn).map_err(|reason| (ResultStatus::Failed, reason))?;
+        // systemd sends JobRemoved only to clients that called Subscribe; an error (already
+        // subscribed) changes nothing, and the state read after the wait covers a lost signal.
+        let _ = call::<_, ()>(&conn, bus.dest, MANAGER_PATH, MANAGER, "Subscribe", &());
+        Ok(jobs)
+    }
+
+    /// The result of `job`, or `None` when no signal came within the wait.
+    fn await_job(
+        &self,
+        jobs: &Receiver<(String, String)>,
+        job: &OwnedObjectPath,
+    ) -> Option<String> {
+        let deadline = Instant::now() + self.stop_wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match jobs.recv_timeout(left) {
+                Ok((path, result)) if path == job.as_str() => return Some(result),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
     }
 }
 
@@ -620,9 +758,14 @@ impl UnitManager for DbusUnitManager {
     fn graph(&self, scope: Scope) -> Result<UnitGraph, Reason> {
         let bus = self.buses.get(scope);
         let conn = bus.connection(false)?;
-        read_scope(&conn, bus.dest, READ_DEADLINE)
+        read_units(&conn, bus.dest, READ_DEADLINE, true, MAX_UNITS)
             .map(|read| graph_of(&read))
-            .map_err(|_| Reason::Bus)
+            .map_err(|fail| {
+                if let Some(error) = &fail.error {
+                    bus.forget(false, error);
+                }
+                Reason::Bus
+            })
     }
 
     fn own_units(&self) -> Vec<String> {
@@ -634,14 +777,28 @@ impl UnitManager for DbusUnitManager {
     }
 
     fn disable(&self, scope: Scope, unit: &str) -> Result<Vec<LinkChange>, Fail> {
-        self.file_call(scope, "DisableUnitFilesWithFlags", &(vec![unit], 0))
+        // systemd leaves `dest` empty on an unlink; the unit file is where the links pointed.
+        let fragment = self.fragment_of(scope, unit);
+        let mut changes = self.file_call(
+            scope,
+            "DisableUnitFilesWithFlags",
+            (vec![unit.to_owned()], 0u64),
+        )?;
+        if let Some(fragment) = fragment {
+            for change in &mut changes {
+                if change.kind == "unlink" && change.dest.is_empty() {
+                    change.dest.clone_from(&fragment);
+                }
+            }
+        }
+        Ok(changes)
     }
 
     fn enable(&self, scope: Scope, unit: &str) -> Result<Vec<LinkChange>, Fail> {
         self.flagged::<_, (bool, Vec<(String, String, String)>)>(
             scope,
             "EnableUnitFilesWithFlags",
-            &(vec![unit], 0u64),
+            (vec![unit.to_owned()], 0u64),
         )
         .map(|(_, changes)| links(changes))
     }
@@ -650,7 +807,7 @@ impl UnitManager for DbusUnitManager {
         self.flagged::<_, Vec<(String, String, String)>>(
             scope,
             "MaskUnitFiles",
-            &(vec![unit], false, false),
+            (vec![unit.to_owned()], false, false),
         )
         .map(links)
     }
@@ -659,54 +816,51 @@ impl UnitManager for DbusUnitManager {
         self.flagged::<_, Vec<(String, String, String)>>(
             scope,
             "UnmaskUnitFiles",
-            &(vec![unit], false),
+            (vec![unit.to_owned()], false),
         )
         .map(links)
     }
 
     fn reload(&self, scope: Scope) -> Result<(), Fail> {
-        self.flagged::<_, ()>(scope, "Reload", &())
+        self.flagged::<_, ()>(scope, "Reload", ())
     }
 
     fn stop(&self, scope: Scope, unit: &str) -> Result<Stopped, Fail> {
-        let bus = self.buses.get(scope);
-        let conn = bus
-            .connection(true)
-            .map_err(|reason| (ResultStatus::Failed, reason))?;
-        // Subscribed first: a job that ends before the call returns must not be missed.
-        let jobs = watch_jobs(&conn).map_err(|reason| (ResultStatus::Failed, reason))?;
-        // systemd sends JobRemoved only to clients that called Subscribe; an error (already
-        // subscribed) changes nothing, and the state read after the wait covers a lost signal.
-        let _ = call::<_, ()>(&conn, bus.dest, MANAGER_PATH, MANAGER, "Subscribe", &());
-        let job: OwnedObjectPath = self.flagged(scope, "StopUnit", &(unit, "replace"))?;
-        let deadline = Instant::now() + self.stop_wait;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match jobs.recv_timeout(left) {
-                Ok((path, result)) if path == job.as_str() => {
-                    return match result.as_str() {
-                        "done" | "skipped" => Ok(Stopped::Done),
-                        _ => Err((ResultStatus::Failed, Reason::Bus)),
-                    };
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    let ended = self
-                        .state(scope, unit)
-                        .is_ok_and(|s| matches!(s.active.as_str(), "inactive" | "failed"));
-                    return Ok(if ended {
-                        Stopped::Done
-                    } else {
-                        Stopped::StillStopping
-                    });
-                }
+        let jobs = self.watch(scope)?;
+        let job: OwnedObjectPath =
+            self.flagged(scope, "StopUnit", (unit.to_owned(), "replace".to_owned()))?;
+        match self.await_job(&jobs, &job).as_deref() {
+            Some("done" | "skipped") => Ok(Stopped::Done),
+            Some(_) => Err((ResultStatus::Failed, Reason::Bus)),
+            None => {
+                let ended = self
+                    .state(scope, unit)
+                    .is_ok_and(|s| matches!(s.active.as_str(), "inactive" | "failed"));
+                Ok(if ended {
+                    Stopped::Done
+                } else {
+                    Stopped::StillStopping
+                })
             }
         }
     }
 
     fn start(&self, scope: Scope, unit: &str) -> Result<(), Fail> {
-        self.flagged::<_, OwnedObjectPath>(scope, "StartUnit", &(unit, "replace"))
-            .map(|_| ())
+        let jobs = self.watch(scope)?;
+        let job: OwnedObjectPath =
+            self.flagged(scope, "StartUnit", (unit.to_owned(), "replace".to_owned()))?;
+        match self.await_job(&jobs, &job).as_deref() {
+            Some("done") => Ok(()),
+            Some(_) => Err((ResultStatus::Failed, Reason::Bus)),
+            None => {
+                let up = self.state(scope, unit).is_ok_and(|s| s.active == "active");
+                if up {
+                    Ok(())
+                } else {
+                    Err((ResultStatus::Failed, Reason::Bus))
+                }
+            }
+        }
     }
 
     fn state(&self, scope: Scope, unit: &str) -> Result<UnitStateWire, Reason> {
@@ -809,6 +963,11 @@ pub(crate) mod fake {
         pub job_signal: AtomicBool,
         /// With `job_signal` off: the unit is down anyway, as when the signal is lost.
         pub job_down: AtomicBool,
+        /// Units listed but with no object behind them: `GetAll` on them fails.
+        pub unserved: Mutex<Vec<String>>,
+        /// What `JobRemoved` says for a start, and whether the unit is up after the call.
+        pub start_result: Mutex<String>,
+        pub start_up: AtomicBool,
         servers: Mutex<Vec<Connection>>,
     }
 
@@ -855,6 +1014,9 @@ pub(crate) mod fake {
                 hold: (Mutex::new(false), Condvar::new()),
                 job_signal: AtomicBool::new(true),
                 job_down: AtomicBool::new(false),
+                unserved: Mutex::new(Vec::new()),
+                start_result: Mutex::new("done".to_owned()),
+                start_up: AtomicBool::new(true),
                 servers: Mutex::new(Vec::new()),
             })
         }
@@ -1133,13 +1295,36 @@ pub(crate) mod fake {
             #[zbus(header)] header: Header<'_>,
         ) -> Result<OwnedObjectPath, zbus::fdo::Error> {
             self.enter("StartUnit", &header)?;
-            if let Ok(mut units) = self.state.units.lock()
+            if self.state.start_up.load(Ordering::Acquire)
+                && let Ok(mut units) = self.state.units.lock()
                 && let Some(unit) = units.get_mut(&name)
             {
                 "active".clone_into(&mut unit.active);
             }
-            OwnedObjectPath::try_from("/org/freedesktop/systemd1/job/8")
-                .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+            let job = "/org/freedesktop/systemd1/job/8";
+            if self.state.job_signal.load(Ordering::Acquire)
+                && let Some(conn) = self.me.lock().ok().and_then(|c| c.clone())
+            {
+                let result = self
+                    .state
+                    .start_result
+                    .lock()
+                    .map(|r| r.clone())
+                    .unwrap_or_default();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(100));
+                    if let Ok(path) = ObjectPath::try_from(job) {
+                        let _ = conn.emit_signal(
+                            None::<&str>,
+                            MANAGER_PATH,
+                            MANAGER,
+                            "JobRemoved",
+                            &(8u32, path, name, result),
+                        );
+                    }
+                });
+            }
+            OwnedObjectPath::try_from(job).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
         }
     }
 
@@ -1213,10 +1398,15 @@ pub(crate) mod fake {
         let shared = Arc::clone(state);
         let server = thread::spawn(move || {
             let me = Arc::new(Mutex::new(None));
+            let hidden = shared
+                .unserved
+                .lock()
+                .map(|u| u.clone())
+                .unwrap_or_default();
             let names: Vec<String> = shared
                 .units
                 .lock()
-                .map(|u| u.keys().cloned().collect())
+                .map(|u| u.keys().filter(|n| !hidden.contains(n)).cloned().collect())
                 .unwrap_or_default();
             let mut builder = zbus::blocking::connection::Builder::unix_stream(b)
                 .server(guid)
@@ -1444,6 +1634,120 @@ mod tests {
             m.stop(Scope::System, "avahi-daemon.service"),
             Ok(Stopped::Done)
         );
+    }
+
+    #[test]
+    fn systemd_a_call_nobody_answers_fails_within_its_bound() {
+        let state = State::new();
+        let m = manager(&state).with_call_wait(Duration::from_millis(300));
+        state.hold(true);
+        let started = Instant::now();
+        assert_eq!(
+            m.disable(Scope::System, "avahi-daemon.service"),
+            Err((ResultStatus::Failed, Reason::Bus))
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        state.hold(false);
+    }
+
+    #[test]
+    fn systemd_a_start_waits_for_its_job_and_reports_its_result() {
+        let state = State::new();
+        assert_eq!(
+            manager(&state).start(Scope::System, "avahi-daemon.service"),
+            Ok(())
+        );
+        *state.start_result.lock().expect("lock") = "failed".to_owned();
+        assert_eq!(
+            manager(&state).start(Scope::System, "avahi-daemon.service"),
+            Err((ResultStatus::Failed, Reason::Bus)),
+            "a job that ends failed is a failure even if the unit reads active"
+        );
+    }
+
+    #[test]
+    fn systemd_a_start_without_a_signal_reads_the_state() {
+        use std::sync::atomic::Ordering::Release;
+        let state = State::new();
+        state.job_signal.store(false, Release);
+        let m = manager(&state).with_stop_wait(Duration::from_millis(300));
+        assert_eq!(m.start(Scope::System, "avahi-daemon.service"), Ok(()));
+        state.start_up.store(false, Release);
+        if let Some(unit) = state
+            .units
+            .lock()
+            .expect("lock")
+            .get_mut("avahi-daemon.service")
+        {
+            "inactive".clone_into(&mut unit.active);
+        }
+        assert_eq!(
+            m.start(Scope::System, "avahi-daemon.service"),
+            Err((ResultStatus::Failed, Reason::Bus))
+        );
+    }
+
+    #[test]
+    fn systemd_a_disable_fills_the_empty_dest_of_an_unlink_with_the_fragment() {
+        let state = State::new();
+        let m = manager(&state);
+        let changes = m
+            .disable(Scope::System, "avahi-daemon.service")
+            .expect("disable");
+        assert!(!changes.is_empty());
+        for change in &changes {
+            assert_eq!(change.kind, "unlink");
+            assert_eq!(change.dest, "/usr/lib/systemd/system/avahi-daemon.service");
+        }
+        state
+            .units
+            .lock()
+            .expect("lock")
+            .get_mut("avahi-daemon.socket")
+            .expect("socket")
+            .fragment
+            .clear();
+        let blank = m
+            .disable(Scope::System, "avahi-daemon.socket")
+            .expect("disable");
+        assert!(
+            blank.iter().all(|c| c.dest.is_empty()),
+            "unreadable stays empty"
+        );
+    }
+
+    #[test]
+    fn systemd_an_action_graph_fails_closed_on_one_unit_it_cannot_read() {
+        let state = State::new();
+        state.units.lock().expect("lock").insert(
+            "ghost.service".to_owned(),
+            fake::FakeUnit {
+                active: "active".to_owned(),
+                ..fake::FakeUnit::default()
+            },
+        );
+        state
+            .unserved
+            .lock()
+            .expect("lock")
+            .push("ghost.service".to_owned());
+        let m = manager(&state);
+        assert_eq!(m.graph(Scope::System).err(), Some(Reason::Bus));
+        let bus = fake::bus(&state);
+        let conn = bus.connection(false).expect("connection");
+        let lenient = read_scope(&conn, SYSTEMD, READ_DEADLINE).expect("services read");
+        assert!(lenient.loaded.iter().all(|u| u.name != "ghost.service"));
+        assert!(lenient.loaded.len() >= 2, "the others are kept");
+    }
+
+    #[test]
+    fn systemd_an_action_graph_fails_closed_over_the_unit_cap() {
+        let state = State::new();
+        let bus = fake::bus(&state);
+        let conn = bus.connection(false).expect("connection");
+        assert!(read_units(&conn, SYSTEMD, READ_DEADLINE, true, 1).is_err());
+        let lenient = read_units(&conn, SYSTEMD, READ_DEADLINE, false, 1).expect("lenient");
+        assert_eq!(lenient.loaded.len(), 1);
     }
 
     #[test]

@@ -2,8 +2,8 @@
 
 **Status: draft.** Version 4 extends [PROTOCOL-V3.md](PROTOCOL-V3.md) and repeats none of it: transport,
 envelope, errors, areas and earlier actions are as there. A service that speaks 4 also answers 1 to 3
-unchanged; `PROTOCOL.md`, `PROTOCOL-V2.md`, `PROTOCOL-V3.md` and `proto/fixtures/v1` to `v3` do not change a
-byte. This file freezes when the author freezes it.
+unchanged; `PROTOCOL-V2.md`, `PROTOCOL-V3.md` and `proto/fixtures/v1` to `v3` do not change a
+byte, and `PROTOCOL.md` changes only in its roadmap row F6, which points here. This file freezes when the author freezes it.
 
 ## 1. Negotiation
 

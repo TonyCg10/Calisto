@@ -29,8 +29,9 @@ const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A reply from the broker takes at most the 2 s of a waiting `get`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Actions wait for the worker: a polkit prompt may take 300 s, and a stop waits 30 s for its job.
-const ACTION_TIMEOUT: Duration = Duration::from_secs(420);
+/// Actions wait for the worker: polkit's temporary authorization is per action id, so one batch can
+/// prompt three times at 300 s each, and a stop or start waits 30 s for its job.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(960);
 const MAX_CONNECTIONS: usize = 64;
 const SUBSCRIBER_QUEUE: usize = 256;
 /// A subscriber may send nothing useful after its request; more than this ends it.
