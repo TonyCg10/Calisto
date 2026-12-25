@@ -89,15 +89,17 @@ fields are `invalid_request`. Each connection carries one request, as in v1.
 | `flatpak_env` | `app`, `name`, `value`: text, or `null` for default | Edits one key of `[Environment]` |
 | `flatpak_reset` | `app` | Removes the override file: installed application, leftover or `global` |
 | `portal_set` | `table`, `id`, `app`, `value` | Sets one application's grant in the permission store |
-| `portal_delete` | `table`, `id`, `app` | Deletes that application's grant, or the whole id when `app` is empty |
+| `portal_delete` | `table`, `id`, `app` | Deletes that application's grant, or the whole id when `app` is empty: one effect per application it held; the journal keeps the id's data and `undo` puts it back |
 | `drift_ack` | `key` | The drift item leaves the area and does not return |
 
 Entry rules: `grant` writes the entry; `deny` writes `!entry` when a lower layer holds it and otherwise only
-removes it; `default` removes both forms. The service changes only the lines it must: comments, order,
+removes it; in `global` a `deny` always writes `!entry`, since the layer below is every application's own
+metadata. `default` removes both forms. A `deny` on `persistent` is refused: Flatpak only adds persistent paths. The service changes only the lines it must: comments, order,
 unknown keys and sections survive. An override left with no key is removed, as `flatpak override --reset` does.
 
-Inputs: `app` is an application id or `global`; `entry`, `name` and `value` are at most 256 bytes and hold no
-`;`, newline or control character; an override over 64 KiB, a symlink, a directory or any file that is not
+Inputs: `app` is an application id or `global`; `entry` and `name` are at most 256 bytes and hold no `;`,
+backslash, newline or control character; an environment `value` is one string of at most 1024 bytes and may
+hold `;` (no backslash, newline or control character); an override over 64 KiB, a symlink, a directory or any file that is not
 regular is refused. The service builds every path itself.
 
 ## 5. Result

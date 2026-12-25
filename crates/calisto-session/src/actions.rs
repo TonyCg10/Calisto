@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
 use calisto_core::{
-    Config, PortalStore, Roots, Stored, read_state, rfc3339, run_actions, undo_journal,
+    Config, IdState, PortalStore, Roots, Stored, read_state, rfc3339, run_actions, undo_journal,
 };
 use calisto_proto::{ActionResult, DriftItem, Message, Reason, Request, ResultStatus};
 use zbus::blocking::Connection;
@@ -135,6 +135,20 @@ impl PortalStore for DbusPortalStore {
     fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), Reason> {
         self.with(|c| missing_is_fine(portal::delete_permission(c, table, id, app)))
     }
+
+    fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
+        self.with(|c| missing_is_fine(portal::lookup_whole(c, table, id).map(Some)))
+            .map(|found| {
+                found.map(|(grants, data)| IdState {
+                    grants: grants.into_iter().collect(),
+                    data,
+                })
+            })
+    }
+
+    fn put(&self, table: &str, id: &str, state: &IdState) -> Result<(), Reason> {
+        self.with(|c| portal::set_whole(c, table, id, &state.grants, &state.data))
+    }
 }
 
 fn disabled() -> ActionResult {
@@ -223,8 +237,10 @@ mod tests {
         NotFound(String),
     }
 
+    type IdData = HashMap<(String, String), zbus::zvariant::OwnedValue>;
+
     /// A permission store served on a private peer connection, never on a real bus.
-    struct FakeStore(Arc<StdMutex<Grants>>);
+    struct FakeStore(Arc<StdMutex<Grants>>, StdMutex<IdData>);
 
     #[allow(clippy::needless_pass_by_value)]
     #[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
@@ -240,12 +256,41 @@ mod tests {
                 .lock()
                 .map_err(|_| PortalError::NotFound("lock".into()))?;
             let found = grants
-                .get(&(table, id))
+                .get(&(table.clone(), id.clone()))
                 .cloned()
                 .ok_or_else(|| PortalError::NotFound("no such id".into()))?;
-            let data = zbus::zvariant::OwnedValue::try_from(zbus::zvariant::Value::from(0u8))
-                .map_err(|e| PortalError::ZBus(e.into()))?;
+            let stored = self
+                .1
+                .lock()
+                .map_err(|_| PortalError::NotFound("lock".into()))?;
+            let data = match stored.get(&(table, id)) {
+                Some(data) => data.try_clone(),
+                None => zbus::zvariant::OwnedValue::try_from(zbus::zvariant::Value::from(0u8)),
+            }
+            .map_err(|e| PortalError::ZBus(e.into()))?;
             Ok((found, data))
+        }
+
+        fn set(
+            &self,
+            table: String,
+            create: bool,
+            id: String,
+            app_permissions: HashMap<String, Vec<String>>,
+            data: zbus::zvariant::OwnedValue,
+        ) -> zbus::fdo::Result<()> {
+            let _ = create;
+            let failed = |_| zbus::fdo::Error::Failed("lock".into());
+            let key = (table, id);
+            self.0
+                .lock()
+                .map_err(failed)?
+                .insert(key.clone(), app_permissions);
+            self.1
+                .lock()
+                .map_err(|_| zbus::fdo::Error::Failed("lock".into()))?
+                .insert(key, data);
+            Ok(())
         }
 
         fn set_permission(
@@ -289,7 +334,11 @@ mod tests {
                 .0
                 .lock()
                 .map_err(|_| zbus::fdo::Error::Failed("lock".into()))?;
-            grants.remove(&(table, id));
+            let key = (table, id);
+            grants.remove(&key);
+            if let Ok(mut data) = self.1.lock() {
+                data.remove(&key);
+            }
             Ok(())
         }
     }
@@ -306,7 +355,7 @@ mod tests {
                 .p2p()
                 .serve_at(
                     "/org/freedesktop/impl/portal/PermissionStore",
-                    FakeStore(shared),
+                    FakeStore(shared, StdMutex::new(IdData::new())),
                 )
                 .expect("serve")
                 .build()
@@ -342,6 +391,55 @@ mod tests {
                 .expect("lookup")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_whole_id_comes_back_with_the_data_the_store_held() {
+        use zbus::zvariant::{OwnedValue, Value};
+        let (client, _server, _grants) = private_peer();
+        let host: HashMap<String, Vec<String>> = [(String::new(), vec!["yes".to_owned()])].into();
+        // The shape the wlroots portal keeps for a restore token.
+        let restore: HashMap<String, Value<'_>> =
+            [("output_name".to_owned(), "HDMI-A-1".into())].into();
+        let data = Value::from(("wlroots", 1u32, Value::from(restore)));
+        client
+            .call_method(
+                None::<&str>,
+                "/org/freedesktop/impl/portal/PermissionStore",
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "Set",
+                &("screencast", true, "token", &host, &data),
+            )
+            .expect("seed");
+        let read = |c: &Connection| {
+            c.call_method(
+                None::<&str>,
+                "/org/freedesktop/impl/portal/PermissionStore",
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "Lookup",
+                &("screencast", "token"),
+            )
+            .and_then(|reply| {
+                reply
+                    .body()
+                    .deserialize::<(HashMap<String, Vec<String>>, OwnedValue)>()
+            })
+        };
+        let before = read(&client).expect("lookup");
+        let store = DbusPortalStore::with_connection(client.clone());
+        let state = store
+            .id_state("screencast", "token")
+            .expect("state")
+            .expect("present");
+        assert_eq!(state.grants[""], ["yes"]);
+        assert!(!state.data.is_empty());
+        store.delete("screencast", "token", "").expect("delete");
+        assert_eq!(store.id_state("screencast", "token"), Ok(None));
+        store.put("screencast", "token", &state).expect("put");
+        let after = read(&client).expect("lookup");
+        assert_eq!(after.0, before.0);
+        assert_eq!(after.1, before.1);
+        assert_eq!(*after.1, data);
     }
 
     struct MapPortal(StdMutex<Grants>);

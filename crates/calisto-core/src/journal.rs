@@ -306,7 +306,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
         undo_id: Some(record.id),
         reason: None,
         warnings: Vec::new(),
-        effects: record.effects.iter().map(JEffect::to_wire).collect(),
+        effects: record.effects.iter().flat_map(JEffect::wire).collect(),
     }
 }
 

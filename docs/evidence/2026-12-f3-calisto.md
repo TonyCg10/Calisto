@@ -70,6 +70,19 @@ Branch `f3-actions` from `1b995ff`. Not merged, not pushed, not installed.
     and the gap between plan and write.
   - `overrides/` stays created after a refused batch (nit).
 
+## Second review round
+
+Reviewer: Fable 5.2, high, `/code-review` over `origin/main...f3-actions`. Five defects, all fixed by the reviewer
+and covered by tests; no third reviewer read the fixes.
+
+| Defect | Fix |
+|---|---|
+| Undo of a whole-id `portal_delete` lost the id's data (a screencast restore entry came back empty); an id with no host grant was never deleted | `JEffect::PortalId` keeps grants and data; `PortalStore::id_state` and `put` (`Lookup` and `Set`) |
+| `deny` on `persistent` wrote `!path`, which Flatpak reads as one more path | Refused with `invalid_target` |
+| An environment value with `;` was refused (`QT_QPA_PLATFORM=wayland;xcb`) | Own rule for values: 1024 bytes, no backslash or control character |
+| `calisto status` always said «solo lectura»: `hello` went at version 1 | `hello` at version 2, again at 1 for an older service |
+| `deny` in `global` wrote nothing | Always writes `!entry` there |
+
 ## Not seen or not tried
 
 - The round trip with Flatseal on the real machine: Calisto writes an override, Flatseal reads it, Flatseal

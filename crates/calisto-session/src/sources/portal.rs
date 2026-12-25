@@ -161,6 +161,65 @@ pub(crate) fn delete_permission(
     }
 }
 
+fn wire_context() -> zbus::zvariant::serialized::Context {
+    zbus::zvariant::serialized::Context::new_dbus(zbus::zvariant::LE, 0)
+}
+
+/// The grants of an id and its data value, the data as hex of its D-Bus encoding: text the
+/// journal can keep and `set_whole` reads back.
+pub(crate) fn lookup_whole(
+    connection: &Connection,
+    table: &str,
+    id: &str,
+) -> Result<(HashMap<String, Vec<String>>, String), zbus::Error> {
+    use std::fmt::Write;
+    let reply = connection.call_method(Some(STORE), PATH, Some(STORE), "Lookup", &(table, id))?;
+    let (permissions, data) = reply
+        .body()
+        .deserialize::<(HashMap<String, Vec<String>>, OwnedValue)>()?;
+    let bytes = zbus::zvariant::to_bytes(wire_context(), &data)?;
+    let hex = bytes.bytes().iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    Ok((permissions, hex))
+}
+
+/// `Set` with `create`: the whole id, its grants and its data as `lookup_whole` gave it (empty:
+/// the byte the store keeps for "no data").
+pub(crate) fn set_whole(
+    connection: &Connection,
+    table: &str,
+    id: &str,
+    grants: &std::collections::BTreeMap<String, Vec<String>>,
+    data: &str,
+) -> Result<(), zbus::Error> {
+    let bad = || zbus::Error::Failure("stored portal data is not readable".to_owned());
+    let value = if data.is_empty() {
+        OwnedValue::from(0u8)
+    } else {
+        if !data.is_ascii() || data.len() % 2 != 0 {
+            return Err(bad());
+        }
+        let bytes = (0..data.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&data[at..at + 2], 16))
+            .collect::<Result<Vec<u8>, _>>()
+            .map_err(|_| bad())?;
+        let encoded = zbus::zvariant::serialized::Data::new(bytes, wire_context());
+        encoded.deserialize::<OwnedValue>()?.0
+    };
+    connection
+        .call_method(
+            Some(STORE),
+            PATH,
+            Some(STORE),
+            "Set",
+            &(table, true, id, grants, &value),
+        )
+        .map(|_| ())
+}
+
 /// The store has no such table or id: for a write this is the state the caller wants.
 pub(crate) fn is_not_found(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::MethodError(name, _, _) if name.as_str().ends_with(".NotFound"))

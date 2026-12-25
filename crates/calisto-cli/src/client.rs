@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use calisto_proto::{
-    Area, MAX_MESSAGE_BYTES, Message, PROTOCOL_VERSION, ProtocolError, Request, RequestEnvelope,
-    decode_message, encode_request,
+    Area, ErrorCode, LATEST_VERSION, MAX_MESSAGE_BYTES, Message, PROTOCOL_VERSION, ProtocolError,
+    Request, RequestEnvelope, decode_message, encode_request,
 };
 
 /// A `get` may wait 2 s inside the service; this leaves room beyond it.
@@ -41,22 +41,31 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
     })
 }
 
-fn send(stream: &mut UnixStream, request: &Request) -> Result<(), ClientError> {
-    let areas: Vec<Area> = match request {
-        Request::Get { area } => vec![*area],
-        Request::Subscribe { areas } => areas.clone(),
-        _ => Vec::new(),
+/// Version 1 unless an area needs version 2. `hello` asks at the newest version: a version-1
+/// answer always says `observe`, whatever the service does.
+fn version_of(request: &Request) -> u32 {
+    let areas: &[Area] = match request {
+        Request::Hello => return LATEST_VERSION,
+        Request::Get { area } => std::slice::from_ref(area),
+        Request::Subscribe { areas } => areas,
+        _ => &[],
     };
-    // Version 1 unless an area needs version 2.
-    let version = areas
+    areas
         .iter()
         .map(|area| area.min_version())
-        .fold(PROTOCOL_VERSION, u32::max);
+        .fold(PROTOCOL_VERSION, u32::max)
+}
+
+fn send_at(stream: &mut UnixStream, request: &Request, version: u32) -> Result<(), ClientError> {
     let line = encode_request(&RequestEnvelope {
         version,
         request: request.clone(),
     });
     stream.write_all(&line).map_err(ClientError::Io)
+}
+
+fn send(stream: &mut UnixStream, request: &Request) -> Result<(), ClientError> {
+    send_at(stream, request, version_of(request))
 }
 
 /// One message line, newline included, or `Closed` at end of stream.
@@ -92,12 +101,25 @@ fn decode(line: &[u8]) -> Result<Message, ClientError> {
 /// # Errors
 /// `NotRunning` when nothing listens; otherwise I/O or framing failures.
 pub fn request_line(socket: &Path, request: &Request) -> Result<Vec<u8>, ClientError> {
-    let mut stream = connect(socket)?;
-    stream
-        .set_read_timeout(Some(REPLY_TIMEOUT))
-        .map_err(ClientError::Io)?;
-    send(&mut stream, request)?;
-    read_line(&mut BufReader::new(stream))
+    let ask = |version: u32| {
+        let mut stream = connect(socket)?;
+        stream
+            .set_read_timeout(Some(REPLY_TIMEOUT))
+            .map_err(ClientError::Io)?;
+        send_at(&mut stream, request, version)?;
+        read_line(&mut BufReader::new(stream))
+    };
+    let version = version_of(request);
+    let line = ask(version)?;
+    // A service older than this command line knows only version 1: ask again as it expects.
+    let too_new = version > PROTOCOL_VERSION
+        && matches!(request, Request::Hello)
+        && matches!(decode(&line), Ok(Message::Error(e)) if e.code == ErrorCode::IncompatibleVersion);
+    if too_new {
+        ask(PROTOCOL_VERSION)
+    } else {
+        Ok(line)
+    }
 }
 
 /// One request and its decoded reply. An `error` message is returned, not raised.
@@ -192,6 +214,36 @@ mod tests {
     }
 
     #[test]
+    fn hello_falls_back_to_version_one_for_an_older_service() {
+        use std::io::{BufRead, BufReader, Write};
+        let tmp = Tmp::new("old");
+        let socket = tmp.0.join("calisto.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let old_service = thread::spawn(move || {
+            let mut versions = Vec::new();
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                versions.push(asked["version"].as_u64().unwrap());
+                let reply = if versions.len() == 1 {
+                    r#"{"version":1,"message":{"type":"error","code":"incompatible_version","message":"old","supported_versions":[1]}}"#
+                } else {
+                    r#"{"version":1,"message":{"type":"hello","service":"calisto-session","calisto_version":"0.2.0","supported_versions":[1],"mode":"observe","areas":{}}}"#
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+            versions
+        });
+        let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
+            panic!("not a hello")
+        };
+        assert_eq!(hello.calisto_version, "0.2.0");
+        assert_eq!(old_service.join().unwrap(), [2, 1]);
+    }
+
+    #[test]
     fn hello_get_and_subscribe_against_a_live_service() {
         let tmp = Tmp::new("live");
         let socket = tmp.0.join("calisto.sock");
@@ -207,7 +259,8 @@ mod tests {
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
             panic!("not a hello")
         };
-        assert_eq!(hello.areas.len(), 8);
+        assert_eq!(hello.areas.len(), 10);
+        assert_eq!(hello.mode, calisto_proto::Mode::Observe);
         let Message::Error(error) = request(&socket, &Request::Get { area: Area::Drift }).unwrap()
         else {
             panic!("not an error")

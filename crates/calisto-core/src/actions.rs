@@ -23,6 +23,10 @@ const MAX_METADATA_BYTES: u64 = 256 * 1024;
 const MAX_PORTAL_VALUES: usize = 16;
 /// Each store call may take 5 s and a failed batch calls again to roll back.
 const MAX_PORTAL_EFFECTS: usize = 8;
+/// Bounds of a whole id kept in the journal: its data as the store's text, and its grants.
+const MAX_PORTAL_DATA_BYTES: usize = 16 * 1024;
+const MAX_PORTAL_APPS: usize = 256;
+const MAX_PORTAL_TEXT_BYTES: usize = 1024;
 const NEW_FILE_MODE: u32 = 0o644;
 const NEW_DIR_MODE: u32 = 0o755;
 
@@ -36,8 +40,50 @@ pub struct Roots {
     pub enabled: bool,
 }
 
+/// A whole id of the permission store: every grant, and its data value as text only the store
+/// reads (empty when the store keeps none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdState {
+    pub grants: BTreeMap<String, Vec<String>>,
+    pub data: String,
+}
+
+impl IdState {
+    /// Small enough for the journal. The texts go to the store as typed values, never into a file,
+    /// so only their size is checked.
+    fn fits(&self) -> bool {
+        let short = |text: &String| text.len() <= MAX_PORTAL_TEXT_BYTES;
+        self.data.len() <= MAX_PORTAL_DATA_BYTES
+            && self.grants.len() <= MAX_PORTAL_APPS
+            && self.grants.iter().all(|(app, value)| {
+                short(app) && value.len() <= MAX_PORTAL_VALUES * 4 && value.iter().all(short)
+            })
+    }
+}
+
 /// The portal permission store. An absent id is an empty map.
 pub trait PortalStore {
+    /// The whole id, `None` when the store has none. The default knows no data.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
+        let grants = self.lookup(table, id)?;
+        Ok((!grants.is_empty()).then(|| IdState {
+            grants,
+            data: String::new(),
+        }))
+    }
+    /// Creates or replaces the whole id with these grants and this data.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn put(&self, table: &str, id: &str, state: &IdState) -> Result<(), Reason> {
+        state
+            .grants
+            .iter()
+            .try_for_each(|(app, value)| self.set(table, id, app, value))
+    }
     /// # Errors
     /// The store cannot be read.
     fn lookup(&self, table: &str, id: &str) -> Result<BTreeMap<String, Vec<String>>, Reason>;
@@ -87,6 +133,13 @@ pub(crate) enum JEffect {
         before: Option<Vec<String>>,
         after: Option<Vec<String>>,
     },
+    /// A whole id removed (`after` is `None`) or put back: its data goes and returns with it.
+    PortalId {
+        table: String,
+        id: String,
+        before: Option<IdState>,
+        after: Option<IdState>,
+    },
     Drift {
         key: String,
         item: DriftItem,
@@ -96,7 +149,44 @@ pub(crate) enum JEffect {
 }
 
 impl JEffect {
-    pub(crate) fn to_wire(&self) -> Effect {
+    /// The effects a client sees: a whole id shows one portal effect per application it held.
+    pub(crate) fn wire(&self) -> Vec<Effect> {
+        let JEffect::PortalId {
+            table,
+            id,
+            before,
+            after,
+        } = self
+        else {
+            return vec![self.to_wire()];
+        };
+        let (before, after) = (
+            before.as_ref().map(|s| &s.grants),
+            after.as_ref().map(|s| &s.grants),
+        );
+        let mut apps: BTreeSet<&String> = BTreeSet::new();
+        apps.extend(
+            [before, after]
+                .into_iter()
+                .flatten()
+                .flat_map(BTreeMap::keys),
+        );
+        let host = String::new();
+        if apps.is_empty() {
+            apps.insert(&host);
+        }
+        apps.into_iter()
+            .map(|app| Effect::Portal {
+                table: table.clone(),
+                id: id.clone(),
+                app: app.clone(),
+                before: before.and_then(|g| g.get(app)).cloned(),
+                after: after.and_then(|g| g.get(app)).cloned(),
+            })
+            .collect()
+    }
+
+    fn to_wire(&self) -> Effect {
         match self.clone() {
             JEffect::Override {
                 app,
@@ -122,6 +212,13 @@ impl JEffect {
                 app,
                 before,
                 after,
+            },
+            JEffect::PortalId { table, id, .. } => Effect::Portal {
+                table,
+                id,
+                app: String::new(),
+                before: None,
+                after: None,
             },
             JEffect::Drift { key, .. } => Effect::Drift { key },
         }
@@ -158,6 +255,17 @@ impl JEffect {
                 before: after,
                 after: before,
             },
+            JEffect::PortalId {
+                table,
+                id,
+                before,
+                after,
+            } => JEffect::PortalId {
+                table,
+                id,
+                before: after,
+                after: before,
+            },
             JEffect::Drift {
                 key,
                 item,
@@ -180,6 +288,10 @@ impl JEffect {
                 *after = None;
             }
             JEffect::Portal { before, after, .. } => {
+                *before = None;
+                *after = None;
+            }
+            JEffect::PortalId { before, after, .. } => {
                 *before = None;
                 *after = None;
             }
@@ -212,6 +324,18 @@ impl JEffect {
                     && [before, after]
                         .iter()
                         .all(|value| value.as_ref().is_none_or(|v| portal_value_ok(v)))
+            }
+            JEffect::PortalId {
+                table,
+                id,
+                before,
+                after,
+            } => {
+                PORTAL_TABLES.contains(&table.as_str())
+                    && validate_field(id).is_ok()
+                    && [before, after]
+                        .iter()
+                        .all(|state| state.as_ref().is_none_or(IdState::fits))
             }
             JEffect::Drift { key, .. } => validate_field(key).is_ok(),
         }
@@ -262,6 +386,14 @@ fn plain_name(name: &str) -> bool {
         && !name.starts_with(['[', '#'])
 }
 
+/// An `[Environment]` value is one string, not a list: `;` is plain text there. A backslash would
+/// be read back as an escape.
+fn plain_value(value: &str) -> bool {
+    value.len() <= MAX_PORTAL_TEXT_BYTES
+        && value == value.trim()
+        && !value.chars().any(|c| c == '\\' || c.is_control())
+}
+
 fn plain_entry(entry: &str) -> bool {
     validate_field(entry).is_ok()
         && entry == entry.trim()
@@ -276,19 +408,17 @@ fn validate(action: &Action) -> Result<(), Reason> {
             permission,
             entry,
             mode,
-            ..
+            state,
         } => {
             valid_app(app, true)
                 && plain_entry(entry)
                 && (mode.is_none() || *permission == Permission::Filesystems)
+                // Flatpak only adds `persistent` paths: `!path` would be one more path, not a denial.
+                && !(*permission == Permission::Persistent && *state == EntryState::Deny)
         }
         Action::FlatpakBus { app, name, .. } => valid_app(app, true) && plain_name(name),
         Action::FlatpakEnv { app, name, value } => {
-            valid_app(app, true)
-                && plain_name(name)
-                && value
-                    .as_deref()
-                    .is_none_or(|v| v.is_empty() || (validate_field(v).is_ok() && v == v.trim()))
+            valid_app(app, true) && plain_name(name) && value.as_deref().is_none_or(plain_value)
         }
         Action::FlatpakReset { app } => valid_app(app, true),
         Action::PortalSet {
@@ -446,6 +576,12 @@ pub(crate) fn matches(
             before,
             after,
         } => Ok(portal.lookup(table, id)?.get(app) == side.pick(before, after).as_ref()),
+        JEffect::PortalId {
+            table,
+            id,
+            before,
+            after,
+        } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
         JEffect::Drift {
             key, after_acked, ..
         } => {
@@ -496,6 +632,15 @@ fn apply(
         } => match side.pick(before, after) {
             Some(value) => portal.set(table, id, app, value),
             None => portal.delete(table, id, app),
+        },
+        JEffect::PortalId {
+            table,
+            id,
+            before,
+            after,
+        } => match side.pick(before, after) {
+            Some(state) => portal.put(table, id, state),
+            None => portal.delete(table, id, ""),
         },
         JEffect::Drift {
             key,
@@ -584,6 +729,7 @@ struct Planner<'a> {
     /// Ids a batch touched, and ids it wiped whole: the two never mix in one batch.
     portal_touched: BTreeSet<(String, String)>,
     portal_wiped: BTreeSet<(String, String)>,
+    wipe_effects: Vec<JEffect>,
 }
 
 impl<'a> Planner<'a> {
@@ -598,6 +744,7 @@ impl<'a> Planner<'a> {
             broad: false,
             portal_touched: BTreeSet::new(),
             portal_wiped: BTreeSet::new(),
+            wipe_effects: Vec::new(),
         }
     }
 
@@ -690,7 +837,9 @@ impl<'a> Planner<'a> {
                 mode,
                 state,
             } => {
-                let lower = self.lower_has(app, *permission, entry);
+                // In `global` the layer below is every application's own metadata: a deny is
+                // always written.
+                let lower = app == "global" || self.lower_has(app, *permission, entry);
                 let index = self.file(app)?;
                 let file = &mut self.files[index];
                 let changed = file.doc.set_entry(*permission, entry, *mode, *state, lower);
@@ -763,16 +912,24 @@ impl<'a> Planner<'a> {
                     return Err(refused(Reason::InvalidTarget));
                 }
                 if app.is_empty() {
+                    // The whole id goes in one store call, and its data is kept to put it back.
                     self.portal_wiped.insert(key);
-                } else {
-                    self.portal_touched.insert(key);
-                }
-                let grants = self.grants_of(table, id)?;
-                if app.is_empty() {
-                    for grant in grants.values_mut() {
-                        grant.1 = None;
+                    if let Some(state) = self.portal.id_state(table, id).map_err(failed)? {
+                        if !state.fits() {
+                            return Err(refused(Reason::TooLarge));
+                        }
+                        self.wipe_effects.push(JEffect::PortalId {
+                            table: table.clone(),
+                            id: id.clone(),
+                            before: Some(state),
+                            after: None,
+                        });
                     }
-                } else if let Some(grant) = grants.get_mut(app) {
+                    return Ok(());
+                }
+                self.portal_touched.insert(key);
+                let grants = self.grants_of(table, id)?;
+                if let Some(grant) = grants.get_mut(app) {
                     grant.1 = None;
                 }
             }
@@ -852,11 +1009,9 @@ impl<'a> Planner<'a> {
                 });
             }
         }
+        effects.extend(self.wipe_effects);
         for ((table, id), grants) in self.grants {
-            // The host's own grant (empty app) goes last: deleting it removes the whole id.
-            let (host, apps): (Vec<_>, Vec<_>) =
-                grants.into_iter().partition(|(app, _)| app.is_empty());
-            for (app, (before, after)) in apps.into_iter().chain(host) {
+            for (app, (before, after)) in grants {
                 if before != after {
                     effects.push(JEffect::Portal {
                         table: table.clone(),
@@ -871,7 +1026,7 @@ impl<'a> Planner<'a> {
         effects.extend(self.drift_effects);
         let portal_effects = effects
             .iter()
-            .filter(|e| matches!(e, JEffect::Portal { .. }))
+            .filter(|e| matches!(e, JEffect::Portal { .. } | JEffect::PortalId { .. }))
             .count();
         if portal_effects > MAX_PORTAL_EFFECTS {
             return Err(refused(Reason::TooLarge));
@@ -946,7 +1101,7 @@ pub fn run(
             effects: Vec::new(),
         };
     }
-    let wire: Vec<Effect> = effects.iter().map(JEffect::to_wire).collect();
+    let wire: Vec<Effect> = effects.iter().flat_map(JEffect::wire).collect();
     let mut record = Record::new(now, None, actions.to_vec(), effects);
     if let Err((status, reason)) = journal::check_size(&record) {
         return ActionResult::failure(status, reason, dry_run);
@@ -1012,6 +1167,8 @@ pub(crate) mod support {
     #[derive(Default)]
     pub struct FakePortal {
         pub grants: RefCell<GrantMap>,
+        /// The data value of an id, as the store's text.
+        pub data: RefCell<BTreeMap<(String, String), String>>,
         /// Fails the n-th call of `set` or `delete` (1-based) with `Reason::Bus`.
         pub fail_on_write: Cell<Option<u32>>,
         /// Fails every `set` or `delete` from the n-th on (1-based).
@@ -1074,12 +1231,37 @@ pub(crate) mod support {
             Ok(())
         }
 
+        fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
+            let key = (table.to_owned(), id.to_owned());
+            let data = self.data.borrow().get(&key).cloned();
+            let grants = self.grants.borrow().get(&key).cloned();
+            Ok((data.is_some() || grants.is_some()).then(|| IdState {
+                grants: grants.unwrap_or_default(),
+                data: data.unwrap_or_default(),
+            }))
+        }
+
+        fn put(&self, table: &str, id: &str, state: &IdState) -> Result<(), Reason> {
+            self.tick()?;
+            let key = (table.to_owned(), id.to_owned());
+            self.grants
+                .borrow_mut()
+                .insert(key.clone(), state.grants.clone());
+            if state.data.is_empty() {
+                self.data.borrow_mut().remove(&key);
+            } else {
+                self.data.borrow_mut().insert(key, state.data.clone());
+            }
+            Ok(())
+        }
+
         fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), Reason> {
             self.tick()?;
             let mut all = self.grants.borrow_mut();
             let key = (table.to_owned(), id.to_owned());
             if app.is_empty() {
                 all.remove(&key);
+                self.data.borrow_mut().remove(&key);
             } else if let Some(apps) = all.get_mut(&key) {
                 apps.remove(app);
             }
@@ -1486,7 +1668,8 @@ mod tests {
             env("a/b.c", "A", Some("1")),
             env("", "A", Some("1")),
             env(CHAT, "A=B", Some("1")),
-            env(CHAT, "A", Some("x;y")),
+            env(CHAT, "A", Some("x\\y")),
+            entry(CHAT, Permission::Persistent, ".mozilla", EntryState::Deny),
             env(CHAT, "A", Some(" x")),
             env(CHAT, " A", Some("x")),
             entry(CHAT, Permission::Sockets, "!x11", EntryState::Grant),
@@ -1779,6 +1962,66 @@ mod tests {
             dir.flatten().filter(|e| e.file_name() != ".lock").count()
         });
         assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn a_whole_id_goes_in_one_call_and_comes_back_with_its_data() {
+        let f = Fixture::new("portal-id");
+        let key = ("screencast".to_owned(), "token".to_owned());
+        f.portal.put("screencast", "token", "", &["yes"]);
+        f.portal
+            .data
+            .borrow_mut()
+            .insert(key.clone(), "0a0b".to_owned());
+        let r = f.run(&[portal_delete("screencast", "token", "")], false);
+        let id = applied(&r);
+        assert_eq!(r.effects.len(), 1, "{r:?}");
+        assert_eq!(f.portal.writes.get(), 1);
+        assert!(f.portal.id_state("screencast", "token").unwrap().is_none());
+        let undo = applied(&f.undo(&id));
+        assert_eq!(f.portal.data.borrow()[&key], "0a0b");
+        assert_eq!(f.portal.snapshot()[&key][""], ["yes"]);
+        applied(&f.undo(&undo));
+        assert!(f.portal.id_state("screencast", "token").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_whole_id_without_a_host_grant_is_deleted_too() {
+        let f = Fixture::new("portal-id-apps");
+        f.portal.put("devices", "camera", CHAT, &["yes"]);
+        let r = f.run(&[portal_delete("devices", "camera", "")], false);
+        applied(&r);
+        assert!(f.portal.grants.borrow().is_empty());
+        let again = f.run(&[portal_delete("devices", "camera", "")], false);
+        assert_eq!(again.status, ResultStatus::Already);
+    }
+
+    #[test]
+    fn an_environment_value_may_hold_a_semicolon() {
+        let f = Fixture::new("env-list");
+        let r = f.run(&[env(CHAT, "QT_QPA_PLATFORM", Some("wayland;xcb"))], false);
+        let id = applied(&r);
+        assert_eq!(
+            f.read(CHAT).as_deref(),
+            Some("[Environment]\nQT_QPA_PLATFORM=wayland;xcb\n")
+        );
+        applied(&f.undo(&id));
+        assert_eq!(f.read(CHAT), None);
+    }
+
+    #[test]
+    fn a_deny_in_global_is_always_written() {
+        let f = Fixture::new("global-deny");
+        let deny = entry("global", Permission::Shared, "network", EntryState::Deny);
+        applied(&f.run(std::slice::from_ref(&deny), false));
+        assert_eq!(
+            f.read("global").as_deref(),
+            Some("[Context]\nshared=!network;\n")
+        );
+        assert_eq!(f.run(&[deny], false).status, ResultStatus::Already);
+        let back = entry("global", Permission::Shared, "network", EntryState::Default);
+        applied(&f.run(&[back], false));
+        assert_eq!(f.read("global"), None);
     }
 
     #[test]
