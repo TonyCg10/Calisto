@@ -12,6 +12,8 @@ use crate::copy;
 
 /// The reason `calisto-session` gives while `calistod` is down.
 pub const REASON_CALISTOD_DOWN: &str = "calistod is not running";
+/// The reason `calisto-session` gives before its first try to reach `calistod` has ended.
+const REASON_CONNECTING: &str = "connecting to calistod";
 const REASON_REFUSED: &str = "calistod refused this session";
 const TOP_DESTINATIONS: usize = 3;
 const NAME_WIDTH: usize = 38;
@@ -32,7 +34,7 @@ impl Down {
     pub fn of(state: AreaState, reason: Option<&str>) -> Down {
         match (state, reason) {
             (AreaState::Disabled, _) => Down::Disabled,
-            (AreaState::Starting, _) => Down::Starting,
+            (AreaState::Starting, _) | (_, Some(REASON_CONNECTING)) => Down::Starting,
             (_, Some(REASON_CALISTOD_DOWN)) => Down::Absent,
             (_, Some(REASON_REFUSED)) => Down::Refused,
             (state, reason) => Down::Failed(copy::area_state_reason(state, reason)),
@@ -615,6 +617,14 @@ Floorp  (flatpak)
             resolve(&items, "floorp").unwrap_err(),
             "«floorp» coincide con varias aplicaciones; usa su clave: flatpak:one.ablaze.floorp, user:app-steam@1234.service"
         );
+    }
+
+    #[test]
+    fn a_link_still_connecting_is_starting_not_absent() {
+        assert!(matches!(
+            Down::of(AreaState::Unavailable, Some("connecting to calistod")),
+            Down::Starting
+        ));
     }
 
     #[test]

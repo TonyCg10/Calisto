@@ -21,6 +21,8 @@ pub(crate) const SOCKET_ENV: &str = "CALISTOD_SOCKET";
 const DEFAULT_SOCKET: &str = "/run/calisto/calistod.sock";
 /// Reasons the areas give while calistod does not serve them.
 pub(crate) const NOT_RUNNING: &str = "calistod is not running";
+/// Before the first connection attempt has ended: not known to be down.
+pub(crate) const CONNECTING: &str = "connecting to calistod";
 pub(crate) const REFUSED: &str = "calistod refused this session";
 const READ_SLICE: Duration = Duration::from_secs(1);
 const SLEEP_SLICE: Duration = Duration::from_millis(50);
@@ -80,8 +82,8 @@ impl Link {
             backoff,
             state: Mutex::new(View {
                 generation: 0,
-                destinations: Feed::Down(NOT_RUNNING.to_owned()),
-                listeners: Feed::Down(NOT_RUNNING.to_owned()),
+                destinations: Feed::Down(CONNECTING.to_owned()),
+                listeners: Feed::Down(CONNECTING.to_owned()),
             }),
             changed: Condvar::new(),
             started: AtomicBool::new(false),
@@ -467,6 +469,13 @@ mod tests {
             view = link.wait(view.generation, Duration::from_millis(100));
         }
         view
+    }
+
+    #[test]
+    fn before_the_first_attempt_the_link_is_connecting_not_down() {
+        let tmp = TempDir::new("calistod");
+        let link = Link::new(tmp.path().join("none.sock"), FAST);
+        assert_eq!(link.view().destinations, Feed::Down(CONNECTING.to_owned()));
     }
 
     #[test]
