@@ -265,6 +265,15 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     {
         return fail(refused(Reason::InvalidTarget));
     }
+    // Known-set changes need the session's store: without it nothing is written, not even a record.
+    if portal.known().is_none()
+        && original
+            .effects
+            .iter()
+            .any(|e| matches!(e, JEffect::Known { .. }))
+    {
+        return fail(refused(Reason::InvalidTarget));
+    }
     // A target already at `before` is fine: a batch that stopped half way and could not put
     // everything back leaves its record behind, and undoing it must finish the job.
     for effect in original.effects.iter().rev() {

@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, TrySendError};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use calisto_core::net::{Dest, Limits, Memory, NameCache, RawEvent};
@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::cgroups::CgroupMap;
 use crate::exes::ExeCache;
 use crate::loader::Kernel;
-use crate::socket::{Command, Line, VERSION};
+use crate::socket::{Command, Line, Queue, VERSION};
 
 const NAME_CACHE: usize = 16_384;
 const PUBLISH_EVERY: Duration = Duration::from_millis(500);
@@ -30,6 +30,9 @@ const GET_WAIT: Duration = Duration::from_secs(2);
 const TCP_LISTEN: u8 = 10;
 const UDP_UNCONNECTED: u8 = 7;
 const MAX_CGROUP_APPS: usize = 4096;
+/// How long an event waits for its cgroup path or an exact executable before it is settled.
+const DEFER_FOR: Duration = Duration::from_secs(3);
+const MAX_DEFERRED: usize = 512;
 const MAX_PROC_CGROUP_BYTES: u64 = 4096;
 
 /// What the service needs from outside, so tests can replace each piece.
@@ -50,7 +53,7 @@ struct Subscriber {
     id: u64,
     areas: Vec<Area>,
     app: Option<String>,
-    queue: std::sync::mpsc::SyncSender<Line>,
+    queue: Queue,
 }
 
 struct Pending {
@@ -71,6 +74,8 @@ pub struct Service {
     exes: ExeCache,
     apps: HashMap<String, AppInfo>,
     cgroup_app: HashMap<u64, String>,
+    deferred: Vec<(RawEvent, Instant)>,
+    unresolved: u64,
     proc_root: PathBuf,
     subscribers: Vec<Subscriber>,
     pending: Vec<Pending>,
@@ -113,9 +118,10 @@ impl Service {
         }
         let kernel = match kernel {
             Ok(kernel) => {
-                if kernel.attached().is_empty() {
+                if !kernel.attached().contains(&"tcp_connect") {
                     destinations.set_unavailable(&format!(
-                        "no tracing program attached on kernel {release} (tcp_connect, udp_sendmsg, udpv6_sendmsg)"
+                        "tcp_connect is not attached on kernel {release}; attached: {}",
+                        kernel.attached().join(", ")
                     ));
                 }
                 Some(kernel)
@@ -139,6 +145,8 @@ impl Service {
             exes: ExeCache::new(),
             apps: HashMap::new(),
             cgroup_app: HashMap::new(),
+            deferred: Vec::new(),
+            unresolved: 0,
             proc_root: paths.proc_root.clone(),
             subscribers: Vec::new(),
             pending: Vec::new(),
@@ -165,7 +173,7 @@ impl Service {
             return;
         };
         let detail = NetDetail {
-            dropped: kernel.dropped(),
+            dropped: kernel.dropped() + self.unresolved,
             programs: kernel.attached().iter().map(|s| (*s).to_owned()).collect(),
         };
         self.destinations.set_detail(Some(&detail.to_detail()));
@@ -220,7 +228,7 @@ impl Service {
                 for area in &areas {
                     let message = self.status(*area, app.as_deref());
                     let line: Line = Arc::new(encode_message(VERSION, &message));
-                    if queue.try_send(line).is_err() {
+                    if !queue.try_send(line) {
                         return;
                     }
                 }
@@ -330,10 +338,7 @@ impl Service {
                 _ => Arc::clone(&general),
             };
             // A full or closed queue drops the subscriber: it reconnects and resynchronises.
-            !matches!(
-                sub.queue.try_send(line),
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
-            )
+            sub.queue.try_send(line)
         });
     }
 
@@ -375,9 +380,11 @@ impl Service {
         }
     }
 
-    fn on_event(&mut self, event: &RawEvent, now: Instant, unix: u64) {
+    /// Records one event; `true` asks for a retry because the cgroup path or the exact executable
+    /// is not known yet. An `exe:` identity is never built from a walked path: it can be forged.
+    fn on_event(&mut self, event: &RawEvent, first_seen: Instant, now: Instant, unix: u64) -> bool {
         let Some(kernel) = self.kernel.as_mut() else {
-            return;
+            return false;
         };
         let cgroup = self.cgroups.path_of(event.cgroup, now).map(str::to_owned);
         let walked = event.walked_path();
@@ -387,7 +394,20 @@ impl Service {
         let cgroup_text = cgroup.as_deref().unwrap_or("");
         let who = identity::identify(cgroup_text, exe.as_ref().map(|(p, _)| p.as_str()));
         if who.kind == AppKind::Unknown {
-            return;
+            self.unresolved += 1;
+            return false;
+        }
+        let settled = now.duration_since(first_seen) >= DEFER_FOR;
+        let inexact = exe.as_ref().is_some_and(|(_, exact)| !*exact);
+        if who.kind == AppKind::Exe && inexact {
+            if settled {
+                self.unresolved += 1;
+                return false;
+            }
+            return true;
+        }
+        if cgroup.is_none() && !settled {
+            return true;
         }
         let key = who.key(cgroup_text);
         self.apps.insert(
@@ -408,6 +428,7 @@ impl Service {
         };
         self.memory.record(&key, &dest, event.addr, unix);
         self.dirty = true;
+        false
     }
 
     fn collect_loopback(&mut self, now: Instant) {
@@ -524,8 +545,16 @@ impl Service {
     /// One pass of the loop: events, loopback counts, publishes, waiting `get`s.
     pub fn tick(&mut self, now: Instant, unix: u64) {
         let events = self.kernel.as_mut().map(|k| k.events()).unwrap_or_default();
-        for event in &events {
-            self.on_event(event, now, unix);
+        let mut batch = std::mem::take(&mut self.deferred);
+        batch.extend(events.into_iter().map(|event| (event, now)));
+        for (event, first_seen) in batch {
+            if self.on_event(&event, first_seen, now, unix) {
+                if self.deferred.len() < MAX_DEFERRED {
+                    self.deferred.push((event, first_seen));
+                } else {
+                    self.unresolved += 1;
+                }
+            }
         }
         if Self::due(&mut self.last_loopback, now, LOOPBACK_EVERY) {
             self.collect_loopback(now);
@@ -655,6 +684,20 @@ mod tests {
     }
 
     #[test]
+    fn udp_alone_does_not_make_destinations_ready() {
+        let tmp = TempDir::new("svc");
+        let mut kernel = FakeKernel::default();
+        kernel.attached_list = vec!["udp_sendmsg", "udpv6_sendmsg"];
+        let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
+        let message = get(&mut service, Area::Destinations, None, Instant::now());
+        let Message::Error(error) = message else {
+            panic!("{message:?}")
+        };
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.message.contains("tcp_connect"));
+    }
+
+    #[test]
     fn without_kernel_programs_both_areas_are_unavailable() {
         let tmp = TempDir::new("svc");
         let mut service = Service::new(
@@ -688,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn an_event_with_an_unknown_cgroup_falls_back_to_the_executable() {
+    fn an_event_with_an_unknown_cgroup_and_only_a_walked_path_is_not_attributed() {
         let tmp = TempDir::new("svc");
         let mut kernel = FakeKernel::default();
         kernel.attached_list = vec!["tcp_connect"];
@@ -709,11 +752,17 @@ mod tests {
         else {
             panic!("not a snapshot")
         };
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0]["app"], "exe:/usr/bin/curl");
-        assert_eq!(items[0]["name"], "example.com");
-        assert_eq!(items[0]["exe"], "/usr/bin/curl");
-        assert_eq!(items[0]["exe_exact"], false);
+        assert!(
+            items.is_empty(),
+            "a walked path never makes an exe: identity"
+        );
+        service.tick(now + DEFER_FOR, 2_000);
+        let Message::Snapshot { items, .. } = get(&mut service, Area::Destinations, None, now)
+        else {
+            panic!("not a snapshot")
+        };
+        assert!(items.is_empty());
+        assert_eq!(service.unresolved, 1);
     }
 
     #[test]
@@ -725,8 +774,22 @@ mod tests {
             event(4, 1, &["curl", "bin", "usr", "/"], "93.184.216.34"),
             event(5, 1, &["wget", "bin", "usr", "/"], "93.184.216.35"),
         ];
+        kernel.task_list = vec![
+            calisto_core::net::TaskRecord {
+                tgid: 4,
+                exe_ino: 55,
+                path: "/usr/bin/curl".into(),
+            },
+            calisto_core::net::TaskRecord {
+                tgid: 5,
+                exe_ino: 55,
+                path: "/usr/bin/wget".into(),
+            },
+        ];
         let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
         let now = Instant::now();
+        service.tick(now, 1_000);
+        let now = now + DEFER_FOR;
         service.tick(now, 1_000);
         let Message::Snapshot { items, .. } = get(&mut service, Area::Destinations, None, now)
         else {
@@ -751,7 +814,7 @@ mod tests {
         let mut kernel = FakeKernel::default();
         kernel.attached_list = vec!["tcp_connect"];
         let mut service = Service::new(Ok(Box::new(kernel)), false, "7.3.9", &paths(&tmp));
-        let (queue, lines) = mpsc::sync_channel(8);
+        let (queue, lines) = Queue::channel(8);
         let now = Instant::now();
         service.handle(
             Command::Subscribe {
@@ -762,9 +825,9 @@ mod tests {
             },
             now,
         );
-        assert!(lines.try_recv().is_ok(), "the status comes first");
+        assert!(lines.try_recv().is_some(), "the status comes first");
         service.tick(now, 1_000);
-        assert!(lines.try_recv().is_ok(), "the first publish reaches it");
+        assert!(lines.try_recv().is_some(), "the first publish reaches it");
         service.handle(Command::Drop(1), now);
         assert!(service.subscribers.is_empty());
     }

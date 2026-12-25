@@ -94,6 +94,7 @@ struct socket {
 
 struct msghdr {
 	void *msg_name;
+	int msg_namelen;
 } CO_RE;
 
 struct bpf_iter_meta {

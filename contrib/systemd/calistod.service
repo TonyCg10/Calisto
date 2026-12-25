@@ -26,7 +26,10 @@ RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service bpf perf_event_open
 MemoryMax=96M
-TasksMax=16
+TasksMax=128
+ProtectKernelTunables=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

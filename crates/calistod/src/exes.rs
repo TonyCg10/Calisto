@@ -56,7 +56,7 @@ impl ExeCache {
             self.by_tgid = tasks
                 .into_iter()
                 .take(MAX_ENTRIES)
-                .map(|t| (t.tgid, (t.exe_ino, t.path)))
+                .map(|t| (t.tgid, (t.exe_ino, strip_deleted(t.path))))
                 .collect();
         }
     }
@@ -78,6 +78,14 @@ impl ExeCache {
             Some(path) => Some((path.to_owned(), true)),
             None => walked.map(|path| (path, false)),
         }
+    }
+}
+
+/// `bpf_d_path` marks a replaced binary; the identity is the path without it.
+fn strip_deleted(path: String) -> String {
+    match path.strip_suffix(" (deleted)") {
+        Some(clean) => clean.to_owned(),
+        None => path,
     }
 }
 

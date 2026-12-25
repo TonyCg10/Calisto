@@ -7,7 +7,7 @@ use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -37,6 +37,73 @@ pub const VERSION: u32 = 3;
 /// One encoded message line, shared by every subscriber it goes to.
 pub type Line = Arc<Vec<u8>>;
 
+/// Bytes one subscriber may have waiting; past it the subscriber is dropped.
+const MAX_QUEUED_BYTES: usize = 4 * 1024 * 1024;
+/// Total time one line may take to leave, however slowly the reader drains it.
+const LINE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Sending side of a subscriber queue, bounded in lines and in bytes.
+pub struct Queue {
+    tx: SyncSender<Line>,
+    bytes: Arc<AtomicUsize>,
+}
+
+/// Receiving side of a subscriber queue.
+pub struct Lines {
+    rx: mpsc::Receiver<Line>,
+    bytes: Arc<AtomicUsize>,
+}
+
+impl Queue {
+    #[must_use]
+    pub fn channel(depth: usize) -> (Queue, Lines) {
+        let (tx, rx) = mpsc::sync_channel(depth);
+        let bytes = Arc::new(AtomicUsize::new(0));
+        (
+            Queue {
+                tx,
+                bytes: Arc::clone(&bytes),
+            },
+            Lines { rx, bytes },
+        )
+    }
+
+    /// Queues a line; `false` when the queue is full, over its byte budget or closed.
+    #[must_use]
+    pub fn try_send(&self, line: Line) -> bool {
+        let len = line.len();
+        if self.bytes.load(Ordering::Relaxed).saturating_add(len) > MAX_QUEUED_BYTES {
+            return false;
+        }
+        self.bytes.fetch_add(len, Ordering::Relaxed);
+        if self.tx.try_send(line).is_err() {
+            self.bytes.fetch_sub(len, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+}
+
+impl Lines {
+    fn settle(&self, line: &Line) {
+        self.bytes.fetch_sub(line.len(), Ordering::Relaxed);
+    }
+
+    fn recv(&self) -> Option<Line> {
+        let line = self.rx.recv().ok()?;
+        self.settle(&line);
+        Some(line)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn try_recv(&self) -> Option<Line> {
+        let line = self.rx.try_recv().ok()?;
+        self.settle(&line);
+        Some(line)
+    }
+}
+
 /// What a connection thread asks of the service loop.
 pub enum Command {
     Hello {
@@ -51,7 +118,7 @@ pub enum Command {
         id: u64,
         areas: Vec<Area>,
         app: Option<String>,
-        queue: SyncSender<Line>,
+        queue: Queue,
     },
     Drop(u64),
 }
@@ -366,7 +433,7 @@ fn subscribe(stream: &UnixStream, tx: &Sender<Command>, areas: Vec<Area>, app: O
         return;
     };
     let id = NEXT_SUBSCRIBER.fetch_add(1, Ordering::Relaxed);
-    let (queue, lines) = mpsc::sync_channel::<Line>(SUBSCRIBER_QUEUE);
+    let (queue, lines) = Queue::channel(SUBSCRIBER_QUEUE);
     let writer_tx = tx.clone();
     let writer = thread::Builder::new()
         .name("calistod-sub".to_owned())
@@ -397,15 +464,27 @@ fn subscribe(stream: &UnixStream, tx: &Sender<Command>, areas: Vec<Area>, app: O
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-fn write_lines(
-    id: u64,
-    mut stream: &UnixStream,
-    lines: &mpsc::Receiver<Line>,
-    tx: &Sender<Command>,
-) {
+fn write_line(mut stream: &UnixStream, line: &[u8]) -> io::Result<()> {
+    let deadline = Instant::now() + LINE_DEADLINE;
+    let mut rest = line;
+    while !rest.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match stream.write(rest) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => rest = &rest[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn write_lines(id: u64, stream: &UnixStream, lines: &Lines, tx: &Sender<Command>) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    while let Ok(line) = lines.recv() {
-        if stream.write_all(&line).is_err() {
+    while let Some(line) = lines.recv() {
+        if write_line(stream, &line).is_err() {
             break;
         }
     }

@@ -42,10 +42,11 @@ as_user() {
 cleanup() {
     for unit in $units; do systemctl stop "$unit" >/dev/null 2>&1; systemctl reset-failed "$unit" >/dev/null 2>&1; done
     as_user systemctl --user stop calisto-root-test-fixture.scope >/dev/null 2>&1
-        [ "$policy_added" -eq 0 ] || rm -f "$policy_dest"
+    [ "$policy_added" -eq 0 ] || rm -f "$policy_dest"
     rm -rf "$dir"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
 
 if [ ! -e "$policy_dest" ]; then
     install -m 0644 -o root -g root "$repo_root/dist/system/org.calisto.policy" "$policy_dest" || exit 1
@@ -92,7 +93,7 @@ start_unit() {
         -p PrivateDevices=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectClock=yes \
         -p ProtectHostname=yes -p LockPersonality=yes -p RestrictRealtime=yes -p RestrictSUIDSGID=yes \
         -p RestrictNamespaces=yes -p RestrictAddressFamilies=AF_UNIX -p SystemCallArchitectures=native \
-        -p "SystemCallFilter=@system-service bpf perf_event_open" -p MemoryMax=96M -p TasksMax=16 \
+        -p "SystemCallFilter=@system-service bpf perf_event_open" -p MemoryMax=96M -p TasksMax=128 -p ProtectKernelTunables=yes -p MemoryDenyWriteExecute=yes -p UMask=0077 \
         "$@" -- "$bin" --socket "$socket_path" --disabled-file "$dir/disabled"
     i=0
     while [ ! -S "$socket_path" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -124,7 +125,7 @@ case "$hello" in
     *) fail "hello" "$hello";;
 esac
 as_user systemd-run --user --scope --quiet --unit=calisto-root-test-fixture \
-    bash -c "(exec 3<>/dev/tcp/$lan/9) 2>/dev/null; (exec 3<>/dev/tcp/$name/9) 2>/dev/null; true" >/dev/null 2>&1
+    bash -c "(exec 3<>/dev/tcp/$lan/9) 2>/dev/null; timeout 3 bash -c \"exec 3<>/dev/tcp/$name/9\" 2>/dev/null; true" >/dev/null 2>&1
 sleep 2
 dest=$(as_user python3 "$dir/ask.py" "$sock" "$GET_DEST" 2>&1)
 if printf '%s' "$dest" | python3 -c '
@@ -145,7 +146,7 @@ fi
 
 echo "== step 2: kill -9 leaves no program, traffic keeps flowing"
 units="$units calisto-test-http.service"
-systemd-run --unit=calisto-test-http --collect --quiet -p User="$SUDO_USER" -p WorkingDirectory="$dir" \
+systemd-run --unit=calisto-test-http --collect --quiet -p User="$SUDO_USER" -p WorkingDirectory=/var/empty \
     python3 -m http.server 8099 --bind "$lan"
 sleep 1
 before=$(programs_attached)

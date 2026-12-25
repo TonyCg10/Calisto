@@ -214,18 +214,24 @@ static __always_inline int from_msg(struct sock *sk, struct msghdr *msg)
 	void *name = BPF_CORE_READ(msg, msg_name);
 	if (!name)
 		return from_sock(17, sk);
+	/* fentry runs before the kernel checks the length: bytes past it are stack garbage. */
+	int namelen = BPF_CORE_READ(msg, msg_namelen);
 	__u16 family = 0;
 	bpf_probe_read_kernel(&family, sizeof(family), name);
-	if (family == AF_INET) {
+	if (family == AF_INET && namelen >= (int)sizeof(struct sa4)) {
 		struct sa4 sin = {};
 		__u8 addr[16] = {};
 		bpf_probe_read_kernel(&sin, sizeof(sin), name);
 		__builtin_memcpy(addr, sin.addr, 4);
+		if (sin.port == 0)
+			return 0;
 		return emit(17, family, addr, __builtin_bswap16(sin.port));
 	}
-	if (family == AF_INET6) {
+	if (family == AF_INET6 && namelen >= (int)sizeof(struct sa6)) {
 		struct sa6 sin6 = {};
 		bpf_probe_read_kernel(&sin6, sizeof(sin6), name);
+		if (sin6.port == 0)
+			return 0;
 		return emit(17, family, sin6.addr, __builtin_bswap16(sin6.port));
 	}
 	return 0;

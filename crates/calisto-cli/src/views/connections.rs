@@ -244,7 +244,7 @@ fn rule(item: &ConnectionItem) -> &'static str {
     match item.app.kind {
         AppKind::Flatpak => copy::RULE_FLATPAK,
         AppKind::Profile | AppKind::Desktop => copy::RULE_APP,
-        AppKind::Unit if item.key.starts_with("system:") => copy::RULE_SYSTEM_UNIT,
+        AppKind::Unit if item.key.starts_with("unit:system:") => copy::RULE_SYSTEM_UNIT,
         AppKind::Unit => copy::RULE_USER_UNIT,
         AppKind::Exe | AppKind::Unknown => copy::RULE_EXE,
     }
