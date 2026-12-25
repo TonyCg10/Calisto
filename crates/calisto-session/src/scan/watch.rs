@@ -317,6 +317,7 @@ mod tests {
 
     const FAST: Duration = Duration::from_millis(60);
 
+    #[allow(clippy::struct_field_names)]
     struct Home {
         tmp: TempDir,
         home: PathBuf,

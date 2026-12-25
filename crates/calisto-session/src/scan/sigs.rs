@@ -95,7 +95,10 @@ pub fn read_signatures(database: &Path) -> Option<Sigs> {
         .take(DATABASE_ENTRIES)
     {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.ends_with(".cvd") || name.ends_with(".cld")) {
+        // ClamAV writes these two names in lower case.
+        #[allow(clippy::case_sensitive_file_extension_comparisons)]
+        let other = !(name.ends_with(".cvd") || name.ends_with(".cld"));
+        if other {
             continue;
         }
         let Ok(file) = open_target(&entry.path(), None) else {

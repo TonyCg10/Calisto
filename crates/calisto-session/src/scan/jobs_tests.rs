@@ -87,6 +87,8 @@ fn fast() -> Settings {
     }
 }
 
+// Result: it is what `FakeQuiet` carries.
+#[allow(clippy::unnecessary_wraps)]
 fn idle_quiet() -> Result<QuietReading, String> {
     Ok(QuietReading {
         on_battery: false,
@@ -96,6 +98,7 @@ fn idle_quiet() -> Result<QuietReading, String> {
     })
 }
 
+#[allow(clippy::unnecessary_wraps)]
 fn user_back() -> Result<QuietReading, String> {
     Ok(QuietReading {
         on_battery: false,

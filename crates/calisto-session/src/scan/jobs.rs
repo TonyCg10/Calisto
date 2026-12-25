@@ -61,7 +61,9 @@ pub(crate) enum Manual {
     Path(PathBuf),
 }
 
+// One mutex guards these flags together; a state enum would not model them.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 struct Inbox {
     arrivals: VecDeque<PathBuf>,
     queued: HashSet<PathBuf>,
@@ -518,7 +520,7 @@ impl Worker {
                 made.map_err(|e| {
                     warn(&format!(
                         "no inotify, arrivals wait for the daily pass: {e}"
-                    ))
+                    ));
                 })
                 .ok()
             });
@@ -671,7 +673,7 @@ impl Worker {
             return false;
         };
         if self.quiet_ended(&job, now) {
-            self.finish(job, true);
+            self.finish(&job, true);
             return false;
         }
         let outcome = self.step(&mut job);
@@ -685,12 +687,12 @@ impl Worker {
                 true
             }
             Step::Done => {
-                self.finish(job, false);
+                self.finish(&job, false);
                 false
             }
             Step::Engine(error) => {
                 self.engine_failed(&error, now);
-                self.finish(job, true);
+                self.finish(&job, true);
                 false
             }
         }
@@ -831,7 +833,7 @@ impl Worker {
             next: 0,
             files_left: MAX_FILES,
         };
-        let total = self.count_pass(&mut feed);
+        let total = Self::count_pass(&mut feed);
         let mut job = Active::new(ScanKind::Daily, "watched", Feed::Pass(feed), forced);
         job.total = Some(total);
         self.job = Some(job);
@@ -839,7 +841,7 @@ impl Worker {
     }
 
     /// The files a pass has left from its start place, counted without opening any.
-    fn count_pass(&self, feed: &mut PassFeed) -> u64 {
+    fn count_pass(feed: &mut PassFeed) -> u64 {
         let deadline = Instant::now() + COUNT_DEADLINE;
         let mut total = 0_u64;
         for (index, place) in feed.places.iter().enumerate().skip(feed.at) {
@@ -948,7 +950,7 @@ impl Worker {
     }
 
     /// Ends a job: its line in the history, the pass bookkeeping, and the paused pass resumes.
-    fn finish(&mut self, job: Active, stopped: bool) {
+    fn finish(&mut self, job: &Active, stopped: bool) {
         let kind = job.kind;
         let worth_recording = if kind == ScanKind::Arrival {
             job.scanned > 0
@@ -1004,7 +1006,7 @@ impl Worker {
     /// A person's stop: the running scan (and a pass paused under arrivals) ends, an arrival drain goes on.
     fn stop_manual(&mut self) {
         if let Some(paused) = self.paused.take() {
-            self.finish(paused, true);
+            self.finish(&paused, true);
         }
         if let Some(job) = self.job.take() {
             if job.kind == ScanKind::Arrival {
@@ -1013,17 +1015,17 @@ impl Worker {
                 if job.kind == ScanKind::Daily {
                     self.daily_blocked = true;
                 }
-                self.finish(job, true);
+                self.finish(&job, true);
             }
         }
     }
 
     fn stop_all(&mut self) {
         if let Some(paused) = self.paused.take() {
-            self.finish(paused, true);
+            self.finish(&paused, true);
         }
         if let Some(job) = self.job.take() {
-            self.finish(job, true);
+            self.finish(&job, true);
         }
     }
 
@@ -1113,15 +1115,15 @@ impl Worker {
 
     fn snapshot(&self) -> Snapshot {
         let config = &self.env.config;
-        let state = if !config.enabled {
-            EngineState::Off
-        } else {
+        let state = if config.enabled {
             match self.status {
                 Status::Missing => EngineState::Missing,
                 Status::Unavailable(_) => EngineState::Unavailable,
                 Status::Ready if self.job.is_some() => EngineState::Running,
                 Status::Ready => EngineState::Idle,
             }
+        } else {
+            EngineState::Off
         };
         let reason = match &self.status {
             Status::Unavailable(why) if config.enabled => Some(why.clone()),

@@ -253,7 +253,7 @@ fn open_target_refuses_links_fifos_and_other_owners() {
     assert!(open_target(&real, Some(me.wrapping_add(1))).is_err());
 }
 
-/// Needs ClamAV and `/var/lib/clamav`; about 70 s. Run with `CALISTO_CLAMD_TEST=1`.
+/// Needs `ClamAV` and `/var/lib/clamav`; about 70 s. Run with `CALISTO_CLAMD_TEST=1`.
 #[test]
 fn the_real_engine_finds_eicar_and_leaves_nothing_behind() {
     if std::env::var_os("CALISTO_CLAMD_TEST").is_none() {

@@ -43,6 +43,8 @@ mod tests {
 
     const NOW: u64 = 1_000_000;
 
+    type Case = (&'static str, fn(&mut QuietInputs), bool);
+
     fn base() -> QuietInputs {
         QuietInputs {
             on_battery: false,
@@ -57,7 +59,7 @@ mod tests {
     #[test]
     fn conditions_table() {
         let cfg = AvConfig::default();
-        let cases: &[(&str, fn(&mut QuietInputs), bool)] = &[
+        let cases: &[Case] = &[
             ("all hold", |_| {}, true),
             ("29 percent", |i| i.battery_pct = Some(29), false),
             (

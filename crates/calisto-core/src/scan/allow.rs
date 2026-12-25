@@ -162,7 +162,7 @@ mod tests {
             "not json".to_owned(),
             r#"[{"sha256":"zz","signature":"s","name":"n","from":"f","at":"a"}]"#.to_owned(),
             r#"[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","signature":"s","name":"n","from":"f","at":"a","x":1}]"#.to_owned(),
-            "[]".repeat(1) + &" ".repeat(2 * 1024 * 1024),
+            "[]".to_owned() + &" ".repeat(2 * 1024 * 1024),
         ] {
             std::fs::write(&path, bad).unwrap();
             assert!(Allow::load(&path).is_err());

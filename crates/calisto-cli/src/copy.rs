@@ -854,7 +854,7 @@ No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Q
             )
         }
     }
-    /// Barita section 6, ClamAV missing.
+    /// Barita section 6, `ClamAV` missing.
     pub const MISSING_TITLE: &str = "ClamAV no está instalado";
     pub const MISSING_BODY: &str = "Calisto usa ClamAV para buscar virus y no lo instala por su cuenta. Con estas dos órdenes queda instalado y con las firmas al día; la vigilancia empieza sola en cuanto estén:";
     pub const MISSING_COMMANDS: [&str; 2] = [
@@ -1106,7 +1106,7 @@ No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Q
                 "hay un análisis en marcha o esperando; para pararlo: calisto scan stop"
             }
             Some(Reason::TooLarge) => "el archivo es demasiado grande",
-            Some(Reason::Bus) | Some(Reason::Io) | None => "error de lectura o escritura",
+            Some(Reason::Bus | Reason::Io) | None => "error de lectura o escritura",
         }
     }
 

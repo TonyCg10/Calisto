@@ -69,7 +69,7 @@ impl Places {
         })
     }
 
-    /// The folders watched without being added: downloads, documents, AppImages.
+    /// The folders watched without being added: downloads, documents, `AppImages`.
     #[must_use]
     pub fn defaults(&self) -> Vec<PathBuf> {
         vec![
@@ -377,11 +377,9 @@ pub fn open_quick(target: &Target, uid: u32) -> io::Result<fs::File> {
     }
     let file = fs::File::options()
         .read(true)
-        .custom_flags(
-            (rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::NONBLOCK)
-                .bits()
-                .cast_signed(),
-        )
+        .custom_flags(calisto_core::fsutil::open_flags(
+            rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::NONBLOCK,
+        ))
         .open(&target.path)?;
     let meta = file.metadata()?;
     if !meta.file_type().is_file() || meta.uid() != uid {

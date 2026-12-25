@@ -1,4 +1,4 @@
-//! The machine's quiet conditions for the daily pass: logind (idle, locked) and UPower (mains, battery), behind a trait.
+//! The machine's quiet conditions for the daily pass: logind (idle, locked) and `UPower` (mains, battery), behind a trait.
 
 use std::thread;
 use std::time::Duration;
@@ -39,7 +39,7 @@ pub trait QuietSource: Send {
     fn watch(&mut self, _wake: Box<dyn Fn() + Send>) {}
 }
 
-/// logind and UPower on the system bus.
+/// logind and `UPower` on the system bus.
 #[derive(Default)]
 pub struct DbusQuiet {
     connection: Option<Connection>,

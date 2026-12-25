@@ -3,6 +3,14 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+/// `OFlags` as `custom_flags` takes them. Every open flag sits below bit 31, so the cast keeps them all
+/// (`u32::cast_signed` needs Rust 1.87; the workspace allows 1.85).
+#[must_use]
+#[allow(clippy::cast_possible_wrap)]
+pub fn open_flags(flags: rustix::fs::OFlags) -> i32 {
+    flags.bits() as i32
+}
+
 /// Opens a regular file. A FIFO or a device at the path would block an `open` or a `read`
 /// forever, so the open is non-blocking and anything but a regular file is `InvalidInput`.
 ///

@@ -63,7 +63,7 @@ pub struct ScansSource {
 }
 
 impl ScansSource {
-    /// The real service: logind and UPower for the quiet conditions, the sandboxed `clamd`, the
+    /// The real service: logind and `UPower` for the quiet conditions, the sandboxed `clamd`, the
     /// notification bus. Detections are only counted; `sources()` files them with `with_found`.
     #[must_use]
     pub fn system(config: &Config) -> ScansSource {

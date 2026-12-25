@@ -362,11 +362,9 @@ impl From<io::Error> for MoveError {
 fn nofollow_open(path: &Path) -> io::Result<File> {
     let file = File::options()
         .read(true)
-        .custom_flags(
-            (OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::NONBLOCK)
-                .bits()
-                .cast_signed(),
-        )
+        .custom_flags(crate::fsutil::open_flags(
+            OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::NONBLOCK,
+        ))
         .open(path)?;
     if file.metadata()?.file_type().is_file() {
         Ok(file)
@@ -393,7 +391,7 @@ fn copy_new(src: &File, target: &Path, mode: u32, sha256: &str) -> Result<File, 
         .write(true)
         .create_new(true)
         .mode(mode)
-        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+        .custom_flags(crate::fsutil::open_flags(OFlags::NOFOLLOW))
         .open(target)?;
     let copied = (|| -> Result<(), MoveError> {
         let mut hasher = Sha256::new();
@@ -651,9 +649,8 @@ pub(crate) fn plan_restore(
     if record.state != RecState::Quarantined || !is_regular(&data) {
         return Err(refused(Reason::InvalidTarget));
     }
-    let digest = match nofollow_open(&data).and_then(|f| hash_file(&f, MAX_FILE_BYTES)) {
-        Ok((digest, _)) => digest,
-        Err(_) => return Err(failed(Reason::Io)),
+    let Ok((digest, _)) = nofollow_open(&data).and_then(|f| hash_file(&f, MAX_FILE_BYTES)) else {
+        return Err(failed(Reason::Io));
     };
     if digest != record.sha256 {
         return Err(refused(Reason::ChangedSince));
@@ -798,57 +795,19 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
     let Some(shown) = found.shown.to_str().filter(|s| plain_path(s)) else {
         return fail("the path is not plain UTF-8");
     };
-    let mut record = QRecord {
-        from: shown.to_owned(),
-        size,
-        mode: meta.mode() & 0o7777,
-        mtime: meta.mtime(),
-        mtime_nsec: u32::try_from(meta.mtime_nsec()).unwrap_or(0),
-        sha256: sha256.clone(),
-        signature: found.signature.to_owned(),
-        how: found.how,
-        at: now.to_owned(),
-        engine: found.engine.clone(),
-        state: RecState::Held,
-        reason: None,
-        gone_at: None,
-    };
+    let mut record = held_record(found, shown, &meta, sha256.clone(), size, now);
     if !record.valid() {
         return fail("the detection does not fit the record");
     }
-    let held = if !roots.enabled {
-        Some((HeldKind::ActionsOff, "actions are off"))
-    } else if found.held {
-        let kind = if found.path.starts_with("/proc") {
-            HeldKind::Running
-        } else {
-            HeldKind::Startup
-        };
-        Some((
-            kind,
-            "a running program or one that starts with the session",
-        ))
-    } else if found.path != found.shown {
-        Some((HeldKind::Unsafe, "scanned through a different path"))
-    } else if meta.uid() != rustix::process::getuid().as_raw() {
-        Some((HeldKind::Unsafe, "owned by another user"))
-    } else {
-        None
-    };
+    let held = hold_reason(roots, found, &meta);
     let _lock = match journal::lock(roots) {
         Ok(file) => file,
         Err((_, reason)) => return fail(format!("journal lock: {reason:?}")),
     };
     let root = &roots.scan.quarantine;
-    let (id, fresh) = match existing_held(root, &record) {
-        Some(id) => (id, false),
-        None => match next_id(root).and_then(|id| {
-            create_dir_mode(&dir_of(root, &id), DIR_MODE)?;
-            Ok(id)
-        }) {
-            Ok(id) => (id, true),
-            Err(e) => return fail(format!("cannot make a quarantine directory: {e}")),
-        },
+    let (id, fresh) = match claim_dir(root, &record) {
+        Ok(claimed) => claimed,
+        Err(e) => return fail(format!("cannot make a quarantine directory: {e}")),
     };
     let store = |record: &QRecord| write_record(root, &id, record);
     let failed_with = |reason: String| Intake::Failed {
@@ -905,6 +864,69 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
             failed_with(why)
         }
     }
+}
+
+/// The journal record for a detection, before its state is known.
+fn held_record(
+    found: &Found<'_>,
+    shown: &str,
+    meta: &std::fs::Metadata,
+    sha256: String,
+    size: u64,
+    now: &str,
+) -> QRecord {
+    QRecord {
+        from: shown.to_owned(),
+        size,
+        mode: meta.mode() & 0o7777,
+        mtime: meta.mtime(),
+        mtime_nsec: u32::try_from(meta.mtime_nsec()).unwrap_or(0),
+        sha256,
+        signature: found.signature.to_owned(),
+        how: found.how,
+        at: now.to_owned(),
+        engine: found.engine.clone(),
+        state: RecState::Held,
+        reason: None,
+        gone_at: None,
+    }
+}
+
+/// Why a detection is kept in place instead of moved, if it is.
+fn hold_reason(
+    roots: &Roots,
+    found: &Found<'_>,
+    meta: &std::fs::Metadata,
+) -> Option<(HeldKind, &'static str)> {
+    if !roots.enabled {
+        Some((HeldKind::ActionsOff, "actions are off"))
+    } else if found.held {
+        let kind = if found.path.starts_with("/proc") {
+            HeldKind::Running
+        } else {
+            HeldKind::Startup
+        };
+        Some((
+            kind,
+            "a running program or one that starts with the session",
+        ))
+    } else if found.path != found.shown {
+        Some((HeldKind::Unsafe, "scanned through a different path"))
+    } else if meta.uid() != rustix::process::getuid().as_raw() {
+        Some((HeldKind::Unsafe, "owned by another user"))
+    } else {
+        None
+    }
+}
+
+/// The quarantine directory for `record`: an existing held one, or a new one (`true`).
+fn claim_dir(root: &Path, record: &QRecord) -> io::Result<(String, bool)> {
+    if let Some(id) = existing_held(root, record) {
+        return Ok((id, false));
+    }
+    let id = next_id(root)?;
+    create_dir_mode(&dir_of(root, &id), DIR_MODE)?;
+    Ok((id, true))
 }
 
 /// Gives a quarantined file back with the service stopped: the same plan and the same journal record as
@@ -1509,7 +1531,7 @@ mod tests {
         };
         let added = act(&f, add.clone(), false);
         assert_eq!(added.status, ResultStatus::Applied, "{added:?}");
-        assert_eq!(load_added(&f.roots.scan.paths), [src.clone()]);
+        assert_eq!(load_added(&f.roots.scan.paths), std::slice::from_ref(&src));
         assert_eq!(act(&f, add, false).status, ResultStatus::Already);
         let undone = f.undo(added.undo_id.as_deref().unwrap());
         assert_eq!(undone.status, ResultStatus::Applied);

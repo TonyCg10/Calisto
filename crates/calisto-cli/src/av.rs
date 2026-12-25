@@ -549,12 +549,12 @@ mod tests {
         (item, path)
     }
 
-    fn typed(text: &str) -> Option<Terminal> {
-        Some(Terminal {
+    fn typed(text: &str) -> Terminal {
+        Terminal {
             input: Box::new(io::Cursor::new(text.as_bytes().to_vec())),
             output: Box::new(io::sink()),
             colour: false,
-        })
+        }
     }
 
     fn allowed(roots: &Roots) -> usize {
@@ -566,7 +566,7 @@ mod tests {
         let (_tmp, roots) = roots("ok");
         let (item, path) = quarantined(&roots);
         let apply = || Ok(restore(&roots, &item.key, true, NOW));
-        let code = restore_flow(&item, true, typed("tool.exe\n"), &apply, None);
+        let code = restore_flow(&item, true, Some(typed("tool.exe\n")), &apply, None);
         assert_eq!(code, 0);
         assert_eq!(std::fs::read(&path).unwrap(), b"bytes that are only a test");
         assert_eq!(allowed(&roots), 1);
@@ -579,7 +579,7 @@ mod tests {
         let (item, path) = quarantined(&roots);
         let apply = || Ok(restore(&roots, &item.key, false, NOW));
         assert_eq!(
-            restore_flow(&item, false, typed("tool.exe\n"), &apply, None),
+            restore_flow(&item, false, Some(typed("tool.exe\n")), &apply, None),
             0
         );
         assert!(path.exists());
@@ -597,7 +597,7 @@ mod tests {
         };
         for answer in ["tool.EXE\n", "\n", "y\n", "tool.exe extra\n", ""] {
             assert_eq!(
-                restore_flow(&item, true, typed(answer), &apply, None),
+                restore_flow(&item, true, Some(typed(answer)), &apply, None),
                 EXIT_DECLINED,
                 "{answer:?}"
             );
@@ -627,7 +627,7 @@ mod tests {
         std::fs::write(&path, b"another file").unwrap();
         let apply = || Ok(restore(&roots, &item.key, false, NOW));
         assert_eq!(
-            restore_flow(&item, false, typed("tool.exe\n"), &apply, None),
+            restore_flow(&item, false, Some(typed("tool.exe\n")), &apply, None),
             0
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"another file");

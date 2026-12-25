@@ -135,7 +135,7 @@ pub fn bwrap_argv(spec: &EngineSpec) -> Vec<OsString> {
 /// Why the engine cannot scan at all. A file that fails to scan is `Verdict::Error` instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
-    /// ClamAV, bubblewrap or the signatures are not installed.
+    /// `ClamAV`, bubblewrap or the signatures are not installed.
     Missing(String),
     /// The engine did not answer after its tries, or stopped twice in one job; the last stderr line.
     Unavailable(String),
@@ -279,13 +279,11 @@ impl Drop for SandboxChild {
 pub fn open_target(path: &Path, owner: Option<u32>) -> io::Result<File> {
     let file = File::options()
         .read(true)
-        .custom_flags(
-            (rustix::fs::OFlags::NOFOLLOW
+        .custom_flags(calisto_core::fsutil::open_flags(
+            rustix::fs::OFlags::NOFOLLOW
                 | rustix::fs::OFlags::NOCTTY
-                | rustix::fs::OFlags::NONBLOCK)
-                .bits()
-                .cast_signed(),
-        )
+                | rustix::fs::OFlags::NONBLOCK,
+        ))
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {

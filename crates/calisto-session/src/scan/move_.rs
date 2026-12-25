@@ -111,12 +111,12 @@ impl Quarantiner {
         }
     }
 
-    fn tell(&mut self, notice: Notice) {
+    fn tell(&mut self, notice: &Notice) {
         if !self.notices {
             return;
         }
         match self.limiter.check(Instant::now()) {
-            Verdict::Send => self.notifier.send(&notice),
+            Verdict::Send => self.notifier.send(notice),
             Verdict::Collapse => self.notifier.send(&Notice {
                 summary: copy::MORE_DETECTIONS_SUMMARY.to_owned(),
                 body: copy::MORE_DETECTIONS_BODY.to_owned(),
@@ -160,7 +160,7 @@ impl OnFound for Quarantiner {
         let signature = detection.signature.as_str();
         match filed {
             Intake::Quarantined(_) => {
-                self.tell(notice(
+                self.tell(&notice(
                     copy::quarantined_summary(&name),
                     copy::quarantined_body(signature, &folder),
                 ));
@@ -168,7 +168,7 @@ impl OnFound for Quarantiner {
             }
             Intake::Held { kind, fresh, .. } => {
                 if fresh {
-                    self.tell(notice(
+                    self.tell(&notice(
                         copy::held_summary(&name),
                         copy::held_body(signature, kind),
                     ));
@@ -178,7 +178,7 @@ impl OnFound for Quarantiner {
             Intake::Allowed => FoundOutcome::Allowed,
             Intake::Failed { reason, fresh, .. } => {
                 if fresh {
-                    self.tell(notice(
+                    self.tell(&notice(
                         copy::failed_summary(&name),
                         copy::failed_body(signature, &folder),
                     ));
@@ -422,6 +422,7 @@ mod tests {
     /// the same bytes, the record and the journal are there; restore with the exemption, and the same
     /// arrival is then allowed and stays.
     #[test]
+    #[allow(clippy::too_many_lines)] // one end-to-end story, steps share the rig
     fn an_arrival_through_the_worker_is_quarantined_restored_then_allowed() {
         let tmp = TempDir::new("move");
         let roots = roots(&tmp);

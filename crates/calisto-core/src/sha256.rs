@@ -1,5 +1,6 @@
 //! SHA-256 in process: the quarantine hashes the descriptor it was handed, with no child and no new dependency.
 
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -149,12 +150,14 @@ impl Sha256 {
         self.block[56..].copy_from_slice(&bits.to_be_bytes());
         let block = self.block;
         self.compress(&block);
-        self.state
-            .iter()
-            .map(|word| format!("{word:08x}"))
-            .collect()
+        self.state.iter().fold(String::new(), |mut out, word| {
+            let _ = write!(out, "{word:08x}");
+            out
+        })
     }
 
+    // names of FIPS 180-4
+    #[allow(clippy::many_single_char_names)]
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0_u32; 64];
         for (slot, bytes) in w.iter_mut().zip(block.chunks_exact(4)) {

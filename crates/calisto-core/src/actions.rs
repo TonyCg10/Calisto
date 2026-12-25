@@ -551,7 +551,7 @@ impl JEffect {
                     && valid_signature(signature)
                     && [before, after]
                         .iter()
-                        .all(|entry| entry.as_ref().is_none_or(|e| allow_entry_ok(e)))
+                        .all(|entry| entry.as_ref().is_none_or(allow_entry_ok))
             }
             JEffect::ScanPath { path, .. } => plain_path(path),
         }
@@ -882,6 +882,36 @@ fn load_allow(roots: &Roots) -> Result<Allow, Fail> {
     Allow::load(&roots.scan.allow).map_err(|_| failed(Reason::Io))
 }
 
+fn apply_scan_allow(
+    roots: &Roots,
+    sha256: &str,
+    signature: &str,
+    entry: Option<&AllowEntry>,
+) -> Result<(), Reason> {
+    let mut list = load_allow(roots).map_err(|(_, reason)| reason)?;
+    match entry {
+        Some(entry) => {
+            if !list.add(entry.clone()) {
+                return Err(Reason::TooLarge);
+            }
+        }
+        None => {
+            list.remove(sha256, signature);
+        }
+    }
+    list.save(&roots.scan.allow).map_err(|_| Reason::Io)
+}
+
+fn apply_scan_path(roots: &Roots, path: &str, present: bool) -> Result<(), Reason> {
+    let path = PathBuf::from(path);
+    let mut added = peek_added(&roots.scan.paths);
+    added.retain(|p| *p != path);
+    if present {
+        added.push(path);
+    }
+    save_added(&roots.scan.paths, &added).map_err(|_| Reason::Io)
+}
+
 fn apply(
     effect: &JEffect,
     side: Side,
@@ -959,33 +989,12 @@ fn apply(
             signature,
             before,
             after,
-        } => {
-            let mut list = load_allow(roots).map_err(|(_, reason)| reason)?;
-            match side.pick(before, after) {
-                Some(entry) => {
-                    if !list.add(entry.clone()) {
-                        return Err(Reason::TooLarge);
-                    }
-                }
-                None => {
-                    list.remove(sha256, signature);
-                }
-            }
-            list.save(&roots.scan.allow).map_err(|_| Reason::Io)
-        }
+        } => apply_scan_allow(roots, sha256, signature, side.pick(before, after).as_ref()),
         JEffect::ScanPath {
             path,
             before,
             after,
-        } => {
-            let path = PathBuf::from(path);
-            let mut added = peek_added(&roots.scan.paths);
-            added.retain(|p| *p != path);
-            if *side.pick(before, after) {
-                added.push(path);
-            }
-            save_added(&roots.scan.paths, &added).map_err(|_| Reason::Io)
-        }
+        } => apply_scan_path(roots, path, *side.pick(before, after)),
         JEffect::Known { undo, on, reversed } => {
             let store = portal.known().ok_or(Reason::InvalidTarget)?;
             // Forward is the action itself; backward is its undo.
@@ -1506,47 +1515,11 @@ impl<'a> Planner<'a> {
         effects.extend(self.drift_effects);
         effects.extend(self.known_effects);
         effects.extend(self.quarantine_effects);
-        if let Some(sim) = self.allow {
-            for entry in sim.before.entries() {
-                if !sim.now.matches(&entry.sha256, &entry.signature) {
-                    effects.push(JEffect::ScanAllow {
-                        sha256: entry.sha256.clone(),
-                        signature: entry.signature.clone(),
-                        before: Some(entry.clone()),
-                        after: None,
-                    });
-                }
-            }
-            for entry in sim.now.entries() {
-                if !sim.before.matches(&entry.sha256, &entry.signature) {
-                    effects.push(JEffect::ScanAllow {
-                        sha256: entry.sha256.clone(),
-                        signature: entry.signature.clone(),
-                        before: None,
-                        after: Some(entry.clone()),
-                    });
-                }
-            }
+        if let Some(sim) = &self.allow {
+            effects.extend(allow_effects(sim));
         }
-        if let Some(sim) = self.scan_paths {
-            let changes = sim
-                .before
-                .iter()
-                .filter(|p| !sim.now.contains(p))
-                .map(|p| (p, true, false))
-                .chain(
-                    sim.now
-                        .iter()
-                        .filter(|p| !sim.before.contains(p))
-                        .map(|p| (p, false, true)),
-                );
-            for (path, before, after) in changes {
-                effects.push(JEffect::ScanPath {
-                    path: path.to_string_lossy().into_owned(),
-                    before,
-                    after,
-                });
-            }
+        if let Some(sim) = &self.scan_paths {
+            effects.extend(path_effects(sim));
         }
         let portal_effects = effects
             .iter()
@@ -1564,6 +1537,53 @@ impl<'a> Planner<'a> {
             },
         })
     }
+}
+
+fn allow_effects(sim: &AllowSim) -> Vec<JEffect> {
+    let removed = sim
+        .before
+        .entries()
+        .iter()
+        .filter(|entry| !sim.now.matches(&entry.sha256, &entry.signature))
+        .map(|entry| JEffect::ScanAllow {
+            sha256: entry.sha256.clone(),
+            signature: entry.signature.clone(),
+            before: Some(entry.clone()),
+            after: None,
+        });
+    let added = sim
+        .now
+        .entries()
+        .iter()
+        .filter(|entry| !sim.before.matches(&entry.sha256, &entry.signature))
+        .map(|entry| JEffect::ScanAllow {
+            sha256: entry.sha256.clone(),
+            signature: entry.signature.clone(),
+            before: None,
+            after: Some(entry.clone()),
+        });
+    removed.chain(added).collect()
+}
+
+fn path_effects(sim: &PathSim) -> Vec<JEffect> {
+    let removed = sim
+        .before
+        .iter()
+        .filter(|p| !sim.now.contains(p))
+        .map(|p| (p, true, false));
+    let added = sim
+        .now
+        .iter()
+        .filter(|p| !sim.before.contains(p))
+        .map(|p| (p, false, true));
+    removed
+        .chain(added)
+        .map(|(path, before, after)| JEffect::ScanPath {
+            path: path.to_string_lossy().into_owned(),
+            before,
+            after,
+        })
+        .collect()
 }
 
 fn plan(

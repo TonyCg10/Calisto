@@ -169,7 +169,7 @@ mod tests {
             from: "/home/u/Descargas/eicar.com".to_owned(),
             at: "2026-12-24T09:00:00Z".to_owned(),
         };
-        let text = render_with(&[], &[allow.clone()], &options(80), HOME);
+        let text = render_with(&[], std::slice::from_ref(&allow), &options(80), HOME);
         assert_eq!(
             text,
             format!(
