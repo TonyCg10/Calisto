@@ -322,6 +322,7 @@ impl Relay {
                 if matches!(reply, Message::NetResult { .. }) {
                     if matches!(request, Request::NetRevert { .. })
                         && let Some(rule) = &rule
+                        && rule != crate::netrules::RESUME
                     {
                         self.mark_ended(rule);
                     }

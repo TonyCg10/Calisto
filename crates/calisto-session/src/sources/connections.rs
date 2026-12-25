@@ -629,6 +629,8 @@ fn run(ctx: &Context, link: &Link, mut env: Env, net: &NetState) {
             match &view.net_rules {
                 Feed::Down(reason) => {
                     ctx.publisher.unavailable(Area::NetRules, reason);
+                    // A down calistod is not paused: the old word would hide why nothing blocks.
+                    ctx.publisher.detail(Area::NetRules, None);
                     model.set_rules(Vec::new());
                 }
                 Feed::Ready(entries) => {

@@ -67,7 +67,12 @@ fn walk(
     paths: &mut HashMap<u64, String>,
     complete: &mut bool,
 ) {
-    if depth > MAX_DEPTH || paths.len() >= MAX_DIRS {
+    // Below the depth bound no cgroup can hold a rule's element (8 levels), so cutting there leaves
+    // the walk complete; the directory bound does not.
+    if depth > MAX_DEPTH {
+        return;
+    }
+    if paths.len() >= MAX_DIRS {
         *complete = false;
         return;
     }
@@ -79,7 +84,11 @@ fn walk(
         *complete = false;
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            *complete = false;
+            continue;
+        };
         // `file_type` of a directory entry does not follow symlinks.
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
@@ -141,8 +150,7 @@ mod tests {
         let id = fs::metadata(tmp.path().join(&deep)).unwrap().ino();
         let mut map = CgroupMap::new(tmp.path());
         assert_eq!(map.path_of(id, Instant::now()), None);
-        assert!(!map.all(Instant::now()).1, "a walk cut by depth says so");
-        fs::remove_dir_all(tmp.path().join("d0")).unwrap();
+        // Nothing that deep holds an element, so the cut does not make the walk partial.
         assert!(map.all(Instant::now()).1);
     }
 }

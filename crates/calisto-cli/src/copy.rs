@@ -961,12 +961,7 @@ pub fn pending_reverted(id: &str) -> String {
     format!("Deshecho: regla {id} quitada.")
 }
 
-pub fn resumed(change: Option<&str>) -> String {
-    match change {
-        Some(_) => "Bloqueos reanudados. Se deshacen solos en 60 s si no los mantienes; confírmalos en Barita o en el aviso.".to_owned(),
-        None => "Bloqueos reanudados.".to_owned(),
-    }
-}
+pub const RESUMED: &str = "Bloqueos reanudados.";
 
 pub fn resume_applied(secs: u64) -> String {
     format!("Reglas aplicadas otra vez. Vuelven a la pausa en {secs} s si no las mantienes.")

@@ -65,15 +65,21 @@ impl Enforcer {
             return;
         }
         let addrs: Vec<(IpAddr, Duration)> = wanted.into_iter().collect();
-        match self.ruleset.add_addrs(id, &addrs) {
-            Ok(()) => {
-                let known = self.addrs.entry(id).or_default();
-                for (addr, timeout) in addrs {
-                    known.insert(addr, now + timeout);
+        // One batch per 1024 addresses: a whole refeed in one would pass the socket's send buffer.
+        for chunk in addrs.chunks(1024) {
+            match self.ruleset.add_addrs(id, chunk) {
+                Ok(()) => {
+                    let known = self.addrs.entry(id).or_default();
+                    for (addr, timeout) in chunk {
+                        known.insert(*addr, now + *timeout);
+                    }
+                    self.dirty = true;
                 }
-                self.dirty = true;
+                Err(e) => {
+                    log::warn(&format!("feeding {id}: {e}"));
+                    return;
+                }
             }
-            Err(e) => log::warn(&format!("feeding {id}: {e}")),
         }
     }
 }

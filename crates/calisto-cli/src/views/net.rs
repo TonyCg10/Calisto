@@ -259,11 +259,6 @@ pub fn run_list(backend: &mut dyn Backend, options: &RenderOptions) -> Result<St
     let Some(status) = hello.areas.get(&Area::NetRules) else {
         return Ok(copy::NET_OLD_SERVICE.to_owned());
     };
-    if status.detail.as_deref() == Some("paused") {
-        return Ok(copy::NET_PAUSED.to_owned());
-    }
-    // The bad file stays named until a restart, while rules added since then apply: list them too.
-    let banner = (status.detail.as_deref() == Some("bad_file")).then_some(copy::NET_BAD_FILE);
     if status.state != AreaState::Ready {
         let reason = status.reason.as_deref().unwrap_or_default();
         return Ok(match (status.state, reason) {
@@ -282,6 +277,11 @@ pub fn run_list(backend: &mut dyn Backend, options: &RenderOptions) -> Result<St
             )),
         });
     }
+    if status.detail.as_deref() == Some("paused") {
+        return Ok(copy::NET_PAUSED.to_owned());
+    }
+    // The bad file stays named until a restart, while rules added since then apply: list them too.
+    let banner = (status.detail.as_deref() == Some("bad_file")).then_some(copy::NET_BAD_FILE);
     let items = match backend.get(&Request::Get {
         area: Area::NetRules,
         app: None,
@@ -454,7 +454,7 @@ pub fn run_resume(
             change: Some(change),
             ..
         } => change,
-        Message::NetResult { change: None, .. } => return Ok(copy::resumed(None)),
+        Message::NetResult { change: None, .. } => return Ok(copy::RESUMED.to_owned()),
         Message::Error(e) => return Err(net_error(&e, "", "")),
         _ => return Err(copy::net_failed("respuesta inesperada")),
     };
@@ -470,7 +470,7 @@ pub fn run_resume(
         Request::NetRevert { change }
     };
     match backend.net(&request).map_err(|e| client_text(&e))? {
-        Message::NetResult { .. } if keep => Ok(copy::resumed(None)),
+        Message::NetResult { .. } if keep => Ok(copy::RESUMED.to_owned()),
         Message::Error(e) if keep && e.code == ErrorCode::InvalidRequest => {
             Err(copy::NET_WINDOW_ENDED.to_owned())
         }
@@ -833,7 +833,7 @@ mod tests {
             &now,
         )
         .unwrap();
-        assert_eq!(out, copy::resumed(None));
+        assert_eq!(out, copy::RESUMED.to_owned());
         assert_eq!(
             fake.asked.last(),
             Some(&Request::NetKeep {

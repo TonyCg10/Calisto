@@ -199,6 +199,8 @@ impl Link {
         }
         let mut mirror = Mirror::default();
         let mut pending = None;
+        // When a hello for the detail is owed, and when the last one failed (retried 5 s later).
+        let (mut detail_due, mut detail_tried): (bool, Option<Instant>) = (false, None);
         let mut reader = BufReader::new(&stream);
         let mut line = Vec::new();
         loop {
@@ -219,8 +221,8 @@ impl Link {
                     let now_pending = mirror.net_rules.items.contains_key("pending");
                     if heard && pending != Some(now_pending) {
                         pending = Some(now_pending);
-                        let detail = self.net_detail();
-                        self.update(|view| view.net_detail = detail);
+                        detail_due = true;
+                        detail_tried = None;
                     }
                 }
                 Ok(_) => {}
@@ -233,34 +235,43 @@ impl Link {
                     ) => {}
                 Err(_) => return Ended::Reason(NOT_RUNNING.to_owned()),
             }
+            if detail_due && detail_tried.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
+                match self.net_detail() {
+                    Ok(detail) => {
+                        detail_due = false;
+                        self.update(|view| view.net_detail = detail);
+                    }
+                    Err(_) => detail_tried = Some(Instant::now()),
+                }
+            }
             if line.len() > MAX_MESSAGE_BYTES + 4096 {
                 return Ended::Reason("calistod sent a message past the bound".to_owned());
             }
         }
     }
 
-    /// `net_rules`' detail from a `hello` on a connection of its own; `None` when calistod gives none.
-    fn net_detail(&self) -> Option<String> {
-        let stream = UnixStream::connect(&self.path).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .ok()?;
+    /// `net_rules`' detail from a `hello` on a connection of its own (`Ok(None)`: calistod gives none).
+    fn net_detail(&self) -> io::Result<Option<String>> {
+        let stream = UnixStream::connect(&self.path)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let request = encode_request(&RequestEnvelope {
             version: 4,
             request: Request::Hello,
         });
-        (&stream).write_all(&request).ok()?;
+        (&stream).write_all(&request)?;
         let mut line = Vec::new();
         BufReader::new(io::Read::take(
             &stream,
             u64::try_from(MAX_MESSAGE_BYTES).unwrap_or(0),
         ))
-        .read_until(b'\n', &mut line)
-        .ok()?;
+        .read_until(b'\n', &mut line)?;
         match decode_message(&line) {
-            Ok((_, Message::Hello(hello))) => hello.areas.get(&Area::NetRules)?.detail.clone(),
-            _ => None,
+            Ok((_, Message::Hello(hello))) => Ok(hello
+                .areas
+                .get(&Area::NetRules)
+                .and_then(|status| status.detail.clone())),
+            _ => Err(io::Error::other("calistod gave no hello")),
         }
     }
 

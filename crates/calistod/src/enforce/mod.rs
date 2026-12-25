@@ -522,7 +522,7 @@ impl Enforcer {
         }
     }
 
-    /// One item per rule plus `pending` while a window runs. `unix` and `now` are the same moment.
+    /// One item per rule plus `pending` while a window runs.
     #[must_use]
     pub fn items(&self) -> Vec<NetRulesEntry> {
         let time = |secs: u64| rfc3339(UNIX_EPOCH + Duration::from_secs(secs));

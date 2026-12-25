@@ -16,6 +16,7 @@ no `net_rules`, and `get`/`subscribe` on it, every net request, and the fields `
 |---|---|
 | Area `net_rules` (`calistod`; relayed by `calisto-session`, which adds `name` and `hits_today`) | Section 2 |
 | `hello` of `calistod` | `mode` adds `enforce`; area `net_rules` may be `unavailable` (`reason` `no CAP_NET_ADMIN`) or `ready` with `detail` `paused` or `bad_file` |
+| `hello` of `calisto-session` | area `net_rules` carries the same `detail`, read from `calistod`'s `hello`. No item carries it: it changes only when `calistod` starts and when the `pending` item comes or goes, so a client of `calistod` asks `hello` again at those moments |
 | Requests | `net_rule_add`, `net_rule_remove`, `net_keep`, `net_revert`, `net_resume` (section 3) |
 | Reply | `net_result` |
 | Error | `refused` with `reason`; `busy`, `unauthorized`, `unavailable` as before |
@@ -39,8 +40,9 @@ Times are RFC 3339 UTC, as in v3.
   `calisto-session` alone adds `hits_today` (`hits` minus its value at the session's first sighting after local
   midnight; a counter below that baseline restarts it at 0; memory only, so a session that starts mid-day
   undercounts that day) and `name` (display name of the application).
-- **`pending`**: present only while a change window runs; `change_rule` is the rule it concerns, `deadline` the
-  absolute end. The change id is not here: only the connection that asked gets it.
+- **`pending`**: present only while a change window runs; `change_rule` is the rule it concerns, or `resume`
+  for the window of a `net_resume` (every kept rule applies again; it ends in the pause unless kept), `deadline`
+  the absolute end, fixed when the window opens. The change id is not here: only the connection that asked gets it.
 - **`reverted:<change hex>`** (`calisto-session` only): the last 16 changes that ended without a keep. `why` is
   `timeout` (the deadline passed, or `calistod` stopped) or `reverted` (the session relayed a `net_revert` or
   `net_rule_remove` for it). `at` is when the session saw it end; `name` the display name. When the session never
