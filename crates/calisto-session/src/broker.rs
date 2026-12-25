@@ -210,15 +210,30 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
     app.filter(|_| area == Area::Destinations)
 }
 
-/// Takes from a v3 message what a peer at `version` must not see: the overview's `connections`.
-fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    if version >= 3 || area != Area::Overview {
+/// Takes from an item what a peer at `version` must not see: the overview's `connections` below
+/// v3 and the F7 fields (`blocked`, `cut`, `blockable`, `why`) below v4.
+fn strip_item(version: u32, area: Area, item: &mut Value) {
+    let Some(object) = item.as_object_mut() else {
         return;
+    };
+    if version < 3 && area == Area::Overview {
+        object.remove("connections");
     }
-    for item in items {
-        if let Some(object) = item.as_object_mut() {
-            object.remove("connections");
+    if version < 4 {
+        let fields: &[&str] = match area {
+            Area::Destinations => &["blocked"],
+            Area::Connections => &["cut", "blockable", "why"],
+            _ => &[],
+        };
+        for field in fields {
+            object.remove(*field);
         }
+    }
+}
+
+fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
+    for item in items {
+        strip_item(version, area, item);
     }
 }
 
@@ -273,13 +288,9 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            if version < 3 && *area == Area::Overview {
-                for change in &mut changes {
-                    if let Change::Upsert { item, .. } = change
-                        && let Some(object) = item.as_object_mut()
-                    {
-                        object.remove("connections");
-                    }
+            for change in &mut changes {
+                if let Change::Upsert { item, .. } = change {
+                    strip_item(version, *area, item);
                 }
             }
             Message::Changes {

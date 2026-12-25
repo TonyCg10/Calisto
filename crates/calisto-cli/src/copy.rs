@@ -486,6 +486,7 @@ pub fn status_header(version: &str, mode: Mode, running: bool) -> String {
     let mode = match mode {
         Mode::Observe => "solo lectura",
         Mode::Manage => "con cambios",
+        Mode::Enforce => "con bloqueo",
         Mode::Disabled => "desactivado",
     };
     let service = if running {

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS,
-    ProtocolError, SUPPORTED_VERSIONS,
+    Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_RULE_ADDR,
+    MAX_RULE_NAME, MAX_SUBSCRIBE_AREAS, ProtocolError, RuleDest, SUPPORTED_VERSIONS, bound_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +33,25 @@ pub enum Request {
     Undo {
         id: String,
     },
+    /// Protocol v4: block `app` (an identity key) wholly (`dest` null) or one destination.
+    NetRuleAdd {
+        app: String,
+        dest: Option<RuleDest>,
+    },
+    /// Protocol v4: remove rule `id` (`n<k>`) at once.
+    NetRuleRemove {
+        id: String,
+    },
+    /// Protocol v4: keep the pending change (32 hex digits).
+    NetKeep {
+        change: String,
+    },
+    /// Protocol v4: undo the pending change.
+    NetRevert {
+        change: String,
+    },
+    /// Protocol v4: lift a pause of enforcement; opens a window.
+    NetResume,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,6 +89,20 @@ enum RawRequest {
     Undo {
         id: String,
     },
+    NetRuleAdd {
+        app: String,
+        dest: Option<RuleDest>,
+    },
+    NetRuleRemove {
+        id: String,
+    },
+    NetKeep {
+        change: String,
+    },
+    NetRevert {
+        change: String,
+    },
+    NetResume {},
 }
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
@@ -125,6 +158,36 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
         }
     }
     Ok(())
+}
+
+fn check_net_id(id: &str) -> Result<(), ProtocolError> {
+    let digits = id.strip_prefix('n').unwrap_or_default();
+    if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid("a rule id is n and digits"));
+    }
+    Ok(())
+}
+
+fn check_net_change(change: &str) -> Result<(), ProtocolError> {
+    if change.len() != 32 || !change.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("a change id is 32 hex digits"));
+    }
+    Ok(())
+}
+
+fn check_net_add(app: &str, dest: Option<&RuleDest>) -> Result<(), ProtocolError> {
+    if app.is_empty() || bound_text(app) != app || app.bytes().any(|b| b.is_ascii_control()) {
+        return Err(invalid("app is an identity key of 1 to 512 units"));
+    }
+    match dest {
+        Some(RuleDest::Name(n)) if n.name.is_empty() || n.name.len() > MAX_RULE_NAME => {
+            Err(invalid("dest name is 1 to 253 bytes"))
+        }
+        Some(RuleDest::Addr(a)) if a.addr.is_empty() || a.addr.len() > MAX_RULE_ADDR => {
+            Err(invalid("dest addr is 1 to 64 bytes"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Decodes one request line.
@@ -188,6 +251,30 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             }
             Request::Undo { id }
         }
+        net => {
+            if version < 4 {
+                return Err(invalid("network requests need protocol version 4"));
+            }
+            match net {
+                RawRequest::NetRuleAdd { app, dest } => {
+                    check_net_add(&app, dest.as_ref())?;
+                    Request::NetRuleAdd { app, dest }
+                }
+                RawRequest::NetRuleRemove { id } => {
+                    check_net_id(&id)?;
+                    Request::NetRuleRemove { id }
+                }
+                RawRequest::NetKeep { change } => {
+                    check_net_change(&change)?;
+                    Request::NetKeep { change }
+                }
+                RawRequest::NetRevert { change } => {
+                    check_net_change(&change)?;
+                    Request::NetRevert { change }
+                }
+                _ => Request::NetResume,
+            }
+        }
     };
     Ok(RequestEnvelope { version, request })
 }
@@ -212,7 +299,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
     }
 
     #[test]

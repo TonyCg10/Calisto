@@ -260,6 +260,7 @@ dependencies = [
  "calisto-aur",
  "calisto-core",
  "calisto-proto",
+ "nix",
  "rustix",
  "serde",
  "serde_json",

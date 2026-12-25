@@ -415,6 +415,15 @@ fn serve(
             ErrorCode::InvalidRequest,
             "calistod serves no actions",
         ))),
+        // Placeholder until the F7 server chunk decodes the five net requests.
+        Request::NetRuleAdd { .. }
+        | Request::NetRuleRemove { .. }
+        | Request::NetKeep { .. }
+        | Request::NetRevert { .. }
+        | Request::NetResume => Some(Message::Error(ProtocolError::new(
+            ErrorCode::InvalidRequest,
+            "calistod does not serve network rules yet",
+        ))),
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(

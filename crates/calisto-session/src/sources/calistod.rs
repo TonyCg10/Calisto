@@ -1,4 +1,4 @@
-//! Client of calistod's v3 socket: one subscription to `destinations` and `listeners`, reconnecting with backoff.
+//! Client of calistod's socket: one subscription to `destinations`, `listeners` and `net_rules`, reconnecting with backoff.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calisto_proto::{
-    Area, Change, DestinationItem, ErrorCode, ListenerItem, MAX_MESSAGE_BYTES, Message, Request,
-    RequestEnvelope, decode_message, encode_request,
+    Area, Change, DestinationItem, ErrorCode, ListenerItem, MAX_MESSAGE_BYTES, Message,
+    NetRulesEntry, Request, RequestEnvelope, decode_message, encode_request,
 };
 use serde_json::Value;
 
@@ -65,6 +65,8 @@ pub(crate) struct View {
     pub(crate) generation: u64,
     pub(crate) destinations: Feed<DestinationItem>,
     pub(crate) listeners: Feed<ListenerItem>,
+    /// Protocol v4; down on its own when calistod lacks `CAP_NET_ADMIN`.
+    pub(crate) net_rules: Feed<NetRulesEntry>,
 }
 
 pub(crate) struct Link {
@@ -84,6 +86,7 @@ impl Link {
                 generation: 0,
                 destinations: Feed::Down(CONNECTING.to_owned()),
                 listeners: Feed::Down(CONNECTING.to_owned()),
+                net_rules: Feed::Down(CONNECTING.to_owned()),
             }),
             changed: Condvar::new(),
             started: AtomicBool::new(false),
@@ -109,9 +112,15 @@ impl Link {
 
     fn update(&self, change: impl FnOnce(&mut View)) {
         let mut view = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = (view.destinations.clone(), view.listeners.clone());
+        let before = (
+            view.destinations.clone(),
+            view.listeners.clone(),
+            view.net_rules.clone(),
+        );
         change(&mut view);
-        if (&view.destinations, &view.listeners) != (&before.0, &before.1) {
+        if (&view.destinations, &view.listeners, &view.net_rules)
+            != (&before.0, &before.1, &before.2)
+        {
             view.generation += 1;
             self.changed.notify_all();
         }
@@ -146,6 +155,7 @@ impl Link {
             // Whatever ended the session, nothing is served now.
             self.update(|view| {
                 view.destinations = Feed::Down(reason.clone());
+                view.net_rules = Feed::Down(reason.clone());
                 view.listeners = Feed::Down(reason);
             });
             let until = Instant::now() + delay;
@@ -166,9 +176,9 @@ impl Link {
             Err(_) => return Ended::Reason(NOT_RUNNING.to_owned()),
         };
         let request = encode_request(&RequestEnvelope {
-            version: 3,
+            version: 4,
             request: Request::Subscribe {
-                areas: vec![Area::Destinations, Area::Listeners],
+                areas: vec![Area::Destinations, Area::Listeners, Area::NetRules],
                 app: None,
             },
         });
@@ -217,6 +227,7 @@ impl Link {
                 self.update(|view| {
                     view.destinations = mirror.destinations.feed(parse_items);
                     view.listeners = mirror.listeners.feed(parse_items);
+                    view.net_rules = mirror.net_rules.feed(parse_items);
                 });
                 None
             }
@@ -313,6 +324,7 @@ impl AreaMirror {
 struct Mirror {
     destinations: AreaMirror,
     listeners: AreaMirror,
+    net_rules: AreaMirror,
 }
 
 impl Mirror {
@@ -320,6 +332,7 @@ impl Mirror {
         match area {
             Area::Destinations => Some(&mut self.destinations),
             Area::Listeners => Some(&mut self.listeners),
+            Area::NetRules => Some(&mut self.net_rules),
             _ => None,
         }
     }
@@ -358,7 +371,9 @@ impl Mirror {
                 ErrorCode::Unauthorized => REFUSED.to_owned(),
                 _ => calisto_proto::bound_text(&error.message),
             }),
-            Message::Hello(_) | Message::Result(_) => return Applied::Nothing,
+            Message::Hello(_) | Message::Result(_) | Message::NetResult { .. } => {
+                return Applied::Nothing;
+            }
         };
         match result {
             Ok(()) => Applied::Changed,
@@ -439,6 +454,7 @@ pub(crate) mod fake {
             unit: None,
             exe: exe.map(str::to_owned),
             exe_exact: true,
+            blocked: None,
         })
         .unwrap_or_default();
         if let Some(object) = item.as_object_mut() {

@@ -18,6 +18,8 @@ serde_json.workspace = true
 serde.workspace = true
 # rustix: process-group signals for children and getuid, without unsafe.
 rustix.workspace = true
+# nix: SO_PEERCRED of a client of the session socket (the pid that asked for a net change), without unsafe.
+nix.workspace = true
 
 # zbus: the portal permission store and its Changed signal, blocking API on the session bus.
 zbus.workspace = true

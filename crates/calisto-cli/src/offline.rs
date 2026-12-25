@@ -85,7 +85,7 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         }
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
-        Area::Connections | Area::Destinations => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
+        Area::Connections | Area::Destinations | Area::NetRules => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
     }
 }
 

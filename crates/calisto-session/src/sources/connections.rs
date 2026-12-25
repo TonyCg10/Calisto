@@ -9,14 +9,16 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calisto_core::net::{KnownApps, Seen};
-use calisto_core::rfc3339;
+use calisto_core::netrule::name_matches;
+use calisto_core::{is_network_protected, parse_rfc3339, rfc3339};
 use calisto_proto::{
-    AppKind, AppRef, Area, ConnectionItem, DestinationItem, MAX_DEST_ADDRESSES, ProgramRef,
-    bound_text,
+    AppKind, AppRef, Area, BlockWhy, ConnectionItem, DestinationItem, MAX_DEST_ADDRESSES,
+    NetRuleItem, NetRulesEntry, ProgramRef, RuleDest, bound_text,
 };
 
 use super::calistod::{Feed, Link};
 use crate::log::warn;
+use crate::netrules::{HitsToday, Memory, WindowNotifier, live_rules, local_offset};
 use crate::netstate::{self, NetState, known_key};
 use crate::notify::{Bus, DestinationNoticer, Notice};
 use crate::{Context, Source, default_data_dirs, desktop_entry};
@@ -43,6 +45,8 @@ pub(crate) struct Env {
     pub(crate) owner: Owner,
     /// Where notices go instead of the session bus; tests only.
     pub(crate) sink: Option<Sender<Notice>>,
+    /// Local offset from UTC in seconds for `hits_today`; tests fix it, `None` asks the system.
+    pub(crate) tz_offset: Option<i64>,
 }
 
 impl Env {
@@ -51,6 +55,7 @@ impl Env {
             data_dirs: default_data_dirs(),
             owner: Box::new(crate::proc::cached_owner),
             sink: None,
+            tz_offset: None,
         }
     }
 }
@@ -69,6 +74,19 @@ impl ConnectionsSource {
 
 /// Covers the area `destinations`: `ConnectionsSource` publishes it together with `connections`.
 pub struct DestinationsSource;
+
+/// Covers the area `net_rules`: `ConnectionsSource` publishes it, as it holds the names and the notices.
+pub struct NetRulesSource;
+
+impl Source for NetRulesSource {
+    fn area(&self) -> Area {
+        Area::NetRules
+    }
+
+    fn spawn(self: Box<Self>, _ctx: Context) -> JoinHandle<()> {
+        thread::spawn(|| {})
+    }
+}
 
 impl Source for DestinationsSource {
     fn area(&self) -> Area {
@@ -148,6 +166,8 @@ pub(crate) struct Model {
     programs: BTreeMap<String, Programs>,
     announced: HashSet<(String, String)>,
     primed: bool,
+    /// Kept and pending rules of calistod (protocol v4): `cut`, `blocked`.
+    rules: Vec<NetRuleItem>,
 }
 
 impl Model {
@@ -159,7 +179,18 @@ impl Model {
             programs: BTreeMap::new(),
             announced: HashSet::new(),
             primed: false,
+            rules: Vec::new(),
         }
+    }
+
+    pub(crate) fn set_rules(&mut self, rules: Vec<NetRuleItem>) {
+        self.rules = rules;
+    }
+
+    /// The name a person knows the application by.
+    pub(crate) fn display_name(&mut self, key: &str) -> String {
+        self.resolve(key, None)
+            .map_or_else(|| key.to_owned(), |r| r.app.name)
     }
 
     fn package(&mut self, path: &str) -> Option<String> {
@@ -350,6 +381,7 @@ impl Model {
             let count = acc.dests.len();
             for (rest, mut dest) in acc.dests.into_values() {
                 dest.new = known.observe(&app_key, &rest, now) == Seen::New;
+                dest.blocked = blocked_by(&self.rules, &app_key, &dest);
                 if dest.new {
                     new += 1;
                     let id = (app_key.clone(), rest);
@@ -370,6 +402,7 @@ impl Model {
                 destinations.push(dest);
             }
             let programs = self.programs.get(&app_key);
+            let why = unblockable(&app_key);
             connections.push(ConnectionItem {
                 key: app_key.clone(),
                 app: acc.app,
@@ -383,6 +416,13 @@ impl Model {
                 learning_until: known.learning_until(&app_key, now).map(secs_to_rfc3339),
                 programs: programs.map(|p| p.list.clone()).unwrap_or_default(),
                 programs_more: programs.map_or(0, |p| p.more),
+                cut: self
+                    .rules
+                    .iter()
+                    .find(|r| r.app == app_key && r.dest.is_none())
+                    .map(|r| r.id.clone()),
+                blockable: why.is_none(),
+                why,
             });
         }
         let live: BTreeSet<&str> = connections.iter().map(|c| c.key.as_str()).collect();
@@ -404,6 +444,39 @@ impl Model {
             fresh,
         }
     }
+}
+
+/// Why no rule can name the application, when none can (B8, B4).
+fn unblockable(app_key: &str) -> Option<BlockWhy> {
+    if app_key.starts_with("exe:") || app_key.starts_with("unknown") {
+        return Some(BlockWhy::Exe);
+    }
+    let unit = app_key
+        .strip_prefix("unit:system:")
+        .or_else(|| app_key.strip_prefix("unit:user:"))?;
+    is_network_protected(unit).then_some(BlockWhy::Protected)
+}
+
+/// The id of a rule of `app` whose name or address matches the destination.
+fn blocked_by(rules: &[NetRuleItem], app: &str, dest: &DestinationItem) -> Option<String> {
+    let addresses: Vec<std::net::IpAddr> = dest
+        .addresses
+        .iter()
+        .filter_map(|a| a.parse().ok())
+        .collect();
+    rules
+        .iter()
+        .filter(|r| r.app == app)
+        .find(|r| match &r.dest {
+            Some(RuleDest::Name(n)) => dest
+                .name
+                .as_deref()
+                .is_some_and(|name| name_matches(&n.name, n.subdomains, name)),
+            Some(RuleDest::Addr(a)) => calisto_core::netrule::IpNet::parse(&a.addr)
+                .is_some_and(|net| addresses.iter().any(|ip| net.contains(*ip))),
+            None => false,
+        })
+        .map(|r| r.id.clone())
 }
 
 /// Folds `other` (same destination under another scope of the same application) into `into`.
@@ -437,23 +510,132 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The `net_rules` side of the loop: the area, the memory of undone changes and the window notice.
+struct Rules {
+    hits: HitsToday,
+    memory: Memory,
+    notifier: WindowNotifier,
+    tz: Option<(Instant, i64)>,
+    /// A window is pending and its holder is not known yet: look again at the next tick.
+    waiting: bool,
+}
+
+const TZ_EVERY: Duration = Duration::from_secs(300);
+
+impl Rules {
+    fn new() -> Self {
+        Rules {
+            hits: HitsToday::default(),
+            memory: Memory::default(),
+            notifier: WindowNotifier::default(),
+            tz: None,
+            waiting: false,
+        }
+    }
+
+    fn offset(&mut self, ctx: &Context, fixed: Option<i64>) -> i64 {
+        if let Some(fixed) = fixed {
+            return fixed;
+        }
+        match self.tz {
+            Some((at, offset)) if at.elapsed() < TZ_EVERY => offset,
+            _ => {
+                let offset = local_offset(&ctx.shutdown);
+                self.tz = Some((Instant::now(), offset));
+                offset
+            }
+        }
+    }
+
+    /// Publishes the area for a good view and returns the notice a new window earns, if any.
+    fn publish(
+        &mut self,
+        ctx: &Context,
+        model: &mut Model,
+        entries: &[NetRulesEntry],
+        tz: Option<i64>,
+    ) -> Option<Notice> {
+        let now = now_secs();
+        let relay = &ctx.relay;
+        self.memory.observe(
+            entries,
+            now,
+            |rule| relay.take_ended(rule),
+            |rule| relay.change_of(rule, Instant::now()),
+        );
+        let offset = self.offset(ctx, tz);
+        let mut rules = live_rules(entries);
+        let live: HashSet<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+        self.hits.retain(&live);
+        for rule in &mut rules {
+            rule.hits_today = Some(self.hits.today(&rule.id, rule.hits, now, offset));
+            rule.name = Some(model.display_name(&rule.app));
+        }
+        let pending = entries.iter().find_map(|e| match e {
+            NetRulesEntry::Pending(p) => Some(p.clone()),
+            _ => None,
+        });
+        let mut out: Vec<NetRulesEntry> = rules.iter().cloned().map(NetRulesEntry::Rule).collect();
+        out.extend(pending.iter().cloned().map(NetRulesEntry::Pending));
+        out.extend(
+            self.memory
+                .undone()
+                .iter()
+                .map(|u| NetRulesEntry::Reverted(u.item())),
+        );
+        ctx.publisher.publish(&out);
+        let hold = pending
+            .as_ref()
+            .map(|p| relay.hold(&p.change_rule, Instant::now()));
+        self.waiting = matches!(hold, Some(crate::relay::Hold::Wait));
+        let left = pending
+            .as_ref()
+            .and_then(|p| parse_rfc3339(&p.deadline))
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |at| at.as_secs().saturating_sub(now));
+        let switches = &ctx.config.notifications;
+        let enabled = switches.advisories || switches.drift || switches.destinations;
+        let notice = self.notifier.observe(
+            pending.as_ref(),
+            hold.as_ref().unwrap_or(&crate::relay::Hold::Wait),
+            &rules,
+            left,
+        );
+        notice.filter(|_| enabled)
+    }
+}
+
 fn run(ctx: &Context, link: &Link, mut env: Env, net: &NetState) {
     let sink = env.sink.take();
+    let tz = env.tz_offset;
     let mut model = Model::new(env);
+    let mut rules = Rules::new();
     let mut noticer = DestinationNoticer::new(ctx.config.notifications.destinations);
     let mut bus = Bus::new();
     let (mut generation, mut version) = (u64::MAX, 0);
     let (mut last_build, mut last_save, mut last_expire): (Option<Instant>, Instant, Instant) =
         (None, Instant::now(), Instant::now());
+    let mut window_notice = None;
     while !ctx.shutdown.load(Ordering::Acquire) {
         let view = link.wait(generation, WAIT);
         let changed = view.generation != generation
             || net.version() != version
+            || rules.waiting
             || last_build.is_none_or(|at| at.elapsed() >= REBUILD_EVERY);
         if changed {
             generation = view.generation;
             version = net.version();
             last_build = Some(Instant::now());
+            match &view.net_rules {
+                Feed::Down(reason) => {
+                    ctx.publisher.unavailable(Area::NetRules, reason);
+                    model.set_rules(Vec::new());
+                }
+                Feed::Ready(entries) => {
+                    model.set_rules(live_rules(entries));
+                    window_notice = rules.publish(ctx, &mut model, entries, tz);
+                }
+            }
             match &view.destinations {
                 Feed::Down(reason) => {
                     ctx.publisher.unavailable(Area::Connections, reason);
@@ -493,15 +675,22 @@ fn run(ctx: &Context, link: &Link, mut env: Env, net: &NetState) {
             last_save = Instant::now();
             net.save();
         }
-        let due = noticer.release(now_secs(), |app| {
+        let mut due = noticer.release(now_secs(), |app| {
             net.with(|known| (known.notify_choice(app) != Some(false), false))
         });
+        due.extend(window_notice.take());
         for notice in due {
             match &sink {
                 Some(sink) => {
                     let _ = sink.send(notice);
                 }
-                None => bus.send(&notice),
+                None => {
+                    if let Some(id) = bus.send(&notice)
+                        && let Some(change) = &notice.keep
+                    {
+                        ctx.relay.remember_notice(id, change);
+                    }
+                }
             }
         }
     }
@@ -575,18 +764,32 @@ mod tests {
             "[Desktop Entry]\nName=Floorp\nCategories=Network;WebBrowser;\n",
         );
         let (sink, notices) = mpsc::channel();
+        let socket_for_relay = socket.clone();
         let link = Link::new(socket, FAST);
         let env = Env {
             data_dirs: vec![share],
             owner: Box::new(|path| (path == "/usr/bin/niri").then(|| "niri".to_owned())),
             sink: Some(sink),
+            tz_offset: Some(0),
         };
         let sources: Vec<Box<dyn Source>> = vec![
             Box::new(ListenersSource::with_link(Arc::clone(&link))),
             Box::new(ConnectionsSource::new(link, env)),
             Box::new(DestinationsSource),
+            Box::new(NetRulesSource),
             Box::new(OverviewSource),
         ];
+        let relay = Arc::new(crate::relay::Relay::new(
+            socket_for_relay,
+            Box::new(|_| AppRef {
+                kind: AppKind::Desktop,
+                id: "barita".to_owned(),
+                name: "Barita".to_owned(),
+                exe: None,
+                unit: None,
+                package: None,
+            }),
+        ));
         let state = tmp.path().join("state");
         let backend = actions.then(|| {
             let roots = Roots {
@@ -598,9 +801,15 @@ mod tests {
             };
             ActionsBackend::new(roots, Arc::new(NoPortal), tmp.path().join("kill"))
         });
-        let service =
-            Service::start_with(&tmp.path().join("s.sock"), sources, config, &state, backend)
-                .expect("service starts");
+        let service = Service::start_with_relay(
+            &tmp.path().join("s.sock"),
+            sources,
+            config,
+            &state,
+            backend,
+            relay,
+        )
+        .expect("service starts");
         Rig {
             tmp,
             service,
@@ -1240,5 +1449,181 @@ mod tests {
             panic!("not a hello")
         };
         assert_eq!(hello.areas[&Area::Listeners].detail, None);
+    }
+
+    const NM: &str = "unit:system:NetworkManager.service";
+
+    /// Destinations of Floorp, a protected unit and an executable, plus two rules on Floorp:
+    /// the whole network (kept) and `www.youtube.com` (kept).
+    fn with_rules(stream: &mut std::os::unix::net::UnixStream) {
+        let rule = |id: &str, dest: Value| {
+            json!({"key": id, "id": id, "app": FLOORP, "dest": dest, "state": "kept",
+                "since": "2026-12-25T09:00:00Z", "hits": 12, "addresses": 1, "cgroups": 1})
+        };
+        send(stream, &snapshot(Area::Listeners, 1, vec![]));
+        send(
+            stream,
+            &snapshot(
+                Area::Destinations,
+                1,
+                vec![
+                    dest(
+                        FLOORP,
+                        "www.youtube.com",
+                        SEEN,
+                        Some("/app/lib/floorp/floorp"),
+                    ),
+                    dest(FLOORP, "example.org", SEEN, Some("/app/lib/floorp/floorp")),
+                    dest(NM, "nm.example", SEEN, None),
+                    dest(
+                        "desktop:niri-sh",
+                        "git.example",
+                        SEEN,
+                        Some("/usr/bin/niri"),
+                    ),
+                ],
+            ),
+        );
+        send(
+            stream,
+            &snapshot(
+                Area::NetRules,
+                1,
+                vec![
+                    rule("n1", Value::Null),
+                    rule(
+                        "n2",
+                        json!({"name": "www.youtube.com", "subdomains": false}),
+                    ),
+                ],
+            ),
+        );
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    fn get_at(rig: &Rig, version: u32, area: Area) -> Vec<Value> {
+        items(ask_at(
+            &rig.service,
+            version,
+            Request::Get { area, app: None },
+        ))
+    }
+
+    #[test]
+    fn exe_apps_are_not_blockable() {
+        let rig = rig(Some(Box::new(with_rules)), &config(0, true), false);
+        until_connections(&rig, |items| items.len() == 3);
+        let apps = get_at(&rig, 4, Area::Connections);
+        let by_key = |key: &str| apps.iter().find(|a| a["key"] == key).cloned().unwrap();
+        let niri = by_key(NIRI);
+        assert_eq!(
+            (niri["blockable"].clone(), niri["why"].clone()),
+            (json!(false), json!("exe"))
+        );
+        let nm = by_key(NM);
+        assert_eq!(
+            (nm["blockable"].clone(), nm["why"].clone()),
+            (json!(false), json!("protected"))
+        );
+        let floorp = by_key(FLOORP);
+        assert!(floorp.get("blockable").is_none() && floorp.get("why").is_none());
+        assert_eq!(floorp["cut"], "n1");
+        // The relay refuses them itself, before calistod hears of it.
+        for app in [NIRI, "unknown:x"] {
+            let mut stream = connect(&rig.service);
+            send_at(
+                &mut stream,
+                4,
+                Request::NetRuleAdd {
+                    app: app.to_owned(),
+                    dest: None,
+                },
+            );
+            let Some(Message::Error(e)) = read_message(&mut BufReader::new(stream)) else {
+                panic!("no error")
+            };
+            assert_eq!(
+                (e.code, e.reason.as_deref()),
+                (ErrorCode::Refused, Some("unblockable_kind")),
+                "{app}"
+            );
+        }
+        // And a protected unit and the requester itself (the fake identity is `desktop:barita`).
+        for (app, reason) in [(NM, "protected"), ("desktop:barita", "self")] {
+            let mut stream = connect(&rig.service);
+            send_at(
+                &mut stream,
+                4,
+                Request::NetRuleAdd {
+                    app: app.to_owned(),
+                    dest: None,
+                },
+            );
+            let Some(Message::Error(e)) = read_message(&mut BufReader::new(stream)) else {
+                panic!("no error")
+            };
+            assert_eq!(e.reason.as_deref(), Some(reason), "{app}");
+        }
+    }
+
+    #[test]
+    fn older_versions_see_no_f7_field() {
+        let rig = rig(Some(Box::new(with_rules)), &config(0, true), false);
+        until_connections(&rig, |items| items.len() == 3);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while get_at(&rig, 4, Area::NetRules).len() != 2 {
+            assert!(Instant::now() < deadline, "net_rules never published");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let f7 = ["cut", "blockable", "why", "blocked"];
+        let v4 = get_at(&rig, 4, Area::Connections);
+        assert!(v4.iter().any(|c| c["cut"] == "n1"));
+        let v4_dests = get_at(&rig, 4, Area::Destinations);
+        let blocked: Vec<_> = v4_dests
+            .iter()
+            .filter(|d| d.get("blocked").is_some())
+            .collect();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(
+            (blocked[0]["name"].clone(), blocked[0]["blocked"].clone()),
+            (json!("www.youtube.com"), json!("n2"))
+        );
+        for (area, items) in [
+            (Area::Connections, get_at(&rig, 3, Area::Connections)),
+            (Area::Destinations, get_at(&rig, 3, Area::Destinations)),
+        ] {
+            for item in items {
+                for field in f7 {
+                    assert!(item.get(field).is_none(), "{area:?} {field}");
+                }
+            }
+        }
+        // A v3 subscriber is not told either, nor of the area.
+        let rules = get_at(&rig, 4, Area::NetRules);
+        let n2 = rules.iter().find(|r| r["id"] == "n2").unwrap();
+        assert_eq!(n2["name"], "Floorp");
+        assert!(n2["hits_today"].is_u64());
+        let Message::Hello(v3) = ask_at(&rig.service, 3, Request::Hello) else {
+            panic!("not a hello")
+        };
+        assert!(!v3.areas.contains_key(&Area::NetRules));
+        let Message::Hello(v4h) = ask_at(&rig.service, 4, Request::Hello) else {
+            panic!("not a hello")
+        };
+        assert!(v4h.areas.contains_key(&Area::NetRules));
+        let mut stream = connect(&rig.service);
+        send_at(
+            &mut stream,
+            3,
+            Request::Subscribe {
+                areas: vec![Area::Connections],
+                app: None,
+            },
+        );
+        let mut reader = BufReader::new(stream);
+        let Some(Message::Snapshot { items, .. }) = read_message(&mut reader) else {
+            panic!("no snapshot")
+        };
+        assert!(items.iter().all(|i| f7.iter().all(|f| i.get(f).is_none())));
     }
 }

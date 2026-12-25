@@ -60,6 +60,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
             connections::Env::system(),
         )),
         Box::new(connections::DestinationsSource),
+        Box::new(connections::NetRulesSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
         Box::new(overview::OverviewSource),

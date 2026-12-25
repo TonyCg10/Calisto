@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v3: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v4: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -10,6 +10,7 @@ mod items;
 mod journal_item;
 mod message;
 mod net_item;
+mod rule_item;
 mod text;
 
 pub use action::{
@@ -32,16 +33,25 @@ pub use items::{
     OverviewSensors, OverviewServices, OverviewVulnerabilities,
 };
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
-pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
+pub use message::{
+    Change, ErrorCode, Message, ProtocolError, REFUSAL_REASONS, decode_message, encode_message,
+};
 pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
+pub use rule_item::{
+    AddrDest, BlockWhy, NameDest, NetRuleItem, NetRulesEntry, PendingItem, RevertWhy, RevertedItem,
+    RuleDest, RuleState,
+};
 pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3];
-pub const LATEST_VERSION: u32 = 3;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4];
+pub const LATEST_VERSION: u32 = 4;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
+/// Net rule ids and change ids are short; these bound what a request may carry (protocol v4).
+pub const MAX_RULE_NAME: usize = 253;
+pub const MAX_RULE_ADDR: usize = 64;
 /// Keys in one `destination_ack`.
 pub const MAX_ACK_KEYS: usize = 64;
 pub const MAX_ACTIONS: usize = 64;
@@ -75,6 +85,10 @@ mod fixture_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v3")
     }
 
+    fn fixture_dir_v4() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v4")
+    }
+
     fn typed_round_trip(area: Area, item: &Value) {
         fn go<T: Item + serde::de::DeserializeOwned>(item: &Value) {
             let typed: T = serde_json::from_value(item.clone()).expect("typed item");
@@ -93,6 +107,7 @@ mod fixture_tests {
             Area::Journal => go::<JournalItem>(item),
             Area::Connections => go::<ConnectionItem>(item),
             Area::Destinations => go::<DestinationItem>(item),
+            Area::NetRules => go::<NetRulesEntry>(item),
         }
     }
 
@@ -109,6 +124,69 @@ mod fixture_tests {
     #[test]
     fn v3_fixtures_round_trip() {
         assert_eq!(round_trip_dir(&fixture_dir_v3()), 7);
+    }
+
+    #[test]
+    fn v4_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v4()), 6);
+    }
+
+    /// A peer below v4 sees no `net_rules` area, no net request, no `blocked`, `cut`, `blockable`
+    /// or `why`: the encoder's v4 items carry them, and the service strips them for older peers
+    /// (the session's `strip_item`); here the protocol side of that rule.
+    #[test]
+    fn older_versions_see_no_f7_field() {
+        for version in [1, 2, 3] {
+            assert!(
+                !Area::for_version(version).contains(&Area::NetRules),
+                "{version}"
+            );
+            for request in [
+                r#"{"type":"get","area":"net_rules"}"#,
+                r#"{"type":"subscribe","areas":["net_rules"]}"#,
+                r#"{"type":"net_rule_add","app":"desktop:a","dest":null}"#,
+                r#"{"type":"net_rule_remove","id":"n1"}"#,
+                r#"{"type":"net_keep","change":"0123456789abcdef0123456789abcdef"}"#,
+                r#"{"type":"net_revert","change":"0123456789abcdef0123456789abcdef"}"#,
+                r#"{"type":"net_resume"}"#,
+            ] {
+                let line = format!(r#"{{"version":{version},"request":{request}}}"#);
+                assert_eq!(
+                    decode_request(line.as_bytes()).unwrap_err().code,
+                    ErrorCode::InvalidRequest,
+                    "{line}"
+                );
+            }
+        }
+        // Unchanged items serialise without any new field.
+        let text = std::fs::read_to_string(fixture_dir_v3().join("destinations.jsonl")).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: DestinationItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.blocked, None);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("blocked")
+                .is_none()
+        );
+        let text = std::fs::read_to_string(fixture_dir_v3().join("connections.jsonl")).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: ConnectionItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert!(item.blockable && item.cut.is_none() && item.why.is_none());
+        let value = serde_json::to_value(&item).unwrap();
+        for field in ["cut", "blockable", "why"] {
+            assert!(value.get(field).is_none(), "{field}");
+        }
+        for hello in ["hello.jsonl"] {
+            let text = std::fs::read_to_string(fixture_dir_v3().join(hello)).unwrap();
+            assert!(!text.contains("net_rules") && !text.contains("enforce"));
+        }
     }
 
     #[test]

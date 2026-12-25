@@ -19,9 +19,12 @@ use calisto_proto::{
     decode_request, encode_message,
 };
 
+use nix::sys::socket::{getsockopt, sockopt};
+
 use crate::actions::Job;
 use crate::broker::{Command, Line};
 use crate::log;
+use crate::relay::Relay;
 
 pub const SOCKET_ENV: &str = "CALISTO_SOCKET";
 const DEFAULT_SOCKET_NAME: &str = "calisto.sock";
@@ -31,6 +34,8 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Actions wait for the worker: at most 8 store calls of 5 s, and as many to roll back.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// A connection that made a net request waits this long for the next one (a change id lives 120 s).
+const NET_IDLE: Duration = Duration::from_secs(90);
 const MAX_CONNECTIONS: usize = 64;
 const SUBSCRIBER_QUEUE: usize = 256;
 /// A subscriber may send nothing useful after its request; more than this ends it.
@@ -196,6 +201,7 @@ pub(crate) fn accept_loop(
     listener: &UnixListener,
     tx: &Sender<Command>,
     jobs: &Sender<Job>,
+    relay: &Arc<Relay>,
     running: &std::sync::atomic::AtomicBool,
 ) {
     let live = Arc::new(AtomicUsize::new(0));
@@ -208,10 +214,10 @@ pub(crate) fn accept_loop(
                 }
                 live.fetch_add(1, Ordering::AcqRel);
                 let guard = LiveGuard(Arc::clone(&live));
-                let (tx, jobs) = (tx.clone(), jobs.clone());
+                let (tx, jobs, relay) = (tx.clone(), jobs.clone(), Arc::clone(relay));
                 let spawned = thread::Builder::new()
                     .name("calisto-conn".to_owned())
-                    .spawn(move || serve(&stream, &tx, &jobs, &guard));
+                    .spawn(move || serve(&stream, &tx, &jobs, &relay, &guard));
                 if let Err(e) = spawned {
                     log::warn(&format!("cannot start a connection thread: {e}"));
                 }
@@ -239,15 +245,15 @@ fn refuse_busy(stream: &UnixStream) {
 }
 
 /// One request line within [`IO_TIMEOUT`] in total, so a slow trickle cannot hold a thread.
-fn read_request(mut stream: &UnixStream) -> Result<Vec<u8>, ProtocolError> {
+fn read_request(mut stream: &UnixStream, limit: Duration) -> Result<Vec<u8>, ProtocolError> {
     let invalid = |message: String| ProtocolError::new(ErrorCode::InvalidRequest, message);
-    let deadline = Instant::now() + IO_TIMEOUT;
+    let deadline = Instant::now() + limit;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(invalid("no complete request within 2 seconds".to_owned()));
+            return Err(invalid("no complete request in time".to_owned()));
         }
         stream
             .set_read_timeout(Some(remaining))
@@ -275,7 +281,7 @@ fn read_request(mut stream: &UnixStream) -> Result<Vec<u8>, ProtocolError> {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                return Err(invalid("no complete request within 2 seconds".to_owned()));
+                return Err(invalid("no complete request in time".to_owned()));
             }
             Err(e) => return Err(invalid(format!("cannot read request: {e}"))),
         }
@@ -288,9 +294,67 @@ fn ask<T>(tx: &Sender<Command>, command: impl FnOnce(Sender<T>) -> Command) -> O
     wait.recv_timeout(REPLY_TIMEOUT).ok()
 }
 
-fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: &LiveGuard) {
+/// The pid of the client process, 0 when the kernel does not say.
+fn peer_pid(stream: &UnixStream) -> u32 {
+    getsockopt(stream, sockopt::PeerCredentials)
+        .ok()
+        .and_then(|cred| u32::try_from(cred.pid()).ok())
+        .unwrap_or(0)
+}
+
+fn is_net(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::NetRuleAdd { .. }
+            | Request::NetRuleRemove { .. }
+            | Request::NetKeep { .. }
+            | Request::NetRevert { .. }
+            | Request::NetResume
+    )
+}
+
+/// Net requests share a connection: the one that got a change id is the one that may keep or
+/// revert it (B14). The connection ends after `NET_IDLE` of silence, at the client's hang-up, or
+/// at a request that is not a net request.
+fn serve_net(stream: &UnixStream, mut version: u32, first: Request, relay: &Relay) {
+    let peer = relay.peer(peer_pid(stream));
+    let mut request = first;
+    loop {
+        let reply = relay.handle(&peer, &request, Instant::now());
+        if write_message(stream, version, &reply).is_err() {
+            break;
+        }
+        match read_request(stream, NET_IDLE).and_then(|line| decode_request(&line)) {
+            Ok(next) if is_net(&next.request) => {
+                version = next.version;
+                request = next.request;
+            }
+            Ok(next) => {
+                let error = ProtocolError::new(
+                    ErrorCode::InvalidRequest,
+                    "this connection takes network requests only",
+                );
+                let _ = write_message(stream, next.version, &Message::Error(error));
+                break;
+            }
+            Err(error) => {
+                let _ = write_message(stream, version, &Message::Error(error));
+                break;
+            }
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+fn serve(
+    stream: &UnixStream,
+    tx: &Sender<Command>,
+    jobs: &Sender<Job>,
+    relay: &Relay,
+    _guard: &LiveGuard,
+) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let request = read_request(stream).and_then(|line| decode_request(&line));
+    let request = read_request(stream, IO_TIMEOUT).and_then(|line| decode_request(&line));
     let request = match request {
         Ok(envelope) => envelope,
         Err(error) => {
@@ -308,7 +372,15 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
             reply,
         }),
         Request::Subscribe { areas, app } => {
-            subscribe(stream, tx, version, areas, app);
+            subscribe(stream, tx, relay, version, areas, app);
+            return;
+        }
+        net @ (Request::NetRuleAdd { .. }
+        | Request::NetRuleRemove { .. }
+        | Request::NetKeep { .. }
+        | Request::NetRevert { .. }
+        | Request::NetResume) => {
+            serve_net(stream, version, net, relay);
             return;
         }
         request @ (Request::Act { .. } | Request::Undo { .. }) => {
@@ -333,6 +405,7 @@ static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(1);
 fn subscribe(
     stream: &UnixStream,
     tx: &Sender<Command>,
+    relay: &Relay,
     version: u32,
     areas: Vec<calisto_proto::Area>,
     app: Option<String>,
@@ -341,6 +414,10 @@ fn subscribe(
         return;
     };
     let id = NEXT_SUBSCRIBER.fetch_add(1, Ordering::Relaxed);
+    let watches_rules = areas.contains(&calisto_proto::Area::NetRules);
+    if watches_rules {
+        relay.subscribed(id, peer_pid(stream));
+    }
     let (queue, lines) = mpsc::sync_channel::<Line>(SUBSCRIBER_QUEUE);
     let writer_tx = tx.clone();
     let writer = thread::Builder::new()
@@ -357,6 +434,7 @@ fn subscribe(
             })
             .is_err()
     {
+        relay.unsubscribed(id);
         return;
     }
     // Wait for the client to hang up; the writer thread owns everything that is sent.
@@ -369,6 +447,9 @@ fn subscribe(
         if n == 0 || noise > MAX_SUBSCRIBER_NOISE {
             break;
         }
+    }
+    if watches_rules {
+        relay.unsubscribed(id);
     }
     let _ = tx.send(Command::Drop(id));
     let _ = stream.shutdown(Shutdown::Both);

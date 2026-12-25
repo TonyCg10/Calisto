@@ -16,6 +16,8 @@ pub enum ErrorCode {
     Unavailable,
     Unauthorized,
     Busy,
+    /// Protocol v4: a network rule was refused; `reason` says why.
+    Refused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,15 +26,39 @@ pub struct ProtocolError {
     pub message: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_versions: Vec<u32>,
+    /// Protocol v4, with `refused`: one of [`REFUSAL_REASONS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
+/// The `reason` strings of a `refused` error (`calisto_core::netrule::Refusal::code`).
+pub const REFUSAL_REASONS: [&str; 7] = [
+    "protected",
+    "self",
+    "unblockable_kind",
+    "never_destination",
+    "bad_name",
+    "limit",
+    "duplicate",
+];
+
 impl ProtocolError {
+    /// A `refused` error carrying `reason`.
+    #[must_use]
+    pub fn refused(reason: &str, message: impl Into<String>) -> Self {
+        ProtocolError {
+            reason: Some(reason.to_owned()),
+            ..ProtocolError::new(ErrorCode::Refused, message)
+        }
+    }
+
     #[must_use]
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         ProtocolError {
             code,
             message: message.into(),
             supported_versions: Vec::new(),
+            reason: None,
         }
     }
 
@@ -49,6 +75,7 @@ impl ProtocolError {
                     .join(", ")
             ),
             supported_versions: SUPPORTED_VERSIONS.to_vec(),
+            reason: None,
         }
     }
 }
@@ -90,6 +117,14 @@ pub enum Message {
     },
     /// Protocol v2: the answer to `act` and `undo`.
     Result(ActionResult),
+    /// Protocol v4: the answer to `net_rule_add` (`change` and `rule`), `net_resume` (`change`) and
+    /// the other net requests (neither field).
+    NetResult {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
+    },
     Error(ProtocolError),
 }
 
