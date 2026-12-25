@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v4: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v5: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -10,6 +10,7 @@ mod items;
 mod journal_item;
 mod message;
 mod net_item;
+mod pending_item;
 mod text;
 
 pub use action::{
@@ -35,12 +36,13 @@ pub use items::{
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
 pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
 pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
+pub use pending_item::{PendingHost, PendingKind, PendingReview, PendingSeverity, PendingWarning};
 pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4];
-pub const LATEST_VERSION: u32 = 4;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5];
+pub const LATEST_VERSION: u32 = 5;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Keys in one `destination_ack`.
@@ -80,6 +82,10 @@ mod fixture_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v4")
     }
 
+    fn fixture_dir_v5() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v5")
+    }
+
     fn typed_round_trip(area: Area, item: &Value) {
         fn go<T: Item + serde::de::DeserializeOwned>(item: &Value) {
             let typed: T = serde_json::from_value(item.clone()).expect("typed item");
@@ -98,6 +104,7 @@ mod fixture_tests {
             Area::Journal => go::<JournalItem>(item),
             Area::Connections => go::<ConnectionItem>(item),
             Area::Destinations => go::<DestinationItem>(item),
+            Area::AurPending => go::<PendingReview>(item),
         }
     }
 
@@ -118,7 +125,12 @@ mod fixture_tests {
 
     #[test]
     fn v4_fixtures_round_trip() {
-        assert_eq!(round_trip_dir(&fixture_dir_v4()), 6);
+        assert_eq!(round_trip_dir(&fixture_dir_v4()), 5);
+    }
+
+    #[test]
+    fn v5_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v5()), 6);
     }
 
     #[test]
@@ -153,18 +165,18 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v4_unit_actions_need_v4_and_a_valid_name() {
+    fn v5_unit_actions_need_v5_and_a_valid_name() {
         let line = |version: u32, unit: &str| {
             format!(
                 r#"{{"version":{version},"request":{{"type":"act","dry_run":true,"actions":[{{"kind":"unit_stop","scope":"system","unit":"{unit}"}}]}}}}"#
             )
         };
-        assert!(decode_request(line(4, "a.service").as_bytes()).is_ok());
+        assert!(decode_request(line(5, "a.service").as_bytes()).is_ok());
         for (version, unit) in [
+            (4, "a.service"),
             (3, "a.service"),
-            (2, "a.service"),
-            (4, "a/b.service"),
-            (4, "x.mount"),
+            (5, "a/b.service"),
+            (5, "x.mount"),
         ] {
             assert_eq!(
                 decode_request(line(version, unit).as_bytes())
@@ -177,7 +189,7 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v4_service_fields_are_absent_below_v4() {
+    fn v5_service_fields_are_absent_below_v5() {
         let text = std::fs::read_to_string(fixture_dir().join("services.jsonl")).unwrap();
         let line = text.lines().find(|l| l.contains("snapshot")).unwrap();
         let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
@@ -211,8 +223,12 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v1_and_v2_hellos_list_no_v3_area() {
-        for (dir, version) in [(fixture_dir(), 1), (fixture_dir_v2(), 2)] {
+    fn v1_to_v3_hellos_list_no_later_area_or_action() {
+        for (dir, version) in [
+            (fixture_dir(), 1),
+            (fixture_dir_v2(), 2),
+            (fixture_dir_v3(), 3),
+        ] {
             let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
             for line in text.lines().filter(|l| l.contains(r#""type":"hello""#)) {
                 if line.contains("request") {
@@ -333,6 +349,29 @@ mod fixture_tests {
         let line = r#"{"version":2,"request":{"type":"act","dry_run":false,"actions":[{"kind":"connection_notify","app":"a","on":true}]}}"#;
         assert_eq!(
             decode_request(line.as_bytes()).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn v4_actions_and_area_are_refused_below_v4() {
+        for line in [
+            r#"{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_approve","pkgbase":"a","content_hash":"h","typed":null}]}}"#,
+            r#"{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h"}]}}"#,
+            r#"{"version":3,"request":{"type":"get","area":"aur_pending"}}"#,
+            r#"{"version":2,"request":{"type":"subscribe","areas":["aur_pending"]}}"#,
+        ] {
+            assert_eq!(
+                decode_request(line.as_bytes()).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{line}"
+            );
+        }
+        let ok = r#"{"version":4,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h"}]}}"#;
+        assert!(decode_request(ok.as_bytes()).is_ok());
+        let extra = r#"{"version":4,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h","typed":"a"}]}}"#;
+        assert_eq!(
+            decode_request(extra.as_bytes()).unwrap_err().code,
             ErrorCode::InvalidRequest
         );
     }

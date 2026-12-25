@@ -1,4 +1,4 @@
-//! Actions of protocols v2 to v4 (`act`), their results and effects.
+//! Actions of protocols v2 to v5 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,15 +28,19 @@ pub enum ActionKind {
     /// Protocol v3.
     DestinationAck,
     /// Protocol v4.
+    AurApprove,
+    /// Protocol v4.
+    AurReject,
+    /// Protocol v5.
     UnitDisable,
-    /// Protocol v4.
+    /// Protocol v5.
     UnitMask,
-    /// Protocol v4.
+    /// Protocol v5.
     UnitStop,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 12] = [
+    pub const ALL: [ActionKind; 14] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -46,6 +50,8 @@ impl ActionKind {
         ActionKind::DriftAck,
         ActionKind::ConnectionNotify,
         ActionKind::DestinationAck,
+        ActionKind::AurApprove,
+        ActionKind::AurReject,
         ActionKind::UnitDisable,
         ActionKind::UnitMask,
         ActionKind::UnitStop,
@@ -55,7 +61,8 @@ impl ActionKind {
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
-            ActionKind::UnitDisable | ActionKind::UnitMask | ActionKind::UnitStop => 4,
+            ActionKind::UnitDisable | ActionKind::UnitMask | ActionKind::UnitStop => 5,
+            ActionKind::AurApprove | ActionKind::AurReject => 4,
             ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
             _ => 2,
         }
@@ -111,24 +118,36 @@ pub enum Action {
         app: String,
         keys: Option<Vec<String>>,
     },
-    /// Protocol v4: `unit` passes [`valid_unit_name`].
+    /// Protocol v4: records the approval a terminal review would write for the pending package
+    /// base; `typed` must equal `pkgbase` when the report has a serious warning.
+    AurApprove {
+        pkgbase: String,
+        content_hash: String,
+        typed: Option<String>,
+    },
+    /// Protocol v4: drops the pending review; the package stays unapproved.
+    AurReject {
+        pkgbase: String,
+        content_hash: String,
+    },
+    /// Protocol v5: `unit` passes [`valid_unit_name`].
     UnitDisable {
         scope: Scope,
         unit: String,
     },
-    /// Protocol v4.
+    /// Protocol v5.
     UnitMask {
         scope: Scope,
         unit: String,
     },
-    /// Protocol v4.
+    /// Protocol v5.
     UnitStop {
         scope: Scope,
         unit: String,
     },
 }
 
-/// The unit-name check of protocol v4: at most 256 bytes of `[A-Za-z0-9:_.\@-]`, ending in
+/// The unit-name check of protocol v5: at most 256 bytes of `[A-Za-z0-9:_.\@-]`, ending in
 /// `.service`, `.socket` or `.timer`, not a template.
 #[must_use]
 pub fn valid_unit_name(name: &str) -> bool {
@@ -155,6 +174,8 @@ impl Action {
             Action::DriftAck { .. } => ActionKind::DriftAck,
             Action::ConnectionNotify { .. } => ActionKind::ConnectionNotify,
             Action::DestinationAck { .. } => ActionKind::DestinationAck,
+            Action::AurApprove { .. } => ActionKind::AurApprove,
+            Action::AurReject { .. } => ActionKind::AurReject,
             Action::UnitDisable { .. } => ActionKind::UnitDisable,
             Action::UnitMask { .. } => ActionKind::UnitMask,
             Action::UnitStop { .. } => ActionKind::UnitStop,
@@ -182,7 +203,13 @@ pub enum Reason {
     ChangedSince,
     Io,
     Bus,
-    /// Protocol v4: the protected rule reaches the unit; see `ActionResult::protected_by`.
+    /// Protocol v4: the package directory no longer hashes to the pending review's hash.
+    Changed,
+    /// Protocol v4: a serious report needs the package base typed.
+    TypedMismatch,
+    /// Protocol v4: no pending review for that package base.
+    NotPending,
+    /// Protocol v5: the protected rule reaches the unit; see `ActionResult::protected_by`.
     Protected,
 }
 
@@ -190,13 +217,13 @@ pub enum Reason {
 #[serde(rename_all = "snake_case")]
 pub enum Warning {
     Broad,
-    /// Protocol v4.
+    /// Protocol v5.
     Stopping,
-    /// Protocol v4.
+    /// Protocol v5.
     InstallDiffers,
 }
 
-/// What a unit action does to one unit (protocol v4).
+/// What a unit action does to one unit (protocol v5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnitOp {
@@ -237,7 +264,18 @@ pub enum Effect {
     Drift {
         key: String,
     },
-    /// Protocol v4, one per unit that changes. Each list holds units outside the batch, at most 32;
+    /// Protocol v4: the approval record gains (approve) an entry for the package base.
+    AurApproval {
+        pkgbase: String,
+        version: String,
+        accepted: Vec<String>,
+        payload: Vec<String>,
+    },
+    /// Protocol v4: the pending review is dropped.
+    AurPending {
+        pkgbase: String,
+    },
+    /// Protocol v5, one per unit that changes. Each list holds units outside the batch, at most 32;
     /// `*_more` counts the rest and is absent when 0.
     Unit {
         scope: Scope,
@@ -270,7 +308,7 @@ pub struct ActionResult {
     pub reason: Option<Reason>,
     pub warnings: Vec<Warning>,
     pub effects: Vec<Effect>,
-    /// Protocol v4, with reason `protected`: the protected entries the rule reaches.
+    /// Protocol v5, with reason `protected`: the protected entries the rule reaches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_by: Vec<String>,
 }

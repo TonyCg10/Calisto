@@ -45,7 +45,7 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
 /// answer always says `observe`, whatever the service does.
 fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
-        // The unit fields of the services table are version 4: older versions strip them.
+        // The unit fields of the services table are version 5: older versions strip them.
         Request::Hello
         | Request::Get {
             area: Area::Services,
@@ -288,7 +288,7 @@ mod tests {
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
             panic!("not a hello")
         };
-        assert_eq!(hello.areas.len(), 12);
+        assert_eq!(hello.areas.len(), 13);
         assert_eq!(hello.mode, calisto_proto::Mode::Observe);
         let Message::Error(error) = request(
             &socket,

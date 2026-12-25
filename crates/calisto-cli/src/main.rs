@@ -145,6 +145,9 @@ fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
             None => fail(copy::NOTHING_TO_UNDO),
         };
     }
+    let Some(state) = calisto_session::state_dir() else {
+        return fail(copy::NO_JOURNAL_DIR);
+    };
     let extra = undo_extra(
         args.config
             .clone()
@@ -152,7 +155,7 @@ fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
             .as_deref(),
     );
     let manager = calisto_session::DbusUnitManager::for_peer(std::process::id(), extra);
-    let portal = calisto_session::DbusPortalStore::default();
+    let portal = offline::CliPortal::new(&state);
     let store = services_act::Store {
         units: &manager,
         portal: Some(&portal),

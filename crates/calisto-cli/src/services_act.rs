@@ -325,6 +325,10 @@ impl PortalStore for Store<'_> {
         self.portal.and_then(PortalStore::known)
     }
 
+    fn aur(&self) -> Option<&dyn calisto_core::AurStore> {
+        self.portal.and_then(PortalStore::aur)
+    }
+
     fn units(&self) -> Option<&dyn UnitManager> {
         Some(self.units)
     }

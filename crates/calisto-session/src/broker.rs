@@ -211,18 +211,18 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
 }
 
 /// Takes from an item what a peer at `version` must not see: the overview's `connections` below
-/// v3, the protected rule's and trigger fields of a `services` item below v4, and below v4 the
+/// v3, the protected rule's and trigger fields of a `services` item below v5, and below v5 the
 /// journal items of a unit action, which that peer has no kind for.
 fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
     let fields: &[&str] = match area {
         Area::Overview if version < 3 => &["connections"],
-        Area::Services if version < 4 => &[
+        Area::Services if version < 5 => &[
             "protected_by",
             "protected_by_more",
             "triggered_by",
             "triggered_by_more",
         ],
-        Area::Journal if version < 4 => {
+        Area::Journal if version < 5 => {
             items.retain(|item| !has_unit_kind(item));
             for item in items.iter_mut() {
                 for summary in summaries(item) {
@@ -1091,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn a_v3_peer_gets_no_v4_fields_in_units_items() {
+    fn a_v4_peer_gets_no_v5_fields_in_units_items() {
         let item = serde_json::json!({
             "key": "system:dbus.socket", "unit": "dbus.socket", "protected": false,
             "protected_by": ["dbus-broker.service"], "protected_by_more": 2,
@@ -1133,9 +1133,11 @@ mod tests {
                 "triggered_by_more",
             ] {
                 assert!(seen(3)[0].get(field).is_none(), "{field} at v3");
-                assert!(seen(4)[0].get(field).is_some(), "{field} at v4");
+                assert!(seen(4)[0].get(field).is_none(), "{field} at v4");
+                assert!(seen(5)[0].get(field).is_some(), "{field} at v5");
             }
             assert_eq!(seen(3)[0]["unit"], "dbus.socket");
+            assert_eq!(seen(4)[0]["unit"], "dbus.socket");
         }
     }
 
@@ -1174,7 +1176,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["key"], "j-2");
         assert!(items[0]["summary"][0].get("unit").is_none());
-        let Message::Snapshot { items, .. } = crate::broker::adapt_for_tests(&snapshot, 4, None)
+        let Message::Snapshot { items, .. } = crate::broker::adapt_for_tests(&snapshot, 5, None)
         else {
             panic!("snapshot")
         };

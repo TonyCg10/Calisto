@@ -72,6 +72,7 @@ failed, so every design choice prefers an open failure to a closed one.
 | T13 | An installed package has a public advisory | Notice with the fixed version | Advisories the tracker lacks; AUR and Flatpak software |
 | T14 | A downloaded file carries known malware | Scan on arrival, quarantine | Anything without a signature. ClamAV's coverage of Linux threats is thin |
 | T15 | A Flatpak application holds broad static permissions | The permission view flags them and a client edits the overrides through `act`, with a dry run that warns before a broad grant and an undo for every change | An application that stops working when narrowed; the person decides |
+| T16 | A package is approved from a window instead of a terminal | `aur_approve` recomputes the content hash and refuses a package that changed since the review; a serious report needs the package base typed, as on the terminal; the approval log names the origin and the journal can undo it | The session socket accepts the user's own processes, as every Calisto action does. A process running as the user could approve, but it could also run paru with the stock `makepkg`; it is A7. The typed name stops an accidental approval, not malware |
 
 ## 4. Limits of the network area
 

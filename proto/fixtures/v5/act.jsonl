@@ -1,0 +1,2 @@
+{"version":5,"request":{"type":"act","dry_run":true,"actions":[{"kind":"unit_disable","scope":"system","unit":"avahi-daemon.service"},{"kind":"unit_disable","scope":"system","unit":"avahi-daemon.socket"},{"kind":"unit_stop","scope":"system","unit":"avahi-daemon.service"},{"kind":"unit_stop","scope":"system","unit":"avahi-daemon.socket"}]}}
+{"version":5,"request":{"type":"act","dry_run":false,"actions":[{"kind":"unit_mask","scope":"user","unit":"getty@tty1.service"}]}}

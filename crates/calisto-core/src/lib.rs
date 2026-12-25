@@ -25,7 +25,9 @@ pub mod unit_graph;
 pub mod units;
 pub mod vercmp;
 
-pub use actions::{Fail, IdState, KnownStore, PortalStore, Roots, run as run_actions};
+pub use actions::{
+    AurStore, DirState, Fail, IdState, KnownStore, PortalStore, Roots, run as run_actions,
+};
 pub use advisories::{AdvisoryError, Group, MAX_GROUPS, findings, parse_tracker};
 pub use child::{
     ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output, run_child_with_input,

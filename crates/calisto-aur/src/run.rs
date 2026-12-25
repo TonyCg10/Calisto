@@ -24,7 +24,11 @@ use crate::sandbox::{
     SandboxSpec, WRITABLE_VARS, capture_sandboxed, check_writable, run_sandboxed, sandbox_env,
     sandbox_home, sandboxed_srcinfo,
 };
-use crate::{content_hash, hash_files, load_record, record_path, update_record};
+use crate::{
+    content_hash, expire_pending, hash_files, load_record, record_path, update_record,
+    write_pending,
+};
+use calisto_proto::{MAX_LIST, PendingHost, PendingKind, PendingReview, bound_text};
 
 const MAX_SRCINFO: u64 = 256 * 1024;
 const RESOLV_CONF: &str = "/etc/resolv.conf";
@@ -580,7 +584,23 @@ fn confirm_listed(
             accept_payload(env, ctx, approval, &new);
             0
         }
-        Verdict::Declined(new) | Verdict::NoTerminal(new) => {
+        Verdict::NoTerminal(new) => {
+            // A window can answer what the terminal could not be asked.
+            match save_pending_payload(env, ctx, approval, &new) {
+                Ok(()) => eprintln!("{}", copy::PAYLOAD_PENDING),
+                Err(e) => {
+                    eprintln!("calisto-makepkg: no se pudo guardar la revisión pendiente: {e}");
+                }
+            }
+            log(
+                env,
+                ctx,
+                LogEvent::Refused,
+                &format!("payload: {}", kinds(&new)),
+            );
+            2
+        }
+        Verdict::Declined(new) => {
             log(
                 env,
                 ctx,
@@ -590,6 +610,53 @@ fn confirm_listed(
             2
         }
     }
+}
+
+/// Records the new payload kinds as a pending review of the approved content, for a window to
+/// answer; approving it adds the kinds to the approval, and paru builds again.
+fn save_pending_payload(
+    env: &Env,
+    ctx: &Context,
+    approval: &Approval,
+    new: &[PayloadKind],
+) -> io::Result<()> {
+    let state = env
+        .record
+        .as_deref()
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no record directory"))?;
+    let now = SystemTime::now();
+    let _ = expire_pending(state, now);
+    let hosts = approval
+        .hosts
+        .iter()
+        .take(MAX_LIST)
+        .map(|name| PendingHost {
+            name: bound_text(name),
+            new: false,
+        })
+        .collect();
+    write_pending(
+        state,
+        &PendingReview {
+            key: approval.pkgbase.clone(),
+            pkgbase: approval.pkgbase.clone(),
+            version: bound_text(&approval.version),
+            kind: PendingKind::Payload,
+            dir: std::fs::canonicalize(&ctx.dir)?
+                .to_string_lossy()
+                .into_owned(),
+            content_hash: approval.content.clone(),
+            warnings: Vec::new(),
+            warnings_more: 0,
+            hosts,
+            hosts_more: u32::try_from(approval.hosts.len().saturating_sub(MAX_LIST))
+                .unwrap_or(u32::MAX),
+            payload_kinds: new.iter().map(|k| k.as_str().to_owned()).collect(),
+            maintainer: approval.maintainer.as_deref().map(bound_text),
+            created: rfc3339(now),
+        },
+    )
 }
 
 /// The payload of every package paru will install: the paths its own earlier `--packagelist`
@@ -741,6 +808,50 @@ mod tests {
             vars: Vec::new(),
         };
         (root, env)
+    }
+
+    #[test]
+    fn payload_without_tty_writes_pending_payload() {
+        let (root, env) = fixture("pending-payload");
+        let ctx = Context {
+            dir: env.cwd.clone().unwrap(),
+            pkgbase: "toy".to_owned(),
+            version: "1-1".to_owned(),
+        };
+        let approval = Approval {
+            pkgbase: "toy".to_owned(),
+            content: "a".repeat(64),
+            version: "1-1".to_owned(),
+            hosts: vec!["example.org".to_owned()],
+            maintainer: Some("alice".to_owned()),
+            ..Approval::default()
+        };
+        let listed = vec![(
+            "toy 1-1".to_owned(),
+            vec![PayloadEntry {
+                kind: PayloadKind::Setuid,
+                path: "usr/bin/toy-helper".into(),
+            }],
+        )];
+        // No terminal at `env.tty`: the build is refused and the question is left for a window.
+        assert_eq!(confirm_listed(&env, &ctx, &approval, &listed), 2);
+        let state = env.record.as_deref().unwrap().parent().unwrap();
+        let review = crate::get_pending(state, "toy").unwrap();
+        assert_eq!(review.kind, PendingKind::Payload);
+        assert_eq!(review.payload_kinds, ["setuid"]);
+        assert_eq!(review.content_hash, approval.content);
+        assert_eq!(review.version, "1-1");
+        assert!(review.warnings.is_empty());
+        assert_eq!(review.hosts[0].name, "example.org");
+        // A kind already approved needs no review.
+        let known = Approval {
+            payload: vec![PayloadKind::Setuid],
+            ..approval
+        };
+        let _ = crate::take_pending(state, "toy");
+        assert_eq!(confirm_listed(&env, &ctx, &known, &listed), 0);
+        assert!(crate::get_pending(state, "toy").is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn args(line: &str) -> Vec<OsString> {

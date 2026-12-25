@@ -37,7 +37,9 @@ PreBuildCommand = calisto aur gate
 From then on `paru` asks Calisto before each build and every `makepkg` call
 runs in bubblewrap. `calisto aur review <dir>` reports on a package directory
 without changing anything, `calisto aur status` lists your AUR packages and
-their approvals, `calisto aur allow-network <pkgbase>` lets one package's build
+their approvals, `calisto aur pending` lists reviews a window left (paru run
+without a terminal) and `calisto aur approve <pkgbase>` answers one from a
+terminal, `calisto aur allow-network <pkgbase>` lets one package's build
 use the network, and `calisto aur setup --remove` takes the two `[bin]` lines
 out again.
 

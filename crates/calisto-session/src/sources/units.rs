@@ -416,7 +416,7 @@ mod tests {
         let by = item(&items, "dbus.socket")
             .protected_by
             .clone()
-            .expect("v4 field");
+            .expect("v5 field");
         for want in [
             "dbus-broker.service",
             "NetworkManager.service",

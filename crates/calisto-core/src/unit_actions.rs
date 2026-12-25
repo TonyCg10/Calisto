@@ -1,4 +1,4 @@
-//! Unit actions of protocol v4: plan, apply and undo disable, mask and stop of a systemd unit behind the journal.
+//! Unit actions of protocol v5: plan, apply and undo disable, mask and stop of a systemd unit behind the journal.
 
 use std::collections::{BTreeMap, BTreeSet};
 

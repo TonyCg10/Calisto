@@ -490,7 +490,7 @@ mod tests {
             };
             stream
                 .write_all(&encode_request(&RequestEnvelope {
-                    version: 4,
+                    version: 5,
                     request,
                 }))
                 .unwrap();
