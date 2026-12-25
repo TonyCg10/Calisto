@@ -475,9 +475,9 @@ mod tests {
             required_by,
             ..calisto_core::UnitNode::default()
         };
-        graph.insert(node("hub.socket", clients.clone()));
+        graph.insert(&node("hub.socket", clients.clone()));
         for client in &clients {
-            graph.insert(node(client, Vec::new()));
+            graph.insert(&node(client, Vec::new()));
         }
         let mut items = service_items(
             &[facts("hub.socket", "enabled")],

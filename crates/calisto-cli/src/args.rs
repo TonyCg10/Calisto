@@ -31,6 +31,8 @@ pub enum Command {
 }
 
 /// One `calisto services disable|mask|stop` request; `now` is false for `stop`.
+// One bool per command-line flag; a state enum would only rename them.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceAct {
     pub op: UnitOp,
@@ -96,6 +98,8 @@ impl fmt::Display for ArgsError {
 impl std::error::Error for ArgsError {}
 
 /// The flags only the unit actions and `undo` take, kept until the command is known.
+// One bool per command-line flag; a state enum would only rename them.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct ActFlags {
     user: bool,
@@ -209,25 +213,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
                 print: flags.print,
             }
         }
-        Command::Services(mut act) => {
-            flags.reject(&["--user", "--now", "--only", "--dry-run", "--yes"])?;
-            if act.op == UnitOp::Stop && flags.now {
-                return Err(ArgsError::NowOnStop);
-            }
-            if json && !(flags.yes || flags.dry_run) {
-                return Err(ArgsError::JsonNeedsYes);
-            }
-            act.scope = if flags.user {
-                Scope::User
-            } else {
-                Scope::System
-            };
-            act.now = flags.now;
-            act.only = flags.only;
-            act.dry_run = flags.dry_run;
-            act.yes = flags.yes;
-            Command::Services(act)
-        }
+        Command::Services(act) => services_with_flags(act, &flags, json)?,
         other => {
             flags.reject(&[])?;
             other
@@ -239,6 +225,31 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
         all,
         config,
     })
+}
+
+/// Applies the unit-action flags to a `services` request.
+fn services_with_flags(
+    mut act: ServiceAct,
+    flags: &ActFlags,
+    json: bool,
+) -> Result<Command, ArgsError> {
+    flags.reject(&["--user", "--now", "--only", "--dry-run", "--yes"])?;
+    if act.op == UnitOp::Stop && flags.now {
+        return Err(ArgsError::NowOnStop);
+    }
+    if json && !(flags.yes || flags.dry_run) {
+        return Err(ArgsError::JsonNeedsYes);
+    }
+    act.scope = if flags.user {
+        Scope::User
+    } else {
+        Scope::System
+    };
+    act.now = flags.now;
+    act.only = flags.only;
+    act.dry_run = flags.dry_run;
+    act.yes = flags.yes;
+    Ok(Command::Services(act))
 }
 
 fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError> {

@@ -55,7 +55,7 @@ pub struct TooLarge;
 
 impl UnitGraph {
     /// A node without names is dropped.
-    pub fn insert(&mut self, node: UnitNode) {
+    pub fn insert(&mut self, node: &UnitNode) {
         for name in &node.names {
             self.nodes.insert(name.clone(), node.clone());
         }
@@ -113,7 +113,7 @@ impl UnitGraph {
             node.names.push(id.to_owned());
             node.names
                 .extend(names.into_iter().filter(|name| name != id));
-            graph.insert(node);
+            graph.insert(&node);
         }
         graph
     }
@@ -306,7 +306,7 @@ mod unit_graph_tests {
                 g.clone()
             } else {
                 let mut one = UnitGraph::default();
-                one.insert(node(name, true));
+                one.insert(&node(name, true));
                 one
             };
             for op in [Disable, Mask, Stop] {
@@ -336,7 +336,7 @@ mod unit_graph_tests {
         }
         // The canonical name is not named; only an alias is, and nothing points at it.
         let mut one = UnitGraph::default();
-        one.insert(UnitNode {
+        one.insert(&UnitNode {
             names: vec![
                 "odd.service".to_owned(),
                 "systemd-logind.service".to_owned(),
@@ -352,7 +352,7 @@ mod unit_graph_tests {
     #[test]
     fn the_own_unit_is_protected() {
         let mut g = UnitGraph::default();
-        g.insert(node("term.service", true));
+        g.insert(&node("term.service", true));
         let own = ["system:term.service".to_owned()];
         let hit = |scope| protected_by(&g, scope, "term.service", Stop, &[], &own).unwrap();
         assert_eq!(hit(Scope::System), ["term.service"]);
@@ -381,8 +381,8 @@ mod unit_graph_tests {
         let mut b = node("b.service", true);
         a.required_by = vec!["b.service".to_owned()];
         b.required_by = vec!["a.service".to_owned()];
-        g.insert(a);
-        g.insert(b);
+        g.insert(&a);
+        g.insert(&b);
         assert_eq!(
             reach(&g, "a.service", Stop).unwrap(),
             ["a.service", "b.service"]
@@ -395,7 +395,7 @@ mod unit_graph_tests {
         for i in 0..6000 {
             let mut n = node(&format!("n{i}.service"), true);
             n.required_by = vec![format!("n{}.service", i + 1)];
-            g.insert(n);
+            g.insert(&n);
         }
         assert_eq!(reach(&g, "n0.service", Stop), Err(TooLarge));
         assert_eq!(reach(&g, "n0.service", Mask), Err(TooLarge));
@@ -408,8 +408,8 @@ mod unit_graph_tests {
         let mut b = node("b.service", false);
         a.required_by = vec!["b.service".to_owned()];
         b.required_by = vec!["c.service".to_owned()];
-        g.insert(a);
-        g.insert(b);
+        g.insert(&a);
+        g.insert(&b);
         assert_eq!(reach(&g, "a.service", Stop).unwrap(), ["a.service"]);
         assert_eq!(
             reach(&g, "a.service", Mask).unwrap(),

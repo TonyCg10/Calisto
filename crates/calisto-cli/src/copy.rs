@@ -1,5 +1,6 @@
 //! Spanish words the command line shows: usage, errors and notices.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use calisto_core::ConfigError;
@@ -886,7 +887,7 @@ pub const TRIGGER_NOTE: &str = "la vuelve a arrancar cuando alguien la usa";
 pub fn unit_list(names: &[String], more: u32) -> String {
     let mut text = names.join(", ");
     if more > 0 {
-        text.push_str(&format!(" y {more} más"));
+        let _ = write!(text, " y {more} más");
     }
     text
 }
@@ -919,8 +920,8 @@ pub fn left_out(unit: &str, by: &[String]) -> String {
 }
 
 /// `a, b y c`, for a sentence.
-fn spoken(list: &[String]) -> String {
-    match list.split_last() {
+fn spoken(items: &[String]) -> String {
+    match items.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} y {last}", rest.join(", ")),
         Some((last, _)) => last.clone(),
         None => String::new(),

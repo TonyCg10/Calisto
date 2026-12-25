@@ -215,7 +215,7 @@ pub(crate) fn graph_of(read: &ScopeRead) -> UnitGraph {
         } else {
             unit.enabled.clone()
         };
-        graph.insert(UnitNode {
+        graph.insert(&UnitNode {
             names: all,
             enabled,
             active: unit.active.clone(),
@@ -237,7 +237,7 @@ pub(crate) fn graph_of(read: &ScopeRead) -> UnitGraph {
         if graph.get(&name).is_some() {
             continue;
         }
-        graph.insert(UnitNode {
+        graph.insert(&UnitNode {
             names: vec![name],
             enabled: state.clone(),
             active: "inactive".to_owned(),
@@ -299,10 +299,11 @@ pub(crate) fn fragment_description(path: &str, roots: &[PathBuf]) -> Option<Stri
                 return None;
             }
             in_unit = section == "Unit";
-        } else if in_unit && let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "Description" {
-                return Some(value.trim().to_owned());
-            }
+        } else if in_unit
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "Description"
+        {
+            return Some(value.trim().to_owned());
         }
     }
     None
@@ -334,6 +335,8 @@ fn unit_of(proc_root: &Path, pid: u32) -> Option<String> {
     let manager = parts
         .iter()
         .position(|p| p.starts_with("user@") && p.ends_with(".service"));
+    // Unit suffixes are case-sensitive in systemd, so this is not a file extension.
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     let at = parts
         .iter()
         .rposition(|p| p.ends_with(".service") || p.ends_with(".scope"))?;
@@ -602,9 +605,10 @@ fn watch_jobs(conn: &Connection) -> Result<Receiver<(String, String)>, Reason> {
                 else {
                     continue;
                 };
-                match tx.try_send((job.to_string(), result)) {
-                    Err(mpsc::TrySendError::Disconnected(_)) => return,
-                    _ => {}
+                if let Err(mpsc::TrySendError::Disconnected(_)) =
+                    tx.try_send((job.to_string(), result))
+                {
+                    return;
                 }
             }
         })
@@ -760,8 +764,11 @@ impl UnitManager for DbusUnitManager {
 }
 
 /// A fake `org.freedesktop.systemd1.Manager` on private peer connections, never on a bus.
+// The zbus macro reads the `_`-named arguments of the interface methods in its generated code.
+#[allow(clippy::used_underscore_binding)]
 #[cfg(test)]
 pub(crate) mod fake {
+    type FileChange = (String, String, String);
     use std::collections::BTreeMap;
     use std::os::unix::net::UnixStream;
     use std::sync::Condvar;
@@ -855,8 +862,7 @@ pub(crate) mod fake {
         pub(crate) fn called(&self, call: &str) -> bool {
             self.calls
                 .lock()
-                .map(|calls| calls.iter().any(|c| c.starts_with(call)))
-                .unwrap_or(false)
+                .is_ok_and(|calls| calls.iter().any(|c| c.starts_with(call)))
         }
 
         pub(crate) fn hold(&self, on: bool) {
@@ -934,7 +940,8 @@ pub(crate) mod fake {
         }
     }
 
-    #[allow(clippy::needless_pass_by_value)]
+    // zbus interface methods take `&self` and owned arguments by contract.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
     #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
     impl Manager {
         fn list_units(&self) -> Vec<LoadedTuple> {
@@ -1014,7 +1021,7 @@ pub(crate) mod fake {
             files: Vec<String>,
             _flags: u64,
             #[zbus(header)] header: Header<'_>,
-        ) -> Result<Vec<(String, String, String)>, zbus::fdo::Error> {
+        ) -> Result<Vec<FileChange>, zbus::fdo::Error> {
             self.enter("DisableUnitFilesWithFlags", &header)?;
             self.set_enabled(&files, "disabled");
             Ok(files
@@ -1034,7 +1041,7 @@ pub(crate) mod fake {
             files: Vec<String>,
             _flags: u64,
             #[zbus(header)] header: Header<'_>,
-        ) -> Result<(bool, Vec<(String, String, String)>), zbus::fdo::Error> {
+        ) -> Result<(bool, Vec<FileChange>), zbus::fdo::Error> {
             self.enter("EnableUnitFilesWithFlags", &header)?;
             self.set_enabled(&files, "enabled");
             Ok((
@@ -1058,7 +1065,7 @@ pub(crate) mod fake {
             _runtime: bool,
             _force: bool,
             #[zbus(header)] header: Header<'_>,
-        ) -> Result<Vec<(String, String, String)>, zbus::fdo::Error> {
+        ) -> Result<Vec<FileChange>, zbus::fdo::Error> {
             self.enter("MaskUnitFiles", &header)?;
             self.set_enabled(&files, "masked");
             Ok(Vec::new())
@@ -1069,7 +1076,7 @@ pub(crate) mod fake {
             files: Vec<String>,
             _runtime: bool,
             #[zbus(header)] header: Header<'_>,
-        ) -> Result<Vec<(String, String, String)>, zbus::fdo::Error> {
+        ) -> Result<Vec<FileChange>, zbus::fdo::Error> {
             self.enter("UnmaskUnitFiles", &header)?;
             self.set_enabled(&files, "enabled");
             Ok(Vec::new())

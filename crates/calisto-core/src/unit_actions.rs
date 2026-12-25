@@ -167,6 +167,41 @@ fn to_kind(op: UnitOp) -> UnitOpKind {
     }
 }
 
+/// One want per unit, by its real name, so an alias and the name are one change.
+fn merge_wanted(
+    asked: &[(Scope, &str, UnitOp)],
+    graphs: &BTreeMap<Scope, UnitGraph>,
+) -> Result<Vec<Wanted>, Refusal> {
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for (scope, unit, op) in asked {
+        let Some(graph) = graphs.get(scope) else {
+            continue;
+        };
+        let name = canonical(graph, unit);
+        let at = wanted
+            .iter()
+            .position(|w| w.scope == *scope && w.unit == name);
+        let at = at.unwrap_or_else(|| {
+            wanted.push(Wanted {
+                scope: *scope,
+                unit: name,
+                ops: Vec::new(),
+            });
+            wanted.len() - 1
+        });
+        let Some(entry) = wanted.get_mut(at) else {
+            continue;
+        };
+        let clash = entry.ops.contains(op)
+            || (is_file(*op) && entry.ops.iter().any(|other| is_file(*other)));
+        if clash {
+            return Err(refused(Reason::InvalidTarget).into());
+        }
+        entry.ops.push(*op);
+    }
+    Ok(wanted)
+}
+
 /// Plans the batch against the managers as they are now.
 fn plan(actions: &[Action], units: &dyn UnitManager) -> Result<Plan, Refusal> {
     let mut asked: Vec<(Scope, &str, UnitOp)> = Vec::new();
@@ -201,33 +236,7 @@ fn plan(actions: &[Action], units: &dyn UnitManager) -> Result<Plan, Refusal> {
     }
 
     // One want per unit, by its real name, so an alias and the name are one change.
-    let mut wanted: Vec<Wanted> = Vec::new();
-    for (scope, unit, op) in &asked {
-        let Some(graph) = graphs.get(scope) else {
-            continue;
-        };
-        let name = canonical(graph, unit);
-        let at = wanted
-            .iter()
-            .position(|w| w.scope == *scope && w.unit == name);
-        let at = at.unwrap_or_else(|| {
-            wanted.push(Wanted {
-                scope: *scope,
-                unit: name,
-                ops: Vec::new(),
-            });
-            wanted.len() - 1
-        });
-        let Some(entry) = wanted.get_mut(at) else {
-            continue;
-        };
-        let clash = entry.ops.contains(op)
-            || (is_file(*op) && entry.ops.iter().any(|other| is_file(*other)));
-        if clash {
-            return Err(refused(Reason::InvalidTarget).into());
-        }
-        entry.ops.push(*op);
-    }
+    let mut wanted = merge_wanted(&asked, &graphs)?;
 
     let mut effects = Vec::new();
     for want in &mut wanted {
@@ -575,7 +584,7 @@ enum Step {
 /// the stops (triggers first) or, for an undo, the starts the other way round. A reversed effect
 /// starts only a unit that was running.
 fn steps_for(effects: &[JEffect]) -> Vec<Step> {
-    let mut steps = Vec::new();
+    let mut calls = Vec::new();
     let mut scopes: Vec<Scope> = Vec::new();
     let mut stops: Vec<(u32, usize)> = Vec::new();
     let mut starts: Vec<(u32, usize)> = Vec::new();
@@ -592,7 +601,7 @@ fn steps_for(effects: &[JEffect]) -> Vec<Step> {
             continue;
         };
         for op in ops.iter().filter(|op| is_file(**op)) {
-            steps.push(Step::Op(i, *op));
+            calls.push(Step::Op(i, *op));
             if !scopes.contains(scope) {
                 scopes.push(*scope);
             }
@@ -605,16 +614,16 @@ fn steps_for(effects: &[JEffect]) -> Vec<Step> {
             }
         }
     }
-    steps.extend(scopes.into_iter().map(Step::Reload));
+    calls.extend(scopes.into_iter().map(Step::Reload));
     stops.sort_unstable();
     starts.sort_unstable_by(|a, b| b.cmp(a));
-    steps.extend(
+    calls.extend(
         stops
             .into_iter()
             .chain(starts)
             .map(|(_, i)| Step::Op(i, UnitOp::Stop)),
     );
-    steps
+    calls
 }
 
 /// What the calls of a run did to one effect.
@@ -1359,7 +1368,7 @@ mod tests {
                 if let Some(mut node) = graph.get(name).cloned() {
                     node.enabled.clone_from(&state.enabled);
                     node.active.clone_from(&state.active);
-                    graph.insert(node);
+                    graph.insert(&node);
                 }
             }
             Ok(graph)
@@ -2208,7 +2217,6 @@ mod tests {
 
     #[test]
     fn a_denied_call_is_the_result_and_leaves_nothing() {
-        let w = World::new();
         // A manager that refuses every call, as polkit does without an answer.
         struct Denying<'a>(&'a Fake);
         impl UnitManager for Denying<'_> {
@@ -2261,6 +2269,7 @@ mod tests {
                 self.1.delete(t, i, a)
             }
         }
+        let w = World::new();
         let store = DeniedStore(Denying(&w.mgr), &w.f.portal);
         let result = crate::actions::run(&[dis(SERVICE)], false, &w.f.roots, &store, NOW);
         assert_eq!(result.status, ResultStatus::Denied, "{result:?}");
