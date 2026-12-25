@@ -129,7 +129,8 @@ fn portal_interface(key: PortalKey) -> &'static str {
     }
 }
 
-/// The `xdg-dbus-proxy` rules of a profile (4.3), all in one place. Always: the Settings portal (read) and
+/// The `xdg-dbus-proxy` rules of a profile (4.3), all in one place. Always: the Settings portal (its
+/// methods only read; the proxy matches whole interfaces, `Read*` matches nothing, C0) and
 /// the replies to requests. Per allowed portal: its interface; the file chooser also talks to Documents and
 /// the screen cast also its session paths. Per `[bus]` name: `--own` or `--talk`.
 #[must_use]
@@ -137,7 +138,7 @@ pub fn proxy_rules(profile: &Profile) -> Vec<String> {
     const DESKTOP: &str = "org.freedesktop.portal.Desktop";
     const PATH: &str = "/org/freedesktop/portal/desktop";
     let mut rules = vec![
-        format!("--call={DESKTOP}=org.freedesktop.portal.Settings.Read*@{PATH}"),
+        format!("--call={DESKTOP}=org.freedesktop.portal.Settings.*@{PATH}"),
         format!("--call={DESKTOP}=org.freedesktop.DBus.Properties.Get@{PATH}"),
         format!("--broadcast={DESKTOP}=org.freedesktop.portal.Settings.SettingChanged@{PATH}"),
         format!("--broadcast={DESKTOP}=org.freedesktop.portal.Request.Response@{PATH}/request/*"),
@@ -151,8 +152,16 @@ pub fn proxy_rules(profile: &Profile) -> Vec<String> {
             PortalKey::FileChooser => {
                 rules.push("--talk=org.freedesktop.portal.Documents".to_owned());
             }
-            PortalKey::Screencast => rules.push(format!(
-                "--call={DESKTOP}=org.freedesktop.portal.Session.*@{PATH}/session/*"
+            PortalKey::Screencast => {
+                rules.push(format!(
+                    "--call={DESKTOP}=org.freedesktop.portal.Session.*@{PATH}/session/*"
+                ));
+                rules.push(format!(
+                    "--broadcast={DESKTOP}=org.freedesktop.portal.Session.Closed@{PATH}/session/*"
+                ));
+            }
+            PortalKey::Notifications => rules.push(format!(
+                "--broadcast={DESKTOP}=org.freedesktop.portal.Notification.ActionInvoked@{PATH}"
             )),
             _ => {}
         }
@@ -629,7 +638,7 @@ mod tests {
 --bind /run/user/1000/calisto/1234567890/proxy /run/user/1000/calisto/1234567890/proxy \
 --bind /run/user/1000/bus /run/user/1000/bus -- /usr/bin/xdg-dbus-proxy \
 unix:path=/run/user/1000/bus /run/user/1000/calisto/1234567890/proxy/bus --filter \
---call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.Read*@/org/freedesktop/portal/desktop \
+--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.*@/org/freedesktop/portal/desktop \
 --call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop \
 --broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.SettingChanged@/org/freedesktop/portal/desktop \
 --broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Response@/org/freedesktop/portal/desktop/request/* \
@@ -637,6 +646,7 @@ unix:path=/run/user/1000/bus /run/user/1000/calisto/1234567890/proxy/bus --filte
 --talk=org.freedesktop.portal.Documents \
 --call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.*@/org/freedesktop/portal/desktop \
 --call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/* \
+--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.Closed@/org/freedesktop/portal/desktop/session/* \
 --own=org.mpris.MediaPlayer2.x --talk=org.kde.*";
         assert_eq!(line(&spec.proxy_argv()), want);
     }
@@ -659,6 +669,7 @@ unix:path=/run/user/1000/bus /run/user/1000/calisto/1234567890/proxy/bus --filte
                 format!("{desktop}.Camera.*@/org/freedesktop/portal/desktop"),
                 format!("{desktop}.Screenshot.*@/org/freedesktop/portal/desktop"),
                 format!("{desktop}.Notification.*@/org/freedesktop/portal/desktop"),
+                "--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Notification.ActionInvoked@/org/freedesktop/portal/desktop".to_owned(),
                 format!("{desktop}.OpenURI.*@/org/freedesktop/portal/desktop"),
             ]
         );
