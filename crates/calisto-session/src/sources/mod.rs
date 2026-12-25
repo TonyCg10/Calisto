@@ -62,6 +62,8 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(connections::DestinationsSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
+        Box::new(crate::profiles::ProfilesSource::new()),
+        Box::new(crate::profiles::CandidatesSource::new()),
         Box::new(overview::OverviewSource),
     ]
 }

@@ -210,15 +210,22 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
     app.filter(|_| area == Area::Destinations)
 }
 
-/// Takes from a v3 message what a peer at `version` must not see: the overview's `connections`.
+/// Takes from an overview what a peer at `version` must not see: `connections` below 3, `profiles` below 4.
 fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    if version >= 3 || area != Area::Overview {
+    if version >= 4 || area != Area::Overview {
         return;
     }
     for item in items {
         if let Some(object) = item.as_object_mut() {
-            object.remove("connections");
+            strip_fields(version, object);
         }
+    }
+}
+
+fn strip_fields(version: u32, object: &mut serde_json::Map<String, Value>) {
+    object.remove("profiles");
+    if version < 3 {
+        object.remove("connections");
     }
 }
 
@@ -273,12 +280,12 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            if version < 3 && *area == Area::Overview {
+            if version < 4 && *area == Area::Overview {
                 for change in &mut changes {
                     if let Change::Upsert { item, .. } = change
                         && let Some(object) = item.as_object_mut()
                     {
-                        object.remove("connections");
+                        strip_fields(version, object);
                     }
                 }
             }
@@ -1042,5 +1049,22 @@ mod tests {
             received += 1;
         }
         assert!(received <= super::TAP_QUEUE, "{received}");
+    }
+
+    #[test]
+    fn the_overview_loses_what_the_peer_version_does_not_know() {
+        let item = serde_json::json!({"key": "overview", "connections": null, "profiles": null});
+        for (version, connections, profiles) in
+            [(2, false, false), (3, true, false), (4, true, true)]
+        {
+            let mut items = vec![item.clone()];
+            super::strip_overview(version, Area::Overview, &mut items);
+            assert_eq!(
+                items[0].get("connections").is_some(),
+                connections,
+                "v{version}"
+            );
+            assert_eq!(items[0].get("profiles").is_some(), profiles, "v{version}");
+        }
     }
 }

@@ -8,15 +8,18 @@ use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
 use calisto_core::{
-    Config, IdState, KnownStore, PortalStore, Roots, Stored, read_state, rfc3339, run_actions,
-    undo_journal,
+    Config, IdState, KnownStore, PortalStore, ProfilePlanner, Roots, Stored, read_state, rfc3339,
+    run_actions, undo_journal,
 };
-use calisto_proto::{ActionResult, DriftItem, Message, Reason, Request, ResultStatus};
+use calisto_proto::{
+    ActionResult, DriftItem, ErrorCode, Message, ProtocolError, Reason, Request, ResultStatus,
+};
 use zbus::blocking::Connection;
 
 use crate::broker::Publisher;
 use crate::log::warn;
 use crate::netstate::{self, NetState};
+use crate::profiles::{ProfileEnv, SessionPlanner, find_folders};
 use crate::sources::flatpak::Layout;
 use crate::sources::flatpak_apps::collect_flatpak_items;
 use crate::sources::portal;
@@ -52,6 +55,8 @@ pub struct ActionsBackend {
     roots: Roots,
     portal: Arc<dyn PortalStore + Send + Sync>,
     kill_switch: PathBuf,
+    /// Where the v4 profile actions and `profile_find` work; without it they are refused.
+    profiles: Option<ProfileEnv>,
 }
 
 impl ActionsBackend {
@@ -59,11 +64,13 @@ impl ActionsBackend {
     /// override path must never be built.
     #[must_use]
     pub fn discover(config: &Config, state_dir: &Path) -> Option<ActionsBackend> {
-        Some(ActionsBackend::new(
+        let mut backend = ActionsBackend::new(
             user_roots(state_dir, config.actions.enabled)?,
             Arc::new(DbusPortalStore::default()),
             PathBuf::from(KILL_SWITCH),
-        ))
+        );
+        backend.profiles = ProfileEnv::discover();
+        Some(backend)
     }
 
     #[must_use]
@@ -76,7 +83,14 @@ impl ActionsBackend {
             roots,
             portal,
             kill_switch,
+            profiles: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_profiles(mut self, env: ProfileEnv) -> ActionsBackend {
+        self.profiles = Some(env);
+        self
     }
 
     /// The kill switch path when the configuration offers actions.
@@ -153,15 +167,21 @@ impl PortalStore for DbusPortalStore {
     }
 }
 
-/// The permission store plus the known destinations of this service's state directory.
+/// The permission store plus what only this service has: the known destinations of its state
+/// directory and the planner of the profile actions.
 struct WithKnown<'a> {
     portal: &'a dyn PortalStore,
-    known: &'a NetState,
+    known: Option<&'a NetState>,
+    profiles: Option<&'a dyn ProfilePlanner>,
 }
 
 impl PortalStore for WithKnown<'_> {
     fn known(&self) -> Option<&dyn KnownStore> {
-        Some(self.known)
+        self.known.map(|known| known as &dyn KnownStore)
+    }
+
+    fn profiles(&self) -> Option<&dyn ProfilePlanner> {
+        self.profiles
     }
 
     fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
@@ -198,13 +218,13 @@ fn handle(backend: &ActionsBackend, request: &Request) -> ActionResult {
         .journal
         .parent()
         .map(|dir| netstate::shared(dir, Config::default().connections.learning_days));
-    let store = known.as_deref().map(|known| WithKnown {
+    let planner = backend.profiles.as_ref().map(|env| SessionPlanner { env });
+    let store = WithKnown {
         portal: backend.portal.as_ref(),
-        known,
-    });
-    let portal: &dyn PortalStore = store
-        .as_ref()
-        .map_or(backend.portal.as_ref(), |store| store);
+        known: known.as_deref(),
+        profiles: planner.as_ref().map(|p| p as &dyn ProfilePlanner),
+    };
+    let portal: &dyn PortalStore = &store;
     match request {
         Request::Act { dry_run, actions } => run_actions(actions, *dry_run, &roots, portal, &now),
         Request::Undo { id } => undo_journal(id, &roots, portal, &now),
@@ -225,19 +245,39 @@ fn refresh(backend: &ActionsBackend, publisher: &Publisher) {
     }
 }
 
+/// The answer to `profile_find`: a read, so it needs neither the kill switch nor a change.
+fn find_message(backend: Option<&ActionsBackend>, name: &str) -> Message {
+    let error = |code, text: &str| Message::Error(ProtocolError::new(code, text));
+    let Some(env) = backend.and_then(|b| b.profiles.as_ref()) else {
+        return error(ErrorCode::Unavailable, "profiles are not available");
+    };
+    match find_folders(env, name) {
+        Some(folders) => Message::FoundFolders { folders },
+        None => error(
+            ErrorCode::InvalidRequest,
+            "no profile or candidate has that name",
+        ),
+    }
+}
+
 fn run(rx: &Receiver<Job>, backend: Option<&ActionsBackend>, publisher: &Publisher) {
     while let Ok(job) = rx.recv() {
-        let result = match backend {
-            Some(backend) => {
-                let result = handle(backend, &job.request);
-                if result.status == ResultStatus::Applied && !result.dry_run {
-                    refresh(backend, publisher);
+        let message = if let Request::ProfileFind { name } = &job.request {
+            find_message(backend, name)
+        } else {
+            let result = match backend {
+                Some(backend) => {
+                    let result = handle(backend, &job.request);
+                    if result.status == ResultStatus::Applied && !result.dry_run {
+                        refresh(backend, publisher);
+                    }
+                    result
                 }
-                result
-            }
-            None => disabled(),
+                None => disabled(),
+            };
+            Message::Result(result)
         };
-        let _ = job.reply.send(Message::Result(result));
+        let _ = job.reply.send(message);
     }
 }
 

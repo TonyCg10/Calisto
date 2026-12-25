@@ -1,5 +1,6 @@
 //! Display names from `.desktop` files (`Name=` of `[Desktop Entry]`).
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +33,26 @@ pub fn default_data_dirs() -> Vec<PathBuf> {
         dirs.push(home.join("flatpak/exports/share"));
     }
     dirs
+}
+
+/// The first value of every key of `[Desktop Entry]`, translations included under their full key.
+/// The caller bounds `text`.
+pub(crate) fn main_group(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == "[Desktop Entry]";
+        } else if inside
+            && !line.starts_with('#')
+            && let Some((key, value)) = line.split_once('=')
+        {
+            out.entry(key.trim().to_owned())
+                .or_insert_with(|| value.trim().to_owned());
+        }
+    }
+    out
 }
 
 /// What the connections area reads from a desktop entry.

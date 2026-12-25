@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use calisto_proto::{
     Action, ActionResult, Bus, BusPolicy, DriftItem, Effect, EntryState, Permission, Reason,
-    ResultStatus, Warning,
+    ResultStatus, Warning, is_valid_profile_name,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,10 @@ use crate::fsutil::{create_dir_mode, read_capped, write_atomic_mode};
 use crate::journal::{self, Record};
 use crate::net::KnownUndo;
 use crate::portal::PORTAL_TABLES;
+use crate::profile_files::{
+    FileKind, Overlay, PlanFail, ProfilePlanner, apply_file, apply_home, apply_panic, file_is_sane,
+    file_matches, home_is_sane, panic_is_sane, wire_file,
+};
 
 const MAX_ACTIONS: usize = 256;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -30,6 +34,9 @@ const MAX_PORTAL_APPS: usize = 256;
 const MAX_PORTAL_TEXT_BYTES: usize = 1024;
 /// An ack of every new destination of one application holds at most as many keys as it keeps.
 const MAX_KNOWN_KEYS: usize = 4096;
+/// A granted path or a desktop entry's file name.
+const MAX_PROFILE_TEXT: usize = 4096;
+const MAX_BUS_NAME: usize = 255;
 const NEW_FILE_MODE: u32 = 0o644;
 const NEW_DIR_MODE: u32 = 0o755;
 
@@ -81,6 +88,10 @@ pub trait KnownStore {
 pub trait PortalStore {
     /// The known-destination state, when this service keeps one.
     fn known(&self) -> Option<&dyn KnownStore> {
+        None
+    }
+    /// The planner of the v4 profile and panic actions, when this service serves them.
+    fn profiles(&self) -> Option<&dyn ProfilePlanner> {
         None
     }
     /// The whole id, `None` when the store has none. The default knows no data.
@@ -173,14 +184,46 @@ pub(crate) enum JEffect {
         on: Option<bool>,
         reversed: bool,
     },
+    /// A profile file, a launcher file or the kept copy of the person's own entry (whole text, `None` = absent).
+    File {
+        kind: FileKind,
+        path: PathBuf,
+        before: Option<String>,
+        after: Option<String>,
+        /// Modes to put a removed file back as it was.
+        #[serde(default)]
+        before_mode: Option<u32>,
+        #[serde(default)]
+        after_mode: Option<u32>,
+    },
+    /// A profile's own home directory; going away only when it is empty.
+    Home {
+        path: PathBuf,
+        before: bool,
+        after: bool,
+    },
+    /// The panic flag.
+    Panic {
+        path: PathBuf,
+        before: bool,
+        after: bool,
+    },
 }
 
 impl JEffect {
     /// The effects a client sees: a whole id shows one portal effect per application it held.
     pub(crate) fn wire(&self) -> Vec<Effect> {
-        if matches!(self, JEffect::Known { .. }) {
+        match self {
             // The wire's effects describe files and the portal; this change is told by `status`.
-            return Vec::new();
+            JEffect::Known { .. } | JEffect::Home { .. } => return Vec::new(),
+            JEffect::File {
+                kind,
+                path,
+                before,
+                after,
+                ..
+            } => return wire_file(kind, path, before, after),
+            _ => {}
         }
         let JEffect::PortalId {
             table,
@@ -252,12 +295,14 @@ impl JEffect {
                 after: None,
             },
             JEffect::Drift { key, .. } => Effect::Drift { key },
+            JEffect::Panic { before, after, .. } => Effect::Panic { before, after },
             // Never asked for: `wire` answers first.
             JEffect::Known { undo, .. } => Effect::Drift {
                 key: match undo {
                     KnownUndo::Ack { app, .. } | KnownUndo::Notify { app, .. } => app,
                 },
             },
+            JEffect::File { .. } | JEffect::Home { .. } => Effect::Drift { key: String::new() },
         }
     }
 
@@ -319,6 +364,39 @@ impl JEffect {
                 on,
                 reversed: !reversed,
             },
+            JEffect::File {
+                kind,
+                path,
+                before,
+                after,
+                before_mode,
+                after_mode,
+            } => JEffect::File {
+                kind,
+                path,
+                before: after,
+                after: before,
+                before_mode: after_mode,
+                after_mode: before_mode,
+            },
+            JEffect::Home {
+                path,
+                before,
+                after,
+            } => JEffect::Home {
+                path,
+                before: after,
+                after: before,
+            },
+            JEffect::Panic {
+                path,
+                before,
+                after,
+            } => JEffect::Panic {
+                path,
+                before: after,
+                after: before,
+            },
         }
     }
 
@@ -337,7 +415,14 @@ impl JEffect {
                 *before = None;
                 *after = None;
             }
-            JEffect::Drift { .. } | JEffect::Known { .. } => {}
+            JEffect::File { before, after, .. } => {
+                *before = None;
+                *after = None;
+            }
+            JEffect::Drift { .. }
+            | JEffect::Known { .. }
+            | JEffect::Home { .. }
+            | JEffect::Panic { .. } => {}
         }
     }
 
@@ -388,6 +473,15 @@ impl JEffect {
                 }
                 KnownUndo::Notify { app, .. } => validate_field(app).is_ok(),
             },
+            JEffect::File {
+                kind,
+                path,
+                before,
+                after,
+                ..
+            } => file_is_sane(kind, path, before, after),
+            JEffect::Home { path, .. } => home_is_sane(path),
+            JEffect::Panic { path, .. } => panic_is_sane(path),
         }
     }
 }
@@ -451,6 +545,19 @@ fn plain_entry(entry: &str) -> bool {
         && without_mode(entry) == entry
 }
 
+/// A desktop entry's file name: one path component, `.desktop`, no control character.
+fn plain_entry_file(entry: &str) -> bool {
+    entry.len() <= MAX_PROFILE_TEXT
+        && entry.ends_with(".desktop")
+        && !entry.starts_with('.')
+        && !entry.contains('/')
+        && !entry.chars().any(char::is_control)
+}
+
+fn bounded_text(text: &str, cap: usize) -> bool {
+    !text.is_empty() && text.len() <= cap && !text.chars().any(char::is_control)
+}
+
 fn validate(action: &Action) -> Result<(), Reason> {
     let ok = match action {
         Action::FlatpakEntry {
@@ -497,14 +604,17 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
-        // Protocol v4 profile actions are served by a later chunk.
-        Action::ProfileCreate { .. }
-        | Action::ProfileSet { .. }
-        | Action::ProfilePath { .. }
-        | Action::ProfilePortal { .. }
-        | Action::ProfileBus { .. }
-        | Action::ProfileRemove { .. }
-        | Action::Panic { .. } => false,
+        Action::ProfileCreate { entry } => plain_entry_file(entry),
+        Action::ProfileSet { name, .. }
+        | Action::ProfilePortal { name, .. }
+        | Action::ProfileRemove { name } => is_valid_profile_name(name),
+        Action::ProfilePath { name, path, .. } => {
+            is_valid_profile_name(name) && bounded_text(path, MAX_PROFILE_TEXT)
+        }
+        Action::ProfileBus { name, bus_name, .. } => {
+            is_valid_profile_name(name) && bounded_text(bus_name, MAX_BUS_NAME)
+        }
+        Action::Panic { .. } => true,
     };
     if ok {
         Ok(())
@@ -650,6 +760,19 @@ pub(crate) fn matches(
         } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
         // The store reverts what is still there and leaves what left the set, so it always holds.
         JEffect::Known { .. } => Ok(true),
+        JEffect::File {
+            path,
+            before,
+            after,
+            ..
+        } => file_matches(path, side.pick(before, after)),
+        // A home holds the application's own files: it is never a reason to refuse.
+        JEffect::Home { .. } => Ok(true),
+        JEffect::Panic {
+            path,
+            before,
+            after,
+        } => Ok(crate::panic::present(path) == *side.pick(before, after)),
         JEffect::Drift {
             key, after_acked, ..
         } => {
@@ -722,6 +845,29 @@ fn apply(
             };
             set_acked(roots, key, item, *index, acked)
         }
+        JEffect::File {
+            kind,
+            path,
+            before,
+            after,
+            before_mode,
+            after_mode,
+        } => apply_file(
+            kind,
+            path,
+            side.pick(before, after).as_deref(),
+            *side.pick(before_mode, after_mode),
+        ),
+        JEffect::Home {
+            path,
+            before,
+            after,
+        } => apply_home(path, *side.pick(before, after)),
+        JEffect::Panic {
+            path,
+            before,
+            after,
+        } => apply_panic(path, *side.pick(before, after)),
         JEffect::Known { undo, on, reversed } => {
             let store = portal.known().ok_or(Reason::InvalidTarget)?;
             // Forward is the action itself; backward is its undo.
@@ -816,6 +962,34 @@ struct Planner<'a> {
     portal_touched: BTreeSet<(String, String)>,
     portal_wiped: BTreeSet<(String, String)>,
     wipe_effects: Vec<JEffect>,
+    /// Profile, launcher and panic-flag files as this batch has left them.
+    profile_files: Overlay,
+    /// The files a refused profile action names; the result carries them.
+    naming: Vec<Effect>,
+}
+
+/// Why a plan stopped, and the files that stopped it.
+struct Refusal {
+    fail: Fail,
+    naming: Vec<Effect>,
+}
+
+impl From<Fail> for Refusal {
+    fn from(fail: Fail) -> Self {
+        Refusal {
+            fail,
+            naming: Vec::new(),
+        }
+    }
+}
+
+impl Refusal {
+    fn result(self, dry_run: bool) -> ActionResult {
+        let (status, reason) = self.fail;
+        let mut result = ActionResult::failure(status, reason, dry_run);
+        result.effects = self.naming;
+        result
+    }
 }
 
 impl<'a> Planner<'a> {
@@ -832,6 +1006,8 @@ impl<'a> Planner<'a> {
             portal_touched: BTreeSet::new(),
             portal_wiped: BTreeSet::new(),
             wipe_effects: Vec::new(),
+            profile_files: Overlay::default(),
+            naming: Vec::new(),
         }
     }
 
@@ -1062,7 +1238,21 @@ impl<'a> Planner<'a> {
             | Action::ProfilePortal { .. }
             | Action::ProfileBus { .. }
             | Action::ProfileRemove { .. }
-            | Action::Panic { .. } => return Err(refused(Reason::InvalidTarget)),
+            | Action::Panic { .. } => {
+                let planner = self
+                    .portal
+                    .profiles()
+                    .ok_or(refused(Reason::InvalidTarget))?;
+                if let Err(PlanFail {
+                    status,
+                    reason,
+                    naming,
+                }) = planner.plan(action, &mut self.profile_files)
+                {
+                    self.naming = naming;
+                    return Err((status, reason));
+                }
+            }
             Action::DestinationAck { app, .. } => {
                 let undo = self.known_peek(action, app)?;
                 if let Some(undo) = undo {
@@ -1148,6 +1338,7 @@ impl<'a> Planner<'a> {
         }
         effects.extend(self.drift_effects);
         effects.extend(self.known_effects);
+        effects.extend(self.profile_files.into_effects());
         let portal_effects = effects
             .iter()
             .filter(|e| matches!(e, JEffect::Portal { .. } | JEffect::PortalId { .. }))
@@ -1166,12 +1357,17 @@ impl<'a> Planner<'a> {
     }
 }
 
-fn plan(actions: &[Action], roots: &Roots, portal: &dyn PortalStore) -> Result<Plan, Fail> {
+fn plan(actions: &[Action], roots: &Roots, portal: &dyn PortalStore) -> Result<Plan, Refusal> {
     let mut planner = Planner::new(roots, portal);
     for action in actions {
-        planner.step(action)?;
+        if let Err(fail) = planner.step(action) {
+            return Err(Refusal {
+                fail,
+                naming: std::mem::take(&mut planner.naming),
+            });
+        }
     }
-    planner.finish()
+    planner.finish().map_err(Refusal::from)
 }
 
 /// Validates the whole batch, plans it against the files as they are now, and either reports the
@@ -1213,7 +1409,7 @@ pub fn run(
     };
     let Plan { effects, warnings } = match planned {
         Ok(plan) => plan,
-        Err((status, reason)) => return ActionResult::failure(status, reason, dry_run),
+        Err(refusal) => return refusal.result(dry_run),
     };
     if effects.is_empty() {
         return ActionResult {

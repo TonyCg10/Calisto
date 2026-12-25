@@ -32,16 +32,25 @@ fn run(ctx: &Context) {
     let mut follower = Follower::new(&ctx.publisher);
     let mut last: Option<Instant> = None;
     let mut dirty = true;
+    let flag = calisto_core::panic::flag_in(&ctx.state_dir);
+    let mut panic = calisto_core::panic::present(&flag);
     while !ctx.shutdown.load(Ordering::Acquire) {
         let changed = follower.poll(POLL);
         dirty |= changed.iter().any(|area| *area != Area::Overview);
+        // The flag is a file, not an area: no change message tells that it moved.
+        let now = calisto_core::panic::present(&flag);
+        dirty |= now != panic;
+        panic = now;
         // `drift.last_day` ages without any area changing.
         dirty |= last.is_some_and(|at| at.elapsed() >= Duration::from_secs(60));
         if dirty && last.is_none_or(|at| at.elapsed() >= AT_MOST_EVERY) {
             dirty = false;
             last = Some(Instant::now());
             let as_of = cache_time(&ctx.state_dir);
-            let item = overview(&follower.states, SystemTime::now(), as_of.as_deref());
+            let mut item = overview(&follower.states, SystemTime::now(), as_of.as_deref());
+            if let Some(Some(profiles)) = item.profiles.as_mut() {
+                profiles.panic = panic;
+            }
             ctx.publisher.publish(&[item]);
         }
     }

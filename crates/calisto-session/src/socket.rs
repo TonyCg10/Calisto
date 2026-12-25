@@ -311,12 +311,7 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
             subscribe(stream, tx, version, areas, app);
             return;
         }
-        // Protocol v4: served by a later chunk.
-        Request::ProfileFind { .. } => Some(Message::Error(ProtocolError::new(
-            ErrorCode::Unavailable,
-            "profile_find is not served yet",
-        ))),
-        request @ (Request::Act { .. } | Request::Undo { .. }) => {
+        request @ (Request::Act { .. } | Request::Undo { .. } | Request::ProfileFind { .. }) => {
             let (reply, wait) = mpsc::channel();
             jobs.send(Job { request, reply })
                 .ok()

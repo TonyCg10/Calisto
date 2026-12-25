@@ -5,9 +5,10 @@ use std::time::{Duration, SystemTime};
 
 use calisto_proto::{
     Area, AreaState, ConnectionItem, DriftItem, Exposure, ListenerItem, OverviewConnections,
-    OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions, OverviewReviews,
-    OverviewSensors, OverviewServices, OverviewVulnerabilities, PermSource, PermissionItem,
-    ReviewItem, ReviewState, Scope, SensorItem, SensorKind, ServiceItem, VulnerabilityItem,
+    OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions, OverviewProfiles,
+    OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities, PermSource,
+    PermissionItem, ProfileItem, ReviewItem, ReviewState, Scope, SensorItem, SensorKind,
+    ServiceItem, VulnerabilityItem,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -63,6 +64,17 @@ pub fn overview(
         }
     });
 
+    // `panic` is the flag file's state, which no area carries: the service sets it after this.
+    let profiles = ready::<ProfileItem>(states, Area::Profiles).map(|items| OverviewProfiles {
+        count: u32::try_from(items.len()).unwrap_or(u32::MAX),
+        running: items
+            .iter()
+            .map(|i| i.running)
+            .fold(0u32, u32::saturating_add),
+        panic: false,
+        errors: count(&items, |item| item.error.is_some()),
+    });
+
     let sensor_count = |kind: SensorKind| {
         sensors
             .as_deref()
@@ -94,7 +106,7 @@ pub fn overview(
     });
     OverviewItem {
         connections: Some(connections),
-        profiles: None,
+        profiles: Some(profiles),
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: vulnerabilities
@@ -358,6 +370,40 @@ mod tests {
         assert_eq!(
             none.vulnerabilities.data_as_of.as_deref(),
             Some("2026-01-01T00:00:00Z")
+        );
+    }
+    #[test]
+    fn profiles_fold_counts_and_stay_null_until_ready() {
+        let none = overview(&states(vec![]), SystemTime::UNIX_EPOCH, None);
+        assert_eq!(none.profiles, Some(None));
+        let item = |name: &str, running: u32, error: Value| {
+            json!({"key": name, "id": format!("org.calisto.run.{name}"), "name": name,
+                   "entry": format!("{name}.desktop"), "exec": ["/usr/bin/x"],
+                   "values": {"network": false, "pulseaudio": false, "dri": false, "look": true},
+                   "paths": [], "portals": [], "bus": [], "home": "/h", "hand_edited": false,
+                   "error": error, "running": running, "last_failure": null,
+                   "launcher": {"menu": "/m", "hides": "/h", "prior": false}, "mime": []})
+        };
+        let ready = overview(
+            &states(vec![(
+                Area::Profiles,
+                AreaState::Ready,
+                vec![
+                    item("a", 2, Value::Null),
+                    item("b", 1, json!({"line": 3, "key": "id", "text": "bad"})),
+                ],
+            )]),
+            SystemTime::UNIX_EPOCH,
+            None,
+        );
+        assert_eq!(
+            ready.profiles,
+            Some(Some(calisto_proto::OverviewProfiles {
+                count: 2,
+                running: 3,
+                panic: false,
+                errors: 1
+            }))
         );
     }
 }

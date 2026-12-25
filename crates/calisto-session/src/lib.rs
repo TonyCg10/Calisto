@@ -11,6 +11,7 @@ mod netstate;
 mod notify;
 mod pacman;
 mod proc;
+mod profiles;
 mod socket;
 pub mod sources;
 #[cfg(test)]
