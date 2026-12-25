@@ -338,16 +338,16 @@ impl Service {
     }
 
     fn publish(&mut self, area: Area, entries: Vec<(String, Value)>) {
-        let (store, label) = match area {
-            Area::Destinations => (&mut self.destinations, Area::Destinations),
-            _ => (&mut self.listeners, Area::Listeners),
+        let store = match area {
+            Area::Destinations => &mut self.destinations,
+            _ => &mut self.listeners,
         };
         let message = match store.replace(entries) {
             Replaced::Unchanged => return,
             Replaced::Fresh => store.snapshot(),
             Replaced::Changes(changes) => {
                 let changes = Message::Changes {
-                    area: label,
+                    area,
                     revision: store.revision(),
                     changes,
                 };
@@ -358,7 +358,7 @@ impl Service {
                 }
             }
         };
-        self.broadcast(label, &message);
+        self.broadcast(area, &message);
     }
 
     fn resolve_pending(&mut self, now: Instant) {
