@@ -166,13 +166,11 @@ fn run(ctx: &Context, aur: Option<&Path>) {
     };
     let dir = pending_dir(aur);
     let mut seen: Option<Option<SystemTime>> = None;
-    let mut expired = Instant::now()
-        .checked_sub(EXPIRE_EVERY)
-        .unwrap_or_else(Instant::now);
+    let mut expired: Option<Instant> = None;
     while !ctx.shutdown.load(Ordering::Acquire) {
-        if expired.elapsed() >= EXPIRE_EVERY {
+        if expired.is_none_or(|at| at.elapsed() >= EXPIRE_EVERY) {
             let _ = expire_pending(aur, SystemTime::now());
-            expired = Instant::now();
+            expired = Some(Instant::now());
         }
         let now = Some(modified(&dir));
         if seen != now {
