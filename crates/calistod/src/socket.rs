@@ -128,6 +128,8 @@ pub enum Command {
         requester: Option<String>,
         reply: Sender<Message>,
     },
+    /// New cgroups from the `cgroup_mkdir` ring, sent by its own thread as they arrive.
+    Cgroups(Vec<calisto_core::net::CgroupEvent>),
 }
 
 /// The five requests of protocol v4 that change network rules.

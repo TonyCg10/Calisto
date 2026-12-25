@@ -79,24 +79,26 @@ mv "/run/calisto-nettest-host-before.$$" "$dir/host-before.txt"
 # The unit hides /home (ProtectHome=yes), so it runs a copy kept under /run.
 install -m 0755 -o root -g root "$bin" "$dir/calistod" || exit 1
 
-# client.py SOCKET REQUEST...: one connection; each REQUEST is a JSON request body, or KEEP, which sends
-# net_keep with the change of the last net_result. Prints one reply line per request.
+# client.py SOCKET REQUEST...: each REQUEST is a JSON request body, or KEEP, which sends net_keep with
+# the change of the last net_result. calistod answers one line per connection, so each request opens its
+# own. Prints one reply line per request.
 cat > "$dir/client.py" <<'PY'
 import json, socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(10)
-s.connect(sys.argv[1])
 change = None
-buf = b""
 for arg in sys.argv[2:]:
     body = {"type": "net_keep", "change": change} if arg == "KEEP" else json.loads(arg)
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(10)
+    s.connect(sys.argv[1])
     s.sendall((json.dumps({"version": 4, "request": body}) + "\n").encode())
+    buf = b""
     while b"\n" not in buf:
         chunk = s.recv(65536)
         if not chunk:
             sys.exit("closed")
         buf += chunk
-    line, buf = buf.split(b"\n", 1)
+    s.close()
+    line = buf.split(b"\n", 1)[0]
     print(line.decode(), flush=True)
     message = json.loads(line).get("message", {})
     if message.get("type") == "net_result" and message.get("change"):
@@ -211,10 +213,26 @@ for line in open(sys.argv[1]):
 sys.stdout.write("".join(out))
 PY
 copied=0
+# The namespace's iptables tables, without counters or the dump's date lines.
+xt_list() {
+    { nsenter --net="/run/netns/$ns" iptables-save; nsenter --net="/run/netns/$ns" ip6tables-save 2>/dev/null; } |
+        grep -v '^#' | sed 's/\[[0-9]*:[0-9]*\]//'
+}
 if [ -s "$dir/copied.nft" ]; then
     if nsenter --net="/run/netns/$ns" nft -f "$dir/copied.nft" 2> "$dir/copied.err"; then
         copied=1
         nsenter --net="/run/netns/$ns" nft -s list ruleset > "$dir/ns-before.txt"
+    elif command -v iptables-save >/dev/null 2>&1 && command -v iptables-restore >/dev/null 2>&1; then
+        # ufw's tables hold xtables matches that nft cannot load: copy them the way ufw writes them.
+        nsenter --net="/run/netns/$ns" nft flush ruleset
+        if iptables-save | nsenter --net="/run/netns/$ns" iptables-restore 2> "$dir/copied.err" &&
+            { ! command -v ip6tables-save >/dev/null 2>&1 ||
+                ip6tables-save | nsenter --net="/run/netns/$ns" ip6tables-restore 2>> "$dir/copied.err"; }; then
+            copied=2
+            xt_list > "$dir/ns-before.txt"
+        else
+            info "the host's iptables tables do not load in the namespace; item 8 compares the host only: $(head -c 200 "$dir/copied.err")"
+        fi
     else
         info "the host's tables do not load in the namespace; item 8 compares the host only: $(head -c 200 "$dir/copied.err")"
     fi
@@ -340,8 +358,8 @@ for n in 1 2 3 4 5 6 7 8 9 10; do
         python3 "$dir/probe.py" 10.98.0.2 80 2>&1)
     case "$got" in ok\ *) leaks=$((leaks + 1));; esac
 done
-info "connections that passed from 10 new scopes of a blocked application: $leaks"
-pass "leak window recorded ($leaks of 10; copy into the evidence)"
+info "connections that passed from 10 new scopes of a blocked application: $leaks (copy into the evidence)"
+[ "$leaks" -lt 10 ] && pass "new scopes join the rule (leaks recorded: $leaks of 10)" || fail "every new scope leaked: none joined the rule in time"
 
 echo "== item 4: kill -9 removes the table"
 if kill_unit; then
@@ -392,8 +410,8 @@ nft -s list ruleset > "$dir/host-after.txt" 2>&1
 if cmp -s "$dir/host-before.txt" "$dir/host-after.txt"; then pass "the host's ruleset is unchanged"; else
     fail "the host's ruleset changed" "$(diff "$dir/host-before.txt" "$dir/host-after.txt" | head -n 20)"
 fi
-if [ "$copied" -eq 1 ]; then
-    nsenter --net="/run/netns/$ns" nft -s list ruleset > "$dir/ns-after.txt"
+if [ "$copied" -ne 0 ]; then
+    if [ "$copied" -eq 1 ]; then nsenter --net="/run/netns/$ns" nft -s list ruleset > "$dir/ns-after.txt"; else xt_list > "$dir/ns-after.txt"; fi
     if cmp -s "$dir/ns-before.txt" "$dir/ns-after.txt"; then pass "the copied tables in the namespace are unchanged"; else
         fail "the copied tables changed" "$(diff "$dir/ns-before.txt" "$dir/ns-after.txt" | head -n 20)"
     fi

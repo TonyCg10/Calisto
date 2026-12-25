@@ -1,14 +1,22 @@
 //! The kernel side as a trait: the aya loader (feature `embed`) and a fake for tests.
 
 use std::io;
+use std::time::Duration;
 
 use calisto_core::net::{CgroupEvent, RawEvent, SockRecord, TaskRecord};
+
+/// The new-cgroup ring, waited on by its own thread: a new scope of a blocked application must join
+/// its rule before its first connection, and the main loop only wakes every 100 ms.
+pub trait CgroupSource: Send {
+    /// New cgroups, decoded; empty when none arrived within `timeout`.
+    fn wait(&mut self, timeout: Duration) -> Vec<CgroupEvent>;
+}
 
 pub trait Kernel: Send {
     /// Connection events waiting in the ring buffer, decoded.
     fn events(&mut self) -> Vec<RawEvent>;
-    /// New cgroups waiting in their ring buffer, decoded (F7 tracker).
-    fn cgroup_events(&mut self) -> Vec<CgroupEvent>;
+    /// The new-cgroup ring, once (F7 tracker); `None` without one or after the first call.
+    fn take_cgroup_source(&mut self) -> Option<Box<dyn CgroupSource>>;
     /// # Errors
     /// The task iterator is not loaded or its run failed.
     fn tasks(&mut self) -> io::Result<Vec<TaskRecord>>;
@@ -31,6 +39,10 @@ pub use aya_kernel::AyaKernel;
 #[cfg(feature = "embed")]
 mod aya_kernel {
     use std::io::{self, Read};
+    use std::os::fd::AsFd;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use aya::maps::{Array, HashMap as BpfHashMap, MapData, RingBuf};
     use aya::programs::{BtfTracePoint, FEntry, Iter};
@@ -40,7 +52,9 @@ mod aya_kernel {
         decode_socks, decode_tasks,
     };
 
-    use super::Kernel;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    use super::{CgroupSource, Kernel};
     use crate::log;
 
     static OBJECT: &[u8] = include_bytes!(env!("CALISTO_BPF_OBJECT"));
@@ -64,6 +78,37 @@ mod aya_kernel {
         tasks_ready: bool,
         socks_ready: bool,
         malformed: u64,
+        cgroup_malformed: Arc<AtomicU64>,
+    }
+
+    struct AyaCgroupSource {
+        ring: RingBuf<MapData>,
+        malformed: Arc<AtomicU64>,
+    }
+
+    impl CgroupSource for AyaCgroupSource {
+        fn wait(&mut self, timeout: Duration) -> Vec<CgroupEvent> {
+            let ready = {
+                let fd = self.ring.as_fd();
+                let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+                let timeout = Timespec::try_from(timeout).ok();
+                poll(&mut fds, timeout.as_ref()).unwrap_or(0) > 0
+            };
+            let mut out = Vec::new();
+            if !ready {
+                return out;
+            }
+            while out.len() < MAX_EVENTS_PER_CALL {
+                let Some(item) = self.ring.next() else { break };
+                match decode_cgroup_event(&item) {
+                    Some(event) => out.push(event),
+                    None => {
+                        self.malformed.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            out
+        }
     }
 
     /// The last 2 KiB of an error text: a verifier log says why at its end.
@@ -126,6 +171,7 @@ mod aya_kernel {
                 tasks_ready,
                 socks_ready,
                 malformed: 0,
+                cgroup_malformed: Arc::new(AtomicU64::new(0)),
             })
         }
 
@@ -198,19 +244,12 @@ mod aya_kernel {
             out
         }
 
-        fn cgroup_events(&mut self) -> Vec<CgroupEvent> {
-            let Some(ring) = self.cgroup_ring.as_mut() else {
-                return Vec::new();
-            };
-            let mut out = Vec::new();
-            while out.len() < MAX_EVENTS_PER_CALL {
-                let Some(item) = ring.next() else { break };
-                match decode_cgroup_event(&item) {
-                    Some(event) => out.push(event),
-                    None => self.malformed += 1,
-                }
-            }
-            out
+        fn take_cgroup_source(&mut self) -> Option<Box<dyn CgroupSource>> {
+            let ring = self.cgroup_ring.take()?;
+            Some(Box::new(AyaCgroupSource {
+                ring,
+                malformed: Arc::clone(&self.cgroup_malformed),
+            }))
         }
 
         fn tasks(&mut self) -> io::Result<Vec<TaskRecord>> {
@@ -252,7 +291,7 @@ mod aya_kernel {
         }
 
         fn malformed(&self) -> u64 {
-            self.malformed
+            self.malformed + self.cgroup_malformed.load(Ordering::Relaxed)
         }
 
         fn attached(&self) -> &[&'static str] {
@@ -266,7 +305,6 @@ mod aya_kernel {
 #[derive(Default)]
 pub struct FakeKernel {
     pub event_queue: Vec<RawEvent>,
-    pub cgroup_queue: Vec<CgroupEvent>,
     pub task_list: Vec<TaskRecord>,
     pub sock_list: Vec<SockRecord>,
     pub loopback_counts: Vec<(u64, u64)>,
@@ -280,8 +318,8 @@ impl Kernel for FakeKernel {
     fn events(&mut self) -> Vec<RawEvent> {
         std::mem::take(&mut self.event_queue)
     }
-    fn cgroup_events(&mut self) -> Vec<CgroupEvent> {
-        std::mem::take(&mut self.cgroup_queue)
+    fn take_cgroup_source(&mut self) -> Option<Box<dyn CgroupSource>> {
+        None
     }
     fn tasks(&mut self) -> io::Result<Vec<TaskRecord>> {
         self.task_runs += 1;

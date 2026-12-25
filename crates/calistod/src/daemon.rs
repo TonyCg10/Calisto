@@ -228,6 +228,8 @@ pub fn run(options: &Options) -> i32 {
         proc_root: PathBuf::from("/proc"),
     };
     let net = start_net(options, disabled);
+    let mut kernel = kernel;
+    let cgroup_source = kernel.as_mut().ok().and_then(|k| k.take_cgroup_source());
     let mut service = Service::new(kernel, disabled, net, &release(), &paths);
     let authority: Arc<dyn Authority> = match PolkitAuthority::connect() {
         Ok(authority) => Arc::new(authority),
@@ -246,6 +248,19 @@ pub fn run(options: &Options) -> i32 {
     let running = Arc::new(AtomicBool::new(true));
     let (tx, rx) = mpsc::channel::<Command>();
     let (names_tx, names_rx) = mpsc::channel();
+    if let Some(mut source) = cgroup_source {
+        let (cgroups_tx, flag) = (tx.clone(), Arc::clone(&running));
+        let _ = thread::Builder::new()
+            .name("calistod-cgroups".to_owned())
+            .spawn(move || {
+                while flag.load(Ordering::Acquire) {
+                    let events = source.wait(Duration::from_millis(250));
+                    if !events.is_empty() && cgroups_tx.send(Command::Cgroups(events)).is_err() {
+                        return;
+                    }
+                }
+            });
+    }
     if !disabled {
         let flag = Arc::clone(&running);
         let socket = options.resolved_socket.clone();

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use calisto_core::net::{Dest, Limits, Memory, NameCache, RawEvent};
+use calisto_core::net::{CgroupEvent, Dest, Limits, Memory, NameCache, RawEvent};
 use calisto_core::{AreaStore, Replaced, exposure, identity, to_entries};
 use calisto_proto::{
     AppKind, AppRef, Area, AreaState, Attribution, DestinationItem, Hello, ListenerItem, MAX_ITEMS,
@@ -287,6 +287,7 @@ impl Service {
                 let message = self.net_request(request, requester.as_deref(), now);
                 let _ = reply.send(message);
             }
+            Command::Cgroups(events) => self.on_cgroups(events, now),
         }
     }
 
@@ -686,11 +687,7 @@ impl Service {
 
     /// New cgroups from the tracepoint: a scope is named by its last component alone, anything else by
     /// its walked path.
-    fn collect_cgroups(&mut self, now: Instant) {
-        let Some(kernel) = self.kernel.as_mut() else {
-            return;
-        };
-        let events = kernel.cgroup_events();
+    fn on_cgroups(&mut self, events: Vec<CgroupEvent>, now: Instant) {
         let Some(net) = self.net.as_mut() else {
             return;
         };
@@ -711,7 +708,6 @@ impl Service {
 
     /// One pass of the loop: events, new cgroups, network rules, loopback counts, publishes, waiting `get`s.
     pub fn tick(&mut self, now: Instant, unix: u64) {
-        self.collect_cgroups(now);
         if let Some(net) = self.net.as_mut() {
             net.tick(now);
         }
@@ -1154,6 +1150,22 @@ mod tests {
                 rule: None
             }
         ));
+        // A new scope from the cgroup_mkdir thread joins the rule as soon as its command arrives.
+        service.handle(
+            Command::Cgroups(vec![calisto_core::net::CgroupEvent {
+                cgroup: 4242,
+                level: 2,
+                name: "app-firefox-9.scope".into(),
+            }]),
+            now,
+        );
+        let calls = table.lock().unwrap().calls.clone();
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, Call::AddCgroup(2, 4242, _))),
+            "{calls:?}"
+        );
         let addr = NetRequest::Add {
             app: "desktop:firefox".into(),
             dest: Some(calisto_proto::RuleDest::Addr(calisto_proto::AddrDest {
