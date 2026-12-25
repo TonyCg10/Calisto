@@ -132,6 +132,14 @@ pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
         Some(Reason::Disabled) => "las acciones están desactivadas",
         Some(Reason::Bus) => NO_SESSION_BUS,
         Some(Reason::Io) | None => "error de lectura o escritura",
+        Some(
+            Reason::X11Required
+            | Reason::ShellExec
+            | Reason::FlatpakId
+            | Reason::ForbiddenPath
+            | Reason::NotOffered
+            | Reason::Exists,
+        ) => "el destino no admite este cambio",
     };
     format!("No se pudo deshacer {id}: {why}.")
 }
@@ -795,6 +803,13 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::DriftAck => "Cambio visto",
         ActionKind::ConnectionNotify => "Aviso de conexiones",
         ActionKind::DestinationAck => "Destinos vistos",
+        ActionKind::ProfileCreate => "Crear perfil",
+        ActionKind::ProfileSet => "Ajuste de perfil",
+        ActionKind::ProfilePath => "Carpeta de perfil",
+        ActionKind::ProfilePortal => "Portal de perfil",
+        ActionKind::ProfileBus => "Bus de perfil",
+        ActionKind::ProfileRemove => "Quitar perfil",
+        ActionKind::Panic => "Pánico",
     }
 }
 

@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ActionResult, Area, Hello, SUPPORTED_VERSIONS};
+use crate::{ActionResult, Area, FoundFolder, Hello, SUPPORTED_VERSIONS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,6 +90,10 @@ pub enum Message {
     },
     /// Protocol v2: the answer to `act` and `undo`.
     Result(ActionResult),
+    /// Protocol v4: the answer to `profile_find`.
+    FoundFolders {
+        folders: Vec<FoundFolder>,
+    },
     Error(ProtocolError),
 }
 

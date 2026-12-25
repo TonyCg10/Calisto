@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS,
-    ProtocolError, SUPPORTED_VERSIONS,
+    ProtocolError, SUPPORTED_VERSIONS, is_valid_profile_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,6 +32,10 @@ pub enum Request {
     /// Protocol v2: undo one journal record.
     Undo {
         id: String,
+    },
+    /// Protocol v4: folders an application of that name keeps; changes nothing.
+    ProfileFind {
+        name: String,
     },
 }
 
@@ -69,6 +73,9 @@ enum RawRequest {
     },
     Undo {
         id: String,
+    },
+    ProfileFind {
+        name: String,
     },
 }
 
@@ -122,6 +129,11 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
             && (keys.is_empty() || keys.len() > MAX_ACK_KEYS)
         {
             return Err(invalid("destination_ack takes one to 64 keys"));
+        }
+        if let Some(name) = action.profile_name()
+            && !is_valid_profile_name(name)
+        {
+            return Err(invalid("profile name must match [a-z0-9][a-z0-9-]{0,62}"));
         }
     }
     Ok(())
@@ -188,6 +200,15 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             }
             Request::Undo { id }
         }
+        RawRequest::ProfileFind { name } => {
+            if version < 4 {
+                return Err(invalid("profile_find needs protocol version 4"));
+            }
+            if !is_valid_profile_name(&name) {
+                return Err(invalid("profile name must match [a-z0-9][a-z0-9-]{0,62}"));
+            }
+            Request::ProfileFind { name }
+        }
     };
     Ok(RequestEnvelope { version, request })
 }
@@ -212,7 +233,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
     }
 
     #[test]

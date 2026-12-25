@@ -94,6 +94,7 @@ pub fn overview(
     });
     OverviewItem {
         connections: Some(connections),
+        profiles: None,
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: vulnerabilities

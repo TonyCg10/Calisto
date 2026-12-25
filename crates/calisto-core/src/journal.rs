@@ -192,7 +192,13 @@ fn summary(action: &Action) -> JournalSummary {
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
-        Action::DriftAck { .. } => None,
+        Action::ProfileSet { name, .. }
+        | Action::ProfilePath { name, .. }
+        | Action::ProfilePortal { name, .. }
+        | Action::ProfileBus { name, .. }
+        | Action::ProfileRemove { name } => Some(name.clone()),
+        Action::ProfileCreate { entry } => Some(entry.clone()),
+        Action::DriftAck { .. } | Action::Panic { .. } => None,
     };
     JournalSummary {
         kind: action.kind(),

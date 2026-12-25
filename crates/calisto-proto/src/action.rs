@@ -1,8 +1,10 @@
-//! Actions of protocols v2 and v3 (`act`), their results and effects.
+//! Actions of protocols v2 to v4 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Bus, BusPolicy, EntryMode, Permission};
+use crate::{
+    Bus, BusPolicy, EntryMode, PathMode, Permission, PortalKey, ProfileBusPolicy, ProfileKey,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,10 +29,24 @@ pub enum ActionKind {
     ConnectionNotify,
     /// Protocol v3.
     DestinationAck,
+    /// Protocol v4.
+    ProfileCreate,
+    /// Protocol v4.
+    ProfileSet,
+    /// Protocol v4.
+    ProfilePath,
+    /// Protocol v4.
+    ProfilePortal,
+    /// Protocol v4.
+    ProfileBus,
+    /// Protocol v4.
+    ProfileRemove,
+    /// Protocol v4.
+    Panic,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 9] = [
+    pub const ALL: [ActionKind; 16] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -40,12 +56,26 @@ impl ActionKind {
         ActionKind::DriftAck,
         ActionKind::ConnectionNotify,
         ActionKind::DestinationAck,
+        ActionKind::ProfileCreate,
+        ActionKind::ProfileSet,
+        ActionKind::ProfilePath,
+        ActionKind::ProfilePortal,
+        ActionKind::ProfileBus,
+        ActionKind::ProfileRemove,
+        ActionKind::Panic,
     ];
 
     /// The first protocol version that accepts the kind.
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
+            ActionKind::ProfileCreate
+            | ActionKind::ProfileSet
+            | ActionKind::ProfilePath
+            | ActionKind::ProfilePortal
+            | ActionKind::ProfileBus
+            | ActionKind::ProfileRemove
+            | ActionKind::Panic => 4,
             ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
             _ => 2,
         }
@@ -101,6 +131,42 @@ pub enum Action {
         app: String,
         keys: Option<Vec<String>>,
     },
+    /// Protocol v4: a profile for a visible system entry (`entry` is its file name).
+    ProfileCreate {
+        entry: String,
+    },
+    /// Protocol v4.
+    ProfileSet {
+        name: String,
+        key: ProfileKey,
+        value: bool,
+    },
+    /// Protocol v4: `mode` null removes the path.
+    ProfilePath {
+        name: String,
+        path: String,
+        mode: Option<PathMode>,
+    },
+    /// Protocol v4.
+    ProfilePortal {
+        name: String,
+        portal: PortalKey,
+        on: bool,
+    },
+    /// Protocol v4: `policy` null removes the name.
+    ProfileBus {
+        name: String,
+        bus_name: String,
+        policy: Option<ProfileBusPolicy>,
+    },
+    /// Protocol v4: keeps the profile's home.
+    ProfileRemove {
+        name: String,
+    },
+    /// Protocol v4: `on` sets or lifts the panic flag.
+    Panic {
+        on: bool,
+    },
 }
 
 impl Action {
@@ -116,6 +182,26 @@ impl Action {
             Action::DriftAck { .. } => ActionKind::DriftAck,
             Action::ConnectionNotify { .. } => ActionKind::ConnectionNotify,
             Action::DestinationAck { .. } => ActionKind::DestinationAck,
+            Action::ProfileCreate { .. } => ActionKind::ProfileCreate,
+            Action::ProfileSet { .. } => ActionKind::ProfileSet,
+            Action::ProfilePath { .. } => ActionKind::ProfilePath,
+            Action::ProfilePortal { .. } => ActionKind::ProfilePortal,
+            Action::ProfileBus { .. } => ActionKind::ProfileBus,
+            Action::ProfileRemove { .. } => ActionKind::ProfileRemove,
+            Action::Panic { .. } => ActionKind::Panic,
+        }
+    }
+
+    /// The profile name an action addresses, when it addresses one.
+    #[must_use]
+    pub fn profile_name(&self) -> Option<&str> {
+        match self {
+            Action::ProfileSet { name, .. }
+            | Action::ProfilePath { name, .. }
+            | Action::ProfilePortal { name, .. }
+            | Action::ProfileBus { name, .. }
+            | Action::ProfileRemove { name } => Some(name),
+            _ => None,
         }
     }
 }
@@ -140,6 +226,18 @@ pub enum Reason {
     ChangedSince,
     Io,
     Bus,
+    /// Protocol v4: the entry needs X11, so it gets no profile.
+    X11Required,
+    /// Protocol v4: the entry's `Exec` is a shell line.
+    ShellExec,
+    /// Protocol v4: the id would equal an installed Flatpak id.
+    FlatpakId,
+    /// Protocol v4: the path is on the forbidden list.
+    ForbiddenPath,
+    /// Protocol v4: the portal, bus name or value is not offered.
+    NotOffered,
+    /// Protocol v4: the profile or its launcher file already exists.
+    Exists,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +265,24 @@ pub enum Effect {
     },
     Drift {
         key: String,
+    },
+    /// Protocol v4: the profile file's whole text.
+    Profile {
+        name: String,
+        path: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
+    /// Protocol v4: a launcher file in `~/.local/share/applications`.
+    DesktopEntry {
+        path: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
+    /// Protocol v4: the panic flag.
+    Panic {
+        before: bool,
+        after: bool,
     },
 }
 

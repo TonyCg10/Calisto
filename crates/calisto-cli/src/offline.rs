@@ -86,6 +86,10 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
         Area::Connections | Area::Destinations => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
+        // Protocol v4: the command line reads them in a later chunk.
+        Area::Profiles | Area::ProfileCandidates => {
+            Err(crate::views::REASON_SESSION_DOWN.to_owned())
+        }
     }
 }
 

@@ -140,6 +140,22 @@ pub struct OverviewItem {
     )]
     #[allow(clippy::option_option)] // absent, null and present are three wire states
     pub connections: Option<Option<OverviewConnections>>,
+    /// Protocol v4 only: absent below it, `Some(None)` (`null`) while not ready.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_or_null"
+    )]
+    #[allow(clippy::option_option)] // absent, null and present are three wire states
+    pub profiles: Option<Option<OverviewProfiles>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewProfiles {
+    pub count: u32,
+    pub running: u32,
+    pub panic: bool,
+    pub errors: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

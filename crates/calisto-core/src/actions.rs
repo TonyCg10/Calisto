@@ -497,6 +497,14 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
+        // Protocol v4 profile actions are served by a later chunk.
+        Action::ProfileCreate { .. }
+        | Action::ProfileSet { .. }
+        | Action::ProfilePath { .. }
+        | Action::ProfilePortal { .. }
+        | Action::ProfileBus { .. }
+        | Action::ProfileRemove { .. }
+        | Action::Panic { .. } => false,
     };
     if ok {
         Ok(())
@@ -1048,6 +1056,13 @@ impl<'a> Planner<'a> {
                     });
                 }
             }
+            Action::ProfileCreate { .. }
+            | Action::ProfileSet { .. }
+            | Action::ProfilePath { .. }
+            | Action::ProfilePortal { .. }
+            | Action::ProfileBus { .. }
+            | Action::ProfileRemove { .. }
+            | Action::Panic { .. } => return Err(refused(Reason::InvalidTarget)),
             Action::DestinationAck { app, .. } => {
                 let undo = self.known_peek(action, app)?;
                 if let Some(undo) = undo {

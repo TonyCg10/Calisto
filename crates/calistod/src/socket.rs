@@ -415,6 +415,10 @@ fn serve(
             ErrorCode::InvalidRequest,
             "calistod serves no actions",
         ))),
+        Request::ProfileFind { .. } => Some(Message::Error(ProtocolError::new(
+            ErrorCode::InvalidRequest,
+            "calistod serves no profiles",
+        ))),
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(

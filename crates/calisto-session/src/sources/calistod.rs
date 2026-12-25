@@ -358,7 +358,9 @@ impl Mirror {
                 ErrorCode::Unauthorized => REFUSED.to_owned(),
                 _ => calisto_proto::bound_text(&error.message),
             }),
-            Message::Hello(_) | Message::Result(_) => return Applied::Nothing,
+            Message::Hello(_) | Message::Result(_) | Message::FoundFolders { .. } => {
+                return Applied::Nothing;
+            }
         };
         match result {
             Ok(()) => Applied::Changed,

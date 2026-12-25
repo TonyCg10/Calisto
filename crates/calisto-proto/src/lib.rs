@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v3: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v4: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -10,6 +10,7 @@ mod items;
 mod journal_item;
 mod message;
 mod net_item;
+mod profile_item;
 mod text;
 
 pub use action::{
@@ -28,18 +29,23 @@ pub use items::{
     SensorVia, ServiceItem, SetBy, Severity, VulnSource, VulnerabilityItem,
 };
 pub use items::{
-    OverviewConnections, OverviewDrift, OverviewListeners, OverviewPermissions, OverviewReviews,
-    OverviewSensors, OverviewServices, OverviewVulnerabilities,
+    OverviewConnections, OverviewDrift, OverviewListeners, OverviewPermissions, OverviewProfiles,
+    OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities,
 };
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
 pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
 pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
+pub use profile_item::{
+    CandidateItem, FoundFolder, LastFailure, Launcher, PathMode, PortalKey, ProfileBusItem,
+    ProfileBusPolicy, ProfileError, ProfileItem, ProfileKey, ProfilePathItem, ProfileValues,
+    X11Rule, is_valid_profile_name,
+};
 pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3];
-pub const LATEST_VERSION: u32 = 3;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4];
+pub const LATEST_VERSION: u32 = 4;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Keys in one `destination_ack`.
@@ -75,6 +81,10 @@ mod fixture_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v3")
     }
 
+    fn fixture_dir_v4() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v4")
+    }
+
     fn typed_round_trip(area: Area, item: &Value) {
         fn go<T: Item + serde::de::DeserializeOwned>(item: &Value) {
             let typed: T = serde_json::from_value(item.clone()).expect("typed item");
@@ -93,6 +103,8 @@ mod fixture_tests {
             Area::Journal => go::<JournalItem>(item),
             Area::Connections => go::<ConnectionItem>(item),
             Area::Destinations => go::<DestinationItem>(item),
+            Area::Profiles => go::<ProfileItem>(item),
+            Area::ProfileCandidates => go::<CandidateItem>(item),
         }
     }
 
@@ -112,8 +124,17 @@ mod fixture_tests {
     }
 
     #[test]
+    fn v4_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v4()), 8);
+    }
+
+    #[test]
     fn v1_and_v2_hellos_list_no_v3_area() {
-        for (dir, version) in [(fixture_dir(), 1), (fixture_dir_v2(), 2)] {
+        for (dir, version) in [
+            (fixture_dir(), 1),
+            (fixture_dir_v2(), 2),
+            (fixture_dir_v3(), 3),
+        ] {
             let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
             for line in text.lines().filter(|l| l.contains(r#""type":"hello""#)) {
                 if line.contains("request") {
@@ -128,6 +149,153 @@ mod fixture_tests {
         }
         assert!(!Area::for_version(2).contains(&Area::Destinations));
         assert!(Area::for_version(3).contains(&Area::Connections));
+        assert!(!Area::for_version(3).contains(&Area::Profiles));
+        assert!(!Area::for_version(3).contains(&Area::ProfileCandidates));
+        assert!(Area::for_version(4).contains(&Area::ProfileCandidates));
+        assert!(
+            ActionKind::ALL
+                .iter()
+                .filter(|k| k.min_version() == 4)
+                .count()
+                == 7
+        );
+    }
+
+    fn v4_line(request: &str) -> String {
+        format!(r#"{{"version":4,"request":{request}}}"#)
+    }
+
+    fn act_line(version: u32, action: &str) -> String {
+        format!(
+            r#"{{"version":{version},"request":{{"type":"act","dry_run":false,"actions":[{action}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn v4_actions_and_requests_are_refused_below_v4() {
+        for action in [
+            r#"{"kind":"profile_create","entry":"mpv.desktop"}"#,
+            r#"{"kind":"profile_set","name":"mpv","key":"dri","value":true}"#,
+            r#"{"kind":"profile_path","name":"mpv","path":"xdg-videos","mode":"ro"}"#,
+            r#"{"kind":"profile_portal","name":"mpv","portal":"camera","on":true}"#,
+            r#"{"kind":"profile_bus","name":"mpv","bus_name":"org.x.Y","policy":"talk"}"#,
+            r#"{"kind":"profile_remove","name":"mpv"}"#,
+            r#"{"kind":"panic","on":true}"#,
+        ] {
+            assert_eq!(
+                decode_request(act_line(3, action).as_bytes())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRequest,
+                "{action}"
+            );
+            assert!(
+                decode_request(act_line(4, action).as_bytes()).is_ok(),
+                "{action}"
+            );
+        }
+        for line in [
+            r#"{"version":3,"request":{"type":"profile_find","name":"mpv"}}"#,
+            r#"{"version":3,"request":{"type":"get","area":"profiles"}}"#,
+            r#"{"version":3,"request":{"type":"subscribe","areas":["profile_candidates"]}}"#,
+        ] {
+            assert_eq!(
+                decode_request(line.as_bytes()).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{line}"
+            );
+        }
+        assert!(
+            decode_request(v4_line(r#"{"type":"profile_find","name":"mpv"}"#).as_bytes()).is_ok()
+        );
+    }
+
+    #[test]
+    fn v4_bad_profile_names_are_invalid_request() {
+        let long = "a".repeat(64);
+        for name in [
+            "",
+            "-a",
+            "A",
+            "a_b",
+            "a b",
+            "a/b",
+            "../x",
+            "é",
+            long.as_str(),
+        ] {
+            for action in [
+                format!(r#"{{"kind":"profile_set","name":"{name}","key":"network","value":true}}"#),
+                format!(r#"{{"kind":"profile_path","name":"{name}","path":"/x","mode":null}}"#),
+                format!(
+                    r#"{{"kind":"profile_portal","name":"{name}","portal":"camera","on":true}}"#
+                ),
+                format!(
+                    r#"{{"kind":"profile_bus","name":"{name}","bus_name":"a.b","policy":null}}"#
+                ),
+                format!(r#"{{"kind":"profile_remove","name":"{name}"}}"#),
+            ] {
+                assert_eq!(
+                    decode_request(act_line(4, &action).as_bytes())
+                        .unwrap_err()
+                        .code,
+                    ErrorCode::InvalidRequest,
+                    "{action}"
+                );
+            }
+            let find = format!(r#"{{"type":"profile_find","name":"{name}"}}"#);
+            assert_eq!(
+                decode_request(v4_line(&find).as_bytes()).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{find}"
+            );
+        }
+    }
+
+    #[test]
+    fn v4_unknown_words_are_invalid_request() {
+        for action in [
+            r#"{"kind":"profile_portal","name":"mpv","portal":"location","on":true}"#,
+            r#"{"kind":"profile_portal","name":"mpv","portal":"file_chooser","on":true}"#,
+            r#"{"kind":"profile_set","name":"mpv","key":"x11","value":true}"#,
+            r#"{"kind":"profile_path","name":"mpv","path":"/x","mode":"rwx"}"#,
+            r#"{"kind":"profile_bus","name":"mpv","bus_name":"a.b","policy":"see"}"#,
+            r#"{"kind":"panic","on":true,"extra":1}"#,
+        ] {
+            assert_eq!(
+                decode_request(act_line(4, action).as_bytes())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRequest,
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn v4_overview_profiles_is_absent_below_v4() {
+        let text = std::fs::read_to_string(fixture_dir_v3().join("overview.jsonl")).unwrap();
+        for line in text.lines() {
+            let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap()
+            else {
+                panic!("not a snapshot");
+            };
+            let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+            assert_eq!(item.profiles, None);
+            assert!(
+                serde_json::to_value(&item)
+                    .unwrap()
+                    .get("profiles")
+                    .is_none()
+            );
+        }
+        let text = std::fs::read_to_string(fixture_dir_v4().join("overview.jsonl")).unwrap();
+        let last = text.lines().last().unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(last.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.profiles, Some(None));
     }
 
     #[test]
@@ -239,7 +407,7 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v2_v1_hello_serialises_byte_identical() {
+    fn v1_hello_serialises_byte_identical() {
         let text = std::fs::read_to_string(fixture_dir().join("hello.jsonl")).unwrap();
         let line = text.lines().last().unwrap();
         let (version, message) = decode_message(line.as_bytes()).unwrap();

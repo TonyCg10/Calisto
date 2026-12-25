@@ -149,6 +149,7 @@ fn overview_of(socket: &Path, hello: &calisto_proto::Hello) -> Vec<Value> {
 fn empty_overview() -> OverviewItem {
     OverviewItem {
         connections: None,
+        profiles: None,
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: None,
@@ -255,7 +256,7 @@ fn watch_print(
             eprintln!("calisto: {}", e.message);
             return;
         }
-        Message::Hello(_) | Message::Result(_) => return,
+        Message::Hello(_) | Message::Result(_) | Message::FoundFolders { .. } => return,
     };
     let items: Vec<Value> = held
         .get(&area)
