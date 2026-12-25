@@ -191,4 +191,8 @@ for extra in ProtectKernelTunables=yes MemoryDenyWriteExecute=yes; do
 done
 
 echo
-if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else echo "$fails step(s) FAILED"; exit 1; fi
+if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else
+    echo "$fails step(s) FAILED. What calistod logged:"
+    journalctl -u calistod-test.service -u calistod-test-off.service --no-pager -n 40 --since "-5min" 2>&1 | cut -c1-300
+    exit 1
+fi

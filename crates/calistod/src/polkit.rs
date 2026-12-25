@@ -7,6 +7,8 @@ use std::thread;
 use std::time::Duration;
 
 use zbus::blocking::Connection;
+
+use crate::log;
 use zbus::zvariant::{Fd, Value};
 
 pub const ACTION_ID: &str = "org.calisto.read";
@@ -38,7 +40,7 @@ impl PolkitAuthority {
     }
 }
 
-fn check(connection: &Connection, peer: &Peer) -> zbus::Result<bool> {
+fn check(connection: &Connection, peer: &Peer, action: &str) -> zbus::Result<bool> {
     let mut subject: HashMap<&str, Value<'_>> = HashMap::new();
     subject.insert("pidfd", Value::Fd(Fd::from(&peer.pidfd)));
     // polkit reads the uid as an int32.
@@ -50,7 +52,7 @@ fn check(connection: &Connection, peer: &Peer) -> zbus::Result<bool> {
         Some("org.freedesktop.PolicyKit1.Authority"),
         "CheckAuthorization",
         // flags 0: AllowUserInteraction is not set.
-        &(("unix-process", subject), ACTION_ID, details, 0u32, ""),
+        &(("unix-process", subject), action, details, 0u32, ""),
     )?;
     let (authorized, _challenge, _details): (bool, bool, HashMap<String, String>) =
         reply.body().deserialize()?;
@@ -71,7 +73,11 @@ impl Authority for PolkitAuthority {
         let spawned = thread::Builder::new()
             .name("calistod-polkit".to_owned())
             .spawn(move || {
-                let _ = tx.send(check(&connection, &owned).unwrap_or(false));
+                let answer = check(&connection, &owned, ACTION_ID).unwrap_or_else(|e| {
+                    log::warn(&format!("polkit CheckAuthorization failed: {e}"));
+                    false
+                });
+                let _ = tx.send(answer);
             });
         spawned.is_ok() && rx.recv_timeout(DEADLINE).unwrap_or(false)
     }
@@ -85,5 +91,36 @@ pub struct FakeAuthority(pub Box<dyn Fn(u32) -> bool + Send + Sync>);
 impl Authority for FakeAuthority {
     fn allowed(&self, peer: &Peer) -> bool {
         (self.0)(peer.uid)
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    use std::os::fd::OwnedFd;
+
+    use super::*;
+
+    /// Needs a system bus and polkit: `cargo test -p calistod polkit_accepts_a_pidfd_subject -- --ignored --nocapture`.
+    /// Asks about an installed action that an active session may do.
+    #[test]
+    #[ignore = "talks to the system bus"]
+    fn polkit_accepts_a_pidfd_subject() {
+        let pidfd: OwnedFd = rustix::process::pidfd_open(
+            rustix::process::getpid(),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .unwrap();
+        let peer = Peer {
+            uid: rustix::process::getuid().as_raw(),
+            pidfd,
+        };
+        let connection = Connection::system().unwrap();
+        let answer = check(
+            &connection,
+            &peer,
+            "org.freedesktop.NetworkManager.network-control",
+        );
+        println!("polkit answered: {answer:?}");
+        assert!(answer.is_ok());
     }
 }
