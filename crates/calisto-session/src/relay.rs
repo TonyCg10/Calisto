@@ -134,6 +134,8 @@ impl Relay {
             .retain(|rec| now.saturating_duration_since(rec.at) < CHANGE_TTL);
     }
 
+    /// Stamped after `forward`: the password dialog may have taken most of `CHANGE_TTL`, and the
+    /// window only starts once calistod answers.
     fn remember(&self, peer: &Peer, change: &str, rule: Option<&str>, now: Instant) {
         let mut inner = self.lock();
         Relay::expire(&mut inner, now);
@@ -286,7 +288,7 @@ impl Relay {
                     rule,
                 } = &reply
                 {
-                    self.remember(peer, change, rule.as_deref(), now);
+                    self.remember(peer, change, rule.as_deref(), now.max(Instant::now()));
                 }
                 let mut inner = self.lock();
                 inner.inflight = inner.inflight.saturating_sub(1);
@@ -335,7 +337,13 @@ impl Relay {
                     ..
                 } = &reply
                 {
-                    self.remember(peer, change, None, now);
+                    // Under the name calistod's pending item gives it, so the notice can keep it.
+                    self.remember(
+                        peer,
+                        change,
+                        Some(crate::netrules::RESUME),
+                        now.max(Instant::now()),
+                    );
                 }
                 let mut inner = self.lock();
                 inner.inflight = inner.inflight.saturating_sub(1);

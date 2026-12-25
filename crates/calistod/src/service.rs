@@ -322,14 +322,14 @@ impl Service {
         match result {
             Ok((change, rule)) => {
                 self.walk_cgroups(now);
-                if let (Some(net), Some(rule)) = (self.net.as_mut(), rule.as_deref()) {
+                // A new name rule, and every name rule after a resume rebuilt the sets empty, starts from
+                // the addresses the name cache already holds.
+                if let Some(net) = self.net.as_mut() {
                     let cached: Vec<(std::net::IpAddr, String)> =
                         self.names.pairs().map(|(a, n)| (a, n.to_owned())).collect();
-                    if let Ok(id) = rule.parse() {
-                        net.feed(id, &cached, now);
-                    }
+                    net.on_answers(&cached, now);
                 }
-                self.publish_net(now, crate::daemon::unix_now());
+                self.publish_net();
                 Message::NetResult { change, rule }
             }
             Err(error) => net_error(error),
@@ -345,11 +345,11 @@ impl Service {
         if net.blocked_apps().is_empty() && !net.has_elements() {
             return;
         }
-        let all = self.cgroups.all(now);
-        net.track(&all);
+        let (all, complete) = self.cgroups.all(now);
+        net.track(&all, complete);
     }
 
-    fn publish_net(&mut self, now: Instant, unix: u64) {
+    fn publish_net(&mut self) {
         let Some(net) = self.net.as_mut() else {
             return;
         };
@@ -364,7 +364,7 @@ impl Service {
             }
             status_message(&self.net_rules, Area::NetRules)
         } else {
-            let items = net.items(now, unix);
+            let items = net.items();
             self.net_rules.set_detail(status.detail.as_deref());
             match self.net_rules.replace(to_entries(&items)) {
                 Replaced::Unchanged => return,
@@ -715,7 +715,7 @@ impl Service {
             self.walk_cgroups(now);
         }
         if self.net.as_ref().is_some_and(|n| n.dirty) {
-            self.publish_net(now, unix);
+            self.publish_net();
         }
         let events = self.kernel.as_mut().map(|k| k.events()).unwrap_or_default();
         let mut batch = std::mem::take(&mut self.deferred);

@@ -14,6 +14,9 @@ use crate::copy;
 use crate::notify::Notice;
 use crate::relay::Hold;
 
+/// `change_rule` of a pending resume (calistod's v4 items).
+pub(crate) const RESUME: &str = "resume";
+
 const MAX_UNDONE: usize = 16;
 const MAX_RULES_SEEN: usize = 1024;
 const DAY: i64 = 86_400;
@@ -135,7 +138,9 @@ impl Memory {
                 NetRulesEntry::Reverted(_) => {}
             }
         }
+        // A resume window names no rule: when it ends nothing was undone that the list could show.
         if let Some(was) = self.pending.take()
+            && was != RESUME
             && pending.as_deref() != Some(was.as_str())
             && !rules.contains_key(&was)
         {
@@ -204,6 +209,14 @@ impl WindowNotifier {
             Hold::Free(change) => change.clone(),
         };
         self.announced = Some(id);
+        if pending.change_rule == RESUME {
+            return Some(Notice {
+                summary: copy::RESUME_TITLE.to_owned(),
+                body: copy::unconfirmed_body(left),
+                app: None,
+                keep: change,
+            });
+        }
         let rule = rules.iter().find(|r| r.id == pending.change_rule);
         let app = rule.map_or("?", |r| r.name.as_deref().unwrap_or(r.app.as_str()));
         let dest = rule.and_then(|r| match &r.dest {
@@ -371,5 +384,26 @@ mod tests {
             "Bloqueo sin confirmar: Firefox → toda su red"
         );
         assert_eq!(notice.keep, None);
+    }
+
+    #[test]
+    fn a_resume_window_has_its_own_notice_and_leaves_nothing_undone() {
+        let mut notifier = WindowNotifier::default();
+        let change = Some("ef".repeat(16));
+        let notice = notifier
+            .observe(Some(&pending(RESUME)), &Hold::Free(change.clone()), &[], 58)
+            .unwrap();
+        assert_eq!(notice.summary, "Bloqueos reanudados sin confirmar");
+        assert_eq!(notice.keep, change, "the notice can keep a resume");
+        let mut memory = Memory::default();
+        let kept = NetRulesEntry::Rule(rule("n1", RuleState::Kept));
+        memory.observe(
+            &[kept.clone(), NetRulesEntry::Pending(pending(RESUME))],
+            100,
+            |_| false,
+            |_| None,
+        );
+        memory.observe(&[kept], 160, |_| false, |_| None);
+        assert!(memory.undone().is_empty());
     }
 }

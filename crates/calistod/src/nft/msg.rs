@@ -463,7 +463,9 @@ fn ip_bytes(addr: IpAddr) -> Vec<u8> {
     }
 }
 
-/// Address elements with a timeout (ms), refreshed when present (`NLM_F_CREATE` without `EXCL`).
+/// Address elements with a timeout (ms). An element already present keeps its old expiry unless the
+/// message carries `NFTA_SET_ELEM_EXPIRATION` (kernel commit 4201f3938914), so each element sends both:
+/// a fresh answer restarts its clock.
 #[must_use]
 pub fn add_addr_elems(table: &str, set: &str, addrs: &[(IpAddr, Duration)]) -> Msg {
     let mut m = elems_head(Kind::NewSetElem, NLM_F_CREATE | NLM_F_ACK, table, set, None);
@@ -471,6 +473,7 @@ pub fn add_addr_elems(table: &str, set: &str, addrs: &[(IpAddr, Duration)]) -> M
         let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
         m.begin(u16::try_from(n + 1).unwrap_or(1))
             .u64(4, ms)
+            .u64(5, ms)
             .data_value(1, &ip_bytes(*addr))
             .end();
     }

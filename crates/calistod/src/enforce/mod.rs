@@ -62,6 +62,9 @@ enum Change {
 struct Open {
     window: Window,
     change: Change,
+    /// The deadline in unix seconds, fixed when the window opens: recomputing it at each publish from
+    /// two clocks rounds it a second either way, and clients key the window by it.
+    deadline_unix: u64,
 }
 
 /// A fresh change id: 128 random bits.
@@ -315,6 +318,7 @@ impl Enforcer {
         self.open = Some(Open {
             window: Window::open(id, change, now),
             change: Change::Add(id),
+            deadline_unix: unix_now() + netrule::WINDOW.as_secs(),
         });
         Ok((change_hex(&change), id))
     }
@@ -404,6 +408,7 @@ impl Enforcer {
         self.open = Some(Open {
             window: Window::open(RuleId(0), change, now),
             change: Change::Resume,
+            deadline_unix: unix_now() + netrule::WINDOW.as_secs(),
         });
         if let Err(e) = self.build() {
             self.open = None;
@@ -519,7 +524,7 @@ impl Enforcer {
 
     /// One item per rule plus `pending` while a window runs. `unix` and `now` are the same moment.
     #[must_use]
-    pub fn items(&self, now: Instant, unix: u64) -> Vec<NetRulesEntry> {
+    pub fn items(&self) -> Vec<NetRulesEntry> {
         let time = |secs: u64| rfc3339(UNIX_EPOCH + Duration::from_secs(secs));
         let mut out: Vec<NetRulesEntry> = self
             .rules
@@ -551,7 +556,6 @@ impl Enforcer {
             })
             .collect();
         if let Some(open) = &self.open {
-            let left = open.window.deadline().saturating_duration_since(now);
             let change_rule = match open.change {
                 Change::Add(id) => id.to_string(),
                 Change::Resume => "resume".to_owned(),
@@ -559,7 +563,7 @@ impl Enforcer {
             out.push(NetRulesEntry::Pending(PendingItem {
                 key: "pending".to_owned(),
                 change_rule,
-                deadline: time(unix + left.as_secs()),
+                deadline: time(open.deadline_unix),
             }));
         }
         out

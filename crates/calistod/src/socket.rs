@@ -491,6 +491,8 @@ fn net(
     authority: &dyn Authority,
     request: NetRequest,
 ) -> Option<Message> {
+    // Read before the dialog: after minutes of it the pid may name another process.
+    let requester = requester_of(peer);
     if request.needs_password() {
         // The dialog may take minutes; the reply must still be writable after it.
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
@@ -501,7 +503,6 @@ fn net(
             )));
         }
     }
-    let requester = requester_of(peer);
     ask(tx, |reply| Command::Net {
         request,
         requester,

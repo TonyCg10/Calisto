@@ -11,6 +11,10 @@ use calisto_core::netrule::{Dest, RuleId, element_timeout, name_matches};
 use super::Enforcer;
 use crate::log;
 
+/// Live addresses one name rule may hold: answers come from a resolver an adversary can steer, and
+/// each element lives an hour. New addresses past this are dropped; known ones still refresh.
+pub const MAX_ADDRS_PER_RULE: usize = 4096;
+
 impl Enforcer {
     /// Answers from resolved's monitor: `(address, question name)`.
     pub fn on_answers(&mut self, pairs: &[(IpAddr, String)], now: Instant) {
@@ -42,10 +46,19 @@ impl Enforcer {
             return;
         };
         let timeout: Duration = element_timeout(None);
+        let known = self.addrs.get(&id);
+        let mut room = MAX_ADDRS_PER_RULE.saturating_sub(known.map_or(0, BTreeMap::len));
         let mut wanted: BTreeMap<IpAddr, Duration> = BTreeMap::new();
         for (addr, answer) in pairs {
-            if name_matches(&name, subdomains, answer) {
-                wanted.insert(canonical(*addr), timeout);
+            if !name_matches(&name, subdomains, answer) {
+                continue;
+            }
+            let addr = canonical(*addr);
+            if known.is_some_and(|k| k.contains_key(&addr)) || wanted.contains_key(&addr) {
+                wanted.insert(addr, timeout);
+            } else if room > 0 {
+                room -= 1;
+                wanted.insert(addr, timeout);
             }
         }
         if wanted.is_empty() {

@@ -48,6 +48,8 @@ cleanup() {
     for pid in $pids; do kill "$pid" 2>/dev/null; done
     ip netns del "$ns" 2>/dev/null
     ip netns del "$peer" 2>/dev/null
+    # Left on the host only when moving it into a namespace failed.
+    ip link del "cnt$$" 2>/dev/null
     if [ -n "$policy_saved" ]; then mv -f "$policy_saved" "$policy_dest"; elif [ "$policy_added" -eq 1 ]; then rm -f "$policy_dest"; fi
     rm -rf "$dir"
 }
@@ -332,6 +334,22 @@ case "$out" in *'"rule":"n'*'"net_result"'*) pass "the name rule is added and ke
 sleep 2
 table | grep -q '10\.98\.0\.3' && pass "the rule's address set holds 10.98.0.3" || fail "10.98.0.3 is not in the table" "$(table | head -c 400)"
 expect "the fixture is rejected by name" "$(probe "$app" 10.98.0.3 80)" refused
+# The monitor answers every second: each answer must restart the element's hour, not leave it to run out.
+sleep 5
+left=$(nsenter --net="/run/netns/$ns" nft -j list table inet calisto 2>/dev/null | python3 -c '
+import json, sys
+best = -1
+for obj in json.load(sys.stdin).get("nftables", []):
+    for elem in (obj.get("set") or {}).get("elem") or []:
+        e = elem.get("elem") if isinstance(elem, dict) else None
+        if e and e.get("val") == "10.98.0.3":
+            best = max(best, int(e.get("expires", -1)))
+print(best)' 2>/dev/null)
+case "$left" in
+    ''|-1) fail "no expiry read for 10.98.0.3" "$left";;
+    *) [ "$left" -ge 3595 ] && pass "an answer restarts the element's hour (${left} s left)" ||
+        fail "the element's hour is not restarted by answers" "${left} s left after 7 s of answers";;
+esac
 info "resolved's real monitor feeding a name rule is not covered here (spec §11)"
 
 echo "== item 5: the table belongs to calistod"

@@ -74,6 +74,33 @@ fn strip_lookup_ids(nodes: Vec<Node>) -> Vec<Node> {
         .collect()
 }
 
+/// Drops `NFTA_SET_ELEM_EXPIRATION` (5) inside each element of the list (1): nft sends it only with
+/// `expires`, which the goldens leave out. `elements_carry_their_expiration` checks it is there.
+fn strip_expiration(nodes: Vec<Node>) -> Vec<Node> {
+    nodes
+        .into_iter()
+        .map(|n| match n {
+            Node::Nest(3, elems) => Node::Nest(
+                3,
+                elems
+                    .into_iter()
+                    .map(|e| match e {
+                        Node::Nest(k, inner) => Node::Nest(
+                            k,
+                            inner
+                                .into_iter()
+                                .filter(|a| !matches!(a, Node::Leaf(5, _)))
+                                .collect(),
+                        ),
+                        leaf @ Node::Leaf(..) => leaf,
+                    })
+                    .collect(),
+            ),
+            other => other,
+        })
+        .collect()
+}
+
 /// Message type and normalised attributes of one encoded payload (after the netlink header).
 fn normal(ty: u16, payload: &[u8]) -> (u16, Vec<u8>, Vec<Node>) {
     let head = payload[..4].to_vec();
@@ -86,6 +113,9 @@ fn normal(ty: u16, payload: &[u8]) -> (u16, Vec<u8>, Vec<Node>) {
         _ => &[],
     };
     nodes.retain(|n| !matches!(n, Node::Leaf(t, _) if drop.contains(t)));
+    if ty == Kind::NewSetElem.wire() {
+        nodes = strip_expiration(nodes);
+    }
     (ty, head, strip_lookup_ids(nodes))
 }
 
@@ -350,4 +380,27 @@ fn counter_replies_parse() {
     let wire = m.finish(1);
     assert_eq!(parse_counter(&wire[20..]), Some((RuleId(7), 4)));
     assert_eq!(parse_counter(&wire[20..30]), None);
+}
+
+#[test]
+fn elements_carry_their_expiration() {
+    let wire = msg::add_addr_elems(
+        TABLE,
+        "r1_4",
+        &[(
+            IpAddr::V4(Ipv4Addr::new(10, 99, 0, 7)),
+            Duration::from_secs(360),
+        )],
+    )
+    .finish(1);
+    let nodes = parse(&wire[20..]);
+    let Some(Node::Nest(3, elems)) = nodes.iter().find(|n| matches!(n, Node::Nest(3, _))) else {
+        panic!("no element list: {nodes:?}")
+    };
+    let Some(Node::Nest(_, attrs)) = elems.first() else {
+        panic!("no element")
+    };
+    let ms = 360_000u64.to_be_bytes().to_vec();
+    assert!(attrs.contains(&Node::Leaf(4, ms.clone())), "{attrs:?}");
+    assert!(attrs.contains(&Node::Leaf(5, ms)), "{attrs:?}");
 }

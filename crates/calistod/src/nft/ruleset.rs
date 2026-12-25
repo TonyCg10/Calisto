@@ -18,6 +18,7 @@ const REJ: &str = "rej";
 /// One batch carries at most this many bytes; the largest calistod builds is a few KiB.
 const MAX_BATCH: usize = 256 * 1024;
 const MAX_REPLY: usize = 256 * 1024;
+const ELEMS_PER_MESSAGE: usize = 256;
 const REPLY_DEADLINE: Duration = Duration::from_secs(2);
 /// A counter dump is read up to this many messages.
 const MAX_DUMP_MESSAGES: usize = 4096;
@@ -333,10 +334,11 @@ impl Mirror {
                 .copied()
                 .filter(|(a, _)| a.is_ipv6() == v6)
                 .collect();
-            if !part.is_empty() {
+            // An attribute's length is a u16: 256 elements stay well under it for either family.
+            for chunk in part.chunks(ELEMS_PER_MESSAGE) {
                 batch.push((
                     "add addresses",
-                    msg::add_addr_elems(TABLE, &set_name(rule, v6), &part),
+                    msg::add_addr_elems(TABLE, &set_name(rule, v6), chunk),
                 ));
             }
         }
@@ -397,7 +399,9 @@ impl NetlinkRuleset {
         if batch.is_empty() {
             return Ok(());
         }
-        let mut wire = Msg::batch(NFNL_MSG_BATCH_BEGIN).finish(self.next_seq());
+        // nfnetlink reports a failed commit, a missing subsystem or EPERM on the begin message alone.
+        let begin = self.next_seq();
+        let mut wire = Msg::batch(NFNL_MSG_BATCH_BEGIN).finish(begin);
         let mut ops = BTreeMap::new();
         for (op, m) in batch {
             let seq = self.next_seq();
@@ -433,6 +437,9 @@ impl NetlinkRuleset {
                 }
             };
             for (seq, errno) in acks(&buf[..n.min(buf.len())]) {
+                if seq == begin && errno != 0 {
+                    return Err(first_error.unwrap_or(NftError { op: "batch", errno }));
+                }
                 if let Some(op) = ops.remove(&seq)
                     && errno != 0
                     && first_error.is_none()

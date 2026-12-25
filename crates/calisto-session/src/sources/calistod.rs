@@ -67,6 +67,9 @@ pub(crate) struct View {
     pub(crate) listeners: Feed<ListenerItem>,
     /// Protocol v4; down on its own when calistod lacks `CAP_NET_ADMIN`.
     pub(crate) net_rules: Feed<NetRulesEntry>,
+    /// `net_rules`' detail in calistod's `hello` (`paused`, `bad_file`): no item carries it, so the
+    /// client asks at connect and whenever the pending item comes or goes, the only moments it changes.
+    pub(crate) net_detail: Option<String>,
 }
 
 pub(crate) struct Link {
@@ -87,6 +90,7 @@ impl Link {
                 destinations: Feed::Down(CONNECTING.to_owned()),
                 listeners: Feed::Down(CONNECTING.to_owned()),
                 net_rules: Feed::Down(CONNECTING.to_owned()),
+                net_detail: None,
             }),
             changed: Condvar::new(),
             started: AtomicBool::new(false),
@@ -116,10 +120,15 @@ impl Link {
             view.destinations.clone(),
             view.listeners.clone(),
             view.net_rules.clone(),
+            view.net_detail.clone(),
         );
         change(&mut view);
-        if (&view.destinations, &view.listeners, &view.net_rules)
-            != (&before.0, &before.1, &before.2)
+        if (
+            &view.destinations,
+            &view.listeners,
+            &view.net_rules,
+            &view.net_detail,
+        ) != (&before.0, &before.1, &before.2, &before.3)
         {
             view.generation += 1;
             self.changed.notify_all();
@@ -156,6 +165,7 @@ impl Link {
             self.update(|view| {
                 view.destinations = Feed::Down(reason.clone());
                 view.net_rules = Feed::Down(reason.clone());
+                view.net_detail = None;
                 view.listeners = Feed::Down(reason);
             });
             let until = Instant::now() + delay;
@@ -188,6 +198,7 @@ impl Link {
             return Ended::Reason(NOT_RUNNING.to_owned());
         }
         let mut mirror = Mirror::default();
+        let mut pending = None;
         let mut reader = BufReader::new(&stream);
         let mut line = Vec::new();
         loop {
@@ -201,6 +212,15 @@ impl Link {
                     line.clear();
                     if let Some(reason) = self.publish(&mirror, outcome) {
                         return Ended::Reason(reason);
+                    }
+                    // After the items are out: the hello takes a connection of its own.
+                    let heard =
+                        mirror.net_rules.revision.is_some() && mirror.net_rules.down.is_none();
+                    let now_pending = mirror.net_rules.items.contains_key("pending");
+                    if heard && pending != Some(now_pending) {
+                        pending = Some(now_pending);
+                        let detail = self.net_detail();
+                        self.update(|view| view.net_detail = detail);
                     }
                 }
                 Ok(_) => {}
@@ -216,6 +236,31 @@ impl Link {
             if line.len() > MAX_MESSAGE_BYTES + 4096 {
                 return Ended::Reason("calistod sent a message past the bound".to_owned());
             }
+        }
+    }
+
+    /// `net_rules`' detail from a `hello` on a connection of its own; `None` when calistod gives none.
+    fn net_detail(&self) -> Option<String> {
+        let stream = UnixStream::connect(&self.path).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .ok()?;
+        let request = encode_request(&RequestEnvelope {
+            version: 4,
+            request: Request::Hello,
+        });
+        (&stream).write_all(&request).ok()?;
+        let mut line = Vec::new();
+        BufReader::new(io::Read::take(
+            &stream,
+            u64::try_from(MAX_MESSAGE_BYTES).unwrap_or(0),
+        ))
+        .read_until(b'\n', &mut line)
+        .ok()?;
+        match decode_message(&line) {
+            Ok((_, Message::Hello(hello))) => hello.areas.get(&Area::NetRules)?.detail.clone(),
+            _ => None,
         }
     }
 

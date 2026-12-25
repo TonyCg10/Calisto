@@ -10,6 +10,10 @@ use super::Enforcer;
 use crate::log;
 use crate::nft::MAX_LEVEL;
 
+/// Cgroups the table may hold, all applications together: a blocked application can create scopes in
+/// its delegated subtree at will. Past this a new cgroup stays open and the log says so.
+pub const MAX_ELEMENTS: usize = 8192;
+
 /// Depth of a cgroup path: `/system.slice/foo.service` is level 2.
 #[must_use]
 pub fn level_of(path: &str) -> usize {
@@ -17,14 +21,18 @@ pub fn level_of(path: &str) -> usize {
 }
 
 impl Enforcer {
-    /// A full walk: `(cgroup id, path)` of every cgroup. Elements of cgroups gone from it are removed.
-    pub fn track(&mut self, cgroups: &[(u64, String)]) {
+    /// A walk: `(cgroup id, path)` of every cgroup it saw. When `complete`, elements of cgroups missing
+    /// from it are removed; a cut-short walk removes nothing, so it cannot unblock a live scope.
+    pub fn track(&mut self, cgroups: &[(u64, String)], complete: bool) {
         if !self.enforcing() {
             return;
         }
         let blocked = self.blocked_apps();
         for (id, path) in cgroups {
             self.consider(*id, path, &blocked);
+        }
+        if !complete {
+            return;
         }
         let live: BTreeSet<u64> = cgroups.iter().map(|(id, _)| *id).collect();
         let gone: Vec<(u64, u8)> = self
@@ -96,6 +104,12 @@ impl Enforcer {
 
     fn insert_element(&mut self, id: u64, level: u8, key: String) {
         if !(1..=MAX_LEVEL).contains(&level) || !self.blocked_apps().contains(&key) {
+            return;
+        }
+        if self.elements.len() >= MAX_ELEMENTS {
+            log::warn(&format!(
+                "cgroup {id} of {key} not blocked: {MAX_ELEMENTS} cgroups already are"
+            ));
             return;
         }
         let Some(chain) = self.chains.get(&key).copied() else {

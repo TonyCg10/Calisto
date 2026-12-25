@@ -823,8 +823,7 @@ pub const NET_NEED_SESSION: &str =
 pub const NET_OLD_SERVICE: &str = "El servicio no conoce los bloqueos de red (protocolo 4).";
 pub const NET_DISABLED: &str = "Calisto está desactivado: no hay ningún bloqueo activo. Para volver a activarlo, borra este archivo y reinicia el servicio:";
 pub const NET_PAUSED: &str = "Los bloqueos están en pausa: calistod no arrancó bien varias veces seguidas y no aplica ninguna regla. Para volver a aplicarlas:\n\n  calisto net resume";
-pub const NET_BAD_FILE: &str =
-    "El archivo de reglas no se pudo leer: no hay bloqueos activos hasta que se arregle.";
+pub const NET_BAD_FILE: &str = "El archivo de reglas no se pudo leer y se guardó aparte: las reglas de antes no se aplican; las añadidas desde entonces, sí.";
 pub const NET_REMOVE_DISABLED: &str =
     "sudo rm /etc/calisto/disabled && sudo systemctl restart calistod";
 pub const NET_NONE: &str = "No hay ningún bloqueo.";
@@ -968,6 +967,14 @@ pub fn resumed(change: Option<&str>) -> String {
         None => "Bloqueos reanudados.".to_owned(),
     }
 }
+
+pub fn resume_applied(secs: u64) -> String {
+    format!("Reglas aplicadas otra vez. Vuelven a la pausa en {secs} s si no las mantienes.")
+}
+
+pub const RESUME_UNDONE: &str =
+    "Siguen en pausa: no lo mantuviste. Para intentarlo otra vez: calisto net resume";
+pub const NET_RESUME_PENDING: &str = "Hay una reanudación esperando confirmación: se confirma en la pregunta de «calisto net resume», en Barita o en el aviso, y vuelve sola a la pausa si nadie la mantiene.";
 
 /// Spanish text of a `refused` reason; `None` for a reason this version does not know.
 pub fn refusal(reason: &str, name: &str, dest: &str) -> Option<String> {

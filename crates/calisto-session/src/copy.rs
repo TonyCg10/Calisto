@@ -59,6 +59,9 @@ pub(crate) fn unconfirmed_title(app: &str, dest: Option<&str>) -> String {
     }
 }
 
+/// The notice of a pending resume: every kept rule applies again.
+pub(crate) const RESUME_TITLE: &str = "Bloqueos reanudados sin confirmar";
+
 pub(crate) fn unconfirmed_body(seconds: u64) -> String {
     format!("Se deshace solo en {seconds} s si no lo mantienes.")
 }

@@ -469,13 +469,23 @@ fn net_command(command: &NetCommand, args: &Args) -> ExitCode {
                 app,
                 dest.as_deref(),
                 *subdomains,
-                SystemTime::now(),
+                &SystemTime::now,
             )
             .map(|()| String::new())
         }
         NetCommand::Unblock(id) => net::run_unblock(&mut live, id),
         NetCommand::Revert => net::run_revert(&mut live),
-        NetCommand::Resume => net::run_resume(&mut live),
+        NetCommand::Resume => {
+            let mut confirm = TerminalConfirm {
+                tty: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+            };
+            net::run_resume(
+                &mut live,
+                &mut confirm,
+                &mut |line| println!("{line}"),
+                &SystemTime::now,
+            )
+        }
         NetCommand::Keep | NetCommand::Protected => Ok(String::new()),
     };
     match outcome {

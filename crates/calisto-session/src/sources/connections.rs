@@ -632,8 +632,16 @@ fn run(ctx: &Context, link: &Link, mut env: Env, net: &NetState) {
                     model.set_rules(Vec::new());
                 }
                 Feed::Ready(entries) => {
-                    model.set_rules(live_rules(entries));
+                    // Paused, calistod holds no table: no rule cuts anything, whatever the list says.
+                    let paused = view.net_detail.as_deref() == Some("paused");
+                    model.set_rules(if paused {
+                        Vec::new()
+                    } else {
+                        live_rules(entries)
+                    });
                     window_notice = rules.publish(ctx, &mut model, entries, tz);
+                    ctx.publisher
+                        .detail(Area::NetRules, view.net_detail.as_deref());
                 }
             }
             match &view.destinations {

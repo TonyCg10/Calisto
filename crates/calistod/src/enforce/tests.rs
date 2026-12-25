@@ -54,7 +54,7 @@ fn a_pending_rule_never_reaches_the_file() {
     // calistod stops here: the next start sees no rule.
     drop(e);
     let (mut e, table) = start(&dir, now);
-    assert!(e.items(now, 0).is_empty());
+    assert!(e.items().is_empty());
     assert!(!calls(&table).iter().any(|c| matches!(c, Call::AddApp(..))));
     // A kept one does reach it.
     let (change2, _) = e.add(FIREFOX, Dest::All, None, [2; 16], now).unwrap();
@@ -79,7 +79,7 @@ fn kept_rules_apply_before_the_socket_opens() {
     assert!(matches!(c[0], Call::Create(_)));
     assert!(matches!(&c[1], Call::AddApp(AppChain(1), rules) if rules.len() == 1));
     assert_eq!(*e.status(), Status::Enforcing);
-    assert!(matches!(&e.items(now, 0)[0], NetRulesEntry::Rule(r) if r.state == RuleState::Kept));
+    assert!(matches!(&e.items()[0], NetRulesEntry::Rule(r) if r.state == RuleState::Kept));
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn three_failed_starts_pause_enforcement() {
     assert_eq!(*e.status(), Status::Paused);
     assert!(calls(&table).is_empty(), "a paused start builds no table");
     assert_eq!(e.area_status().detail.as_deref(), Some("paused"));
-    assert_eq!(e.items(now, 0).len(), 1, "rules are kept");
+    assert_eq!(e.items().len(), 1, "rules are kept");
     assert!(matches!(
         e.add(FIREFOX, name("a.com"), None, [3; 16], now),
         Err(NetError::Unavailable(_))
@@ -136,7 +136,7 @@ fn a_bad_rules_file_starts_open_and_is_kept() {
     let now = Instant::now();
     let (e, table) = start(&dir, now);
     assert_eq!(*e.status(), Status::Enforcing);
-    assert!(e.items(now, 0).is_empty());
+    assert!(e.items().is_empty());
     assert_eq!(e.area_status().detail.as_deref(), Some("bad_file"));
     assert!(!dir.path().join(file::RULES).exists());
     let kept = std::fs::read_dir(dir.path()).unwrap().flatten().any(|f| {
@@ -211,13 +211,11 @@ fn an_unconfirmed_rule_is_removed_at_sixty_seconds() {
     let now = Instant::now();
     let (mut e, table) = start(&dir, now);
     e.add(FIREFOX, Dest::All, None, [1; 16], now).unwrap();
-    assert!(
-        matches!(e.items(now, 100).last(), Some(NetRulesEntry::Pending(p)) if p.change_rule == "n1")
-    );
+    assert!(matches!(e.items().last(), Some(NetRulesEntry::Pending(p)) if p.change_rule == "n1"));
     e.tick(now + Duration::from_secs(59));
-    assert_eq!(e.items(now, 0).len(), 2);
+    assert_eq!(e.items().len(), 2);
     e.tick(now + Duration::from_secs(60));
-    assert!(e.items(now, 0).is_empty());
+    assert!(e.items().is_empty());
     assert!(calls(&table).contains(&Call::RemoveApp(AppChain(1))));
     assert!(kept_file(&dir).is_empty());
 }
@@ -259,7 +257,7 @@ fn removing_the_pending_rule_reverts_it() {
     let (mut e, table) = start(&dir, now);
     let (change, id) = e.add(FIREFOX, Dest::All, None, [1; 16], now).unwrap();
     e.remove(&id.to_string()).unwrap();
-    assert!(e.items(now, 0).is_empty(), "no rule and no pending item");
+    assert!(e.items().is_empty(), "no rule and no pending item");
     assert!(calls(&table).contains(&Call::RemoveApp(AppChain(1))));
     assert_eq!(e.keep(&change), Err(NetError::NoChange));
     // The next change is free to open.
@@ -304,20 +302,22 @@ fn a_new_scope_of_a_blocked_app_gets_its_element() {
             .any(|c| matches!(c, Call::AddCgroup(_, 43, _)))
     );
     // The walk keeps a live cgroup and drops a gone one.
-    e.track(&[(42, SCOPE.to_owned())]);
+    e.track(&[(42, SCOPE.to_owned())], true);
     assert!(
         !calls(&table)
             .iter()
             .any(|c| matches!(c, Call::RemoveCgroup(..)))
     );
-    e.track(&[]);
+    e.track(&[], false);
+    assert!(e.has_elements(), "a cut-short walk removes nothing");
+    e.track(&[], true);
     assert!(calls(&table).contains(&Call::RemoveCgroup(5, 42)));
     // A system unit sits at level 2.
     let (change, _) = e
         .add("unit:system:foo.service", Dest::All, None, [2; 16], now)
         .unwrap();
     e.keep(&change).unwrap();
-    e.track(&[(7, "/system.slice/foo.service".to_owned())]);
+    e.track(&[(7, "/system.slice/foo.service".to_owned())], true);
     assert!(calls(&table).contains(&Call::AddCgroup(2, 7, AppChain(2))));
 }
 
@@ -360,8 +360,8 @@ fn an_answer_feeds_the_rule_set() {
     let addrs: Vec<IpAddr> = fed.iter().map(|(addr, _)| *addr).collect();
     assert_eq!(addrs, vec![exact, sub]);
     assert!(fed.iter().all(|(_, t)| *t == Duration::from_secs(3600)));
-    assert!(matches!(&e.items(now, 0)[0], NetRulesEntry::Rule(r) if r.addresses == 2));
+    assert!(matches!(&e.items()[0], NetRulesEntry::Rule(r) if r.addresses == 2));
     // Elements expire from the count with their timeout.
     e.tick(now + Duration::from_secs(3601));
-    assert!(matches!(&e.items(now, 0)[0], NetRulesEntry::Rule(r) if r.addresses == 0));
+    assert!(matches!(&e.items()[0], NetRulesEntry::Rule(r) if r.addresses == 0));
 }

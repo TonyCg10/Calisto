@@ -88,11 +88,18 @@ mod aya_kernel {
 
     impl CgroupSource for AyaCgroupSource {
         fn wait(&mut self, timeout: Duration) -> Vec<CgroupEvent> {
+            let pause = timeout;
             let ready = {
                 let fd = self.ring.as_fd();
                 let mut fds = [PollFd::new(&fd, PollFlags::IN)];
                 let timeout = Timespec::try_from(timeout).ok();
-                poll(&mut fds, timeout.as_ref()).unwrap_or(0) > 0
+                if let Ok(n) = poll(&mut fds, timeout.as_ref()) {
+                    n > 0
+                } else {
+                    // A lasting poll error must not turn the thread into a busy loop.
+                    std::thread::sleep(pause);
+                    false
+                }
             };
             let mut out = Vec::new();
             if !ready {

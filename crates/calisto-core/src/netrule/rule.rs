@@ -107,6 +107,13 @@ impl IpNet {
             None => (s, None),
         };
         let addr: IpAddr = a.parse().ok()?;
+        // `::ffff:a.b.c.d` names an IPv4 host: a v6 line in the table would never match it.
+        if let IpAddr::V6(v6) = addr
+            && let Some(v4) = v6.to_ipv4_mapped()
+            && p.is_none_or(|p| p >= 96)
+        {
+            return IpNet::new(IpAddr::V4(v4), p.map_or(32, |p| p - 96));
+        }
         IpNet::new(addr, p.unwrap_or_else(|| width(addr)))
     }
 
@@ -164,6 +171,14 @@ mod tests {
         assert!(IpNet::parse("10.0.0.0/+8").is_none());
         assert!(IpNet::parse("nope").is_none());
         assert!(IpNet::parse("0.0.0.0/0").is_some());
+        assert_eq!(
+            IpNet::parse("::ffff:1.2.3.4").unwrap().to_string(),
+            "1.2.3.4"
+        );
+        assert_eq!(
+            IpNet::parse("::ffff:10.0.0.0/104").unwrap().to_string(),
+            "10.0.0.0/8"
+        );
     }
 
     #[test]

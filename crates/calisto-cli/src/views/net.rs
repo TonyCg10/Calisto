@@ -21,6 +21,8 @@ use crate::copy;
 
 /// Window the service gives a change when the pending item cannot be read.
 const WINDOW_SECS: u64 = 60;
+/// `change_rule` of a pending resume (protocol v4).
+const RESUME: &str = "resume";
 const NAME_WIDTH: usize = 14;
 const ID_WIDTH: usize = 4;
 
@@ -257,11 +259,11 @@ pub fn run_list(backend: &mut dyn Backend, options: &RenderOptions) -> Result<St
     let Some(status) = hello.areas.get(&Area::NetRules) else {
         return Ok(copy::NET_OLD_SERVICE.to_owned());
     };
-    match status.detail.as_deref() {
-        Some("paused") => return Ok(copy::NET_PAUSED.to_owned()),
-        Some("bad_file") => return Ok(copy::NET_BAD_FILE.to_owned()),
-        _ => {}
+    if status.detail.as_deref() == Some("paused") {
+        return Ok(copy::NET_PAUSED.to_owned());
     }
+    // The bad file stays named until a restart, while rules added since then apply: list them too.
+    let banner = (status.detail.as_deref() == Some("bad_file")).then_some(copy::NET_BAD_FILE);
     if status.state != AreaState::Ready {
         let reason = status.reason.as_deref().unwrap_or_default();
         return Ok(match (status.state, reason) {
@@ -288,7 +290,11 @@ pub fn run_list(backend: &mut dyn Backend, options: &RenderOptions) -> Result<St
         Message::Error(e) => return Ok(net_error(&e, "", "")),
         _ => return Err(ClientError::BadMessage("unexpected message".to_owned())),
     };
-    Ok(render_net(&decode(&items), options))
+    let list = render_net(&decode(&items), options);
+    Ok(match banner {
+        Some(banner) => format!("{banner}\n\n{list}"),
+        None => list,
+    })
 }
 
 /// `block APP [DEST]`: add, wait for the answer, keep or revert, all on one connection (B14).
@@ -302,7 +308,7 @@ pub fn run_block(
     app: &str,
     dest: Option<&str>,
     subdomains: bool,
-    now: SystemTime,
+    clock: &dyn Fn() -> SystemTime,
 ) -> Result<(), String> {
     let items = snapshot(backend, Area::Connections)?;
     let connections: Vec<calisto_proto::ConnectionItem> = decode(&items);
@@ -329,14 +335,7 @@ pub fn run_block(
     let rules: Vec<NetRulesEntry> = snapshot(backend, Area::NetRules)
         .map(|v| decode(&v))
         .unwrap_or_default();
-    let secs = rules
-        .iter()
-        .find_map(|e| match e {
-            NetRulesEntry::Pending(p) if p.change_rule == rule => parse_rfc3339(&p.deadline),
-            _ => None,
-        })
-        .and_then(|deadline| deadline.duration_since(now).ok())
-        .map_or(WINDOW_SECS, |left| left.as_secs());
+    let secs = seconds_left(&rules, &rule, clock());
     if let Some(NetRulesEntry::Rule(found)) = rules
         .iter()
         .find(|e| matches!(e, NetRulesEntry::Rule(r) if r.id == rule))
@@ -373,6 +372,19 @@ pub fn run_block(
     }
     say(&copy::block_undone(&name, rule_dest.as_ref(), WINDOW_SECS));
     Ok(())
+}
+
+/// Seconds left in the window of `change_rule`, against `now` read after the add came back: the
+/// password dialog before it may have taken any time.
+fn seconds_left(rules: &[NetRulesEntry], change_rule: &str, now: SystemTime) -> u64 {
+    rules
+        .iter()
+        .find_map(|e| match e {
+            NetRulesEntry::Pending(p) if p.change_rule == change_rule => parse_rfc3339(&p.deadline),
+            _ => None,
+        })
+        .and_then(|deadline| deadline.duration_since(now).ok())
+        .map_or(WINDOW_SECS, |left| left.as_secs())
 }
 
 /// What a net request that answers `net_result` says, or the error text.
@@ -414,21 +426,62 @@ pub fn run_revert(backend: &mut dyn Backend) -> Result<String, String> {
     }) else {
         return Ok(copy::NET_NOTHING_PENDING.to_owned());
     };
+    if id == RESUME {
+        return Ok(copy::NET_RESUME_PENDING.to_owned());
+    }
     let reply = backend
         .net(&Request::NetRuleRemove { id: id.clone() })
         .map_err(|e| client_text(&e))?;
     plain_result(reply, |_| copy::pending_reverted(&id))
 }
 
-/// `resume`: lifts a pause; the service opens a window.
+/// `resume`: lifts a pause. The service opens a window, kept or reverted on this connection as
+/// `block` does (B14): nobody else can keep it.
 ///
 /// # Errors
 /// The text for stderr.
-pub fn run_resume(backend: &mut dyn Backend) -> Result<String, String> {
-    let reply = backend
+pub fn run_resume(
+    backend: &mut dyn Backend,
+    confirm: &mut dyn Confirm,
+    say: &mut dyn FnMut(&str),
+    clock: &dyn Fn() -> SystemTime,
+) -> Result<String, String> {
+    let change = match backend
         .net(&Request::NetResume)
-        .map_err(|e| client_text(&e))?;
-    plain_result(reply, |change| copy::resumed(change.as_deref()))
+        .map_err(|e| client_text(&e))?
+    {
+        Message::NetResult {
+            change: Some(change),
+            ..
+        } => change,
+        Message::NetResult { change: None, .. } => return Ok(copy::resumed(None)),
+        Message::Error(e) => return Err(net_error(&e, "", "")),
+        _ => return Err(copy::net_failed("respuesta inesperada")),
+    };
+    let rules: Vec<NetRulesEntry> = snapshot(backend, Area::NetRules)
+        .map(|v| decode(&v))
+        .unwrap_or_default();
+    let secs = seconds_left(&rules, RESUME, clock());
+    say(&copy::resume_applied(secs));
+    let keep = confirm.confirm(secs);
+    let request = if keep {
+        Request::NetKeep { change }
+    } else {
+        Request::NetRevert { change }
+    };
+    match backend.net(&request).map_err(|e| client_text(&e))? {
+        Message::NetResult { .. } if keep => Ok(copy::resumed(None)),
+        Message::Error(e) if keep && e.code == ErrorCode::InvalidRequest => {
+            Err(copy::NET_WINDOW_ENDED.to_owned())
+        }
+        // Reverted, or the window ended by itself first: the same pause.
+        Message::NetResult { .. } => Ok(copy::RESUME_UNDONE.to_owned()),
+        Message::Error(e) if e.code == ErrorCode::InvalidRequest => {
+            Ok(copy::RESUME_UNDONE.to_owned())
+        }
+        Message::Error(e) => Err(net_error(&e, "", "")),
+        _ => Err(copy::net_failed("respuesta inesperada")),
+    }
 }
 
 /// `protected`: what no rule ever touches.
@@ -527,7 +580,7 @@ mod tests {
             "Floorp",
             Some("mozilla.com"),
             true,
-            now(),
+            &now,
         )
         .unwrap();
         assert!(
@@ -557,7 +610,7 @@ mod tests {
             "Floorp",
             None,
             false,
-            now(),
+            &now,
         )
         .unwrap();
         assert_eq!(
@@ -584,7 +637,7 @@ mod tests {
             "Floorp",
             None,
             false,
-            now(),
+            &now,
         )
         .unwrap_err();
         assert!(err.contains("ya existe"), "{err}");
@@ -757,5 +810,62 @@ mod tests {
             );
         }
         assert!(protected_text().contains("NetworkManager.service"));
+    }
+
+    #[test]
+    fn resume_asks_and_keeps_on_its_own_connection() {
+        let pending =
+            r#"{"key":"pending","change_rule":"resume","deadline":"2026-12-24T12:00:40Z"}"#;
+        let result = |change: Option<&str>| Message::NetResult {
+            change: change.map(str::to_owned),
+            rule: None,
+        };
+        let mut fake = Fake {
+            gets: VecDeque::from([snapshot_of(Area::NetRules, &[pending])]),
+            nets: VecDeque::from([result(Some(CHANGE)), result(None)]),
+            asked: Vec::new(),
+        };
+        let mut said = Vec::new();
+        let out = run_resume(
+            &mut fake,
+            &mut Answer(true),
+            &mut |l| said.push(l.to_owned()),
+            &now,
+        )
+        .unwrap();
+        assert_eq!(out, copy::resumed(None));
+        assert_eq!(
+            fake.asked.last(),
+            Some(&Request::NetKeep {
+                change: CHANGE.to_owned()
+            })
+        );
+        assert!(said.iter().any(|l| l.contains("40 s")), "{said:?}");
+        // Unanswered, it goes back to the pause; a standalone revert points to the prompt.
+        let mut fake = Fake {
+            gets: VecDeque::from([snapshot_of(Area::NetRules, &[pending])]),
+            nets: VecDeque::from([result(Some(CHANGE)), result(None)]),
+            asked: Vec::new(),
+        };
+        let out = run_resume(
+            &mut fake,
+            &mut TerminalConfirm { tty: false },
+            &mut |_| {},
+            &now,
+        )
+        .unwrap();
+        assert_eq!(out, copy::RESUME_UNDONE);
+        assert_eq!(
+            fake.asked.last(),
+            Some(&Request::NetRevert {
+                change: CHANGE.to_owned()
+            })
+        );
+        let mut fake = Fake {
+            gets: VecDeque::from([snapshot_of(Area::NetRules, &[pending])]),
+            nets: VecDeque::new(),
+            asked: Vec::new(),
+        };
+        assert_eq!(run_revert(&mut fake).unwrap(), copy::NET_RESUME_PENDING);
     }
 }
