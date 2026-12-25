@@ -17,6 +17,9 @@ use crate::fsutil::{create_dir_mode, read_capped, write_atomic_mode};
 use crate::journal::{self, Record};
 use crate::net::KnownUndo;
 use crate::portal::PORTAL_TABLES;
+use crate::qstore::{self, RecState, is_hex64, plain_path};
+use crate::scan::allow::{Allow, AllowEntry};
+use crate::scan::paths::{MAX_ADDED, peek_added, save_added, valid_watch};
 
 const MAX_ACTIONS: usize = 256;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -33,6 +36,29 @@ const MAX_KNOWN_KEYS: usize = 4096;
 const NEW_FILE_MODE: u32 = 0o644;
 const NEW_DIR_MODE: u32 = 0o755;
 
+/// Where the antivirus keeps what the actions of protocol v4 change. Empty paths mean "not available":
+/// those actions are refused.
+#[derive(Debug, Clone, Default)]
+pub struct ScanRoots {
+    /// The person's home; a watched folder lies under it.
+    pub home: PathBuf,
+    /// `$XDG_DATA_HOME/calisto/quarantine`.
+    pub quarantine: PathBuf,
+    /// `$XDG_STATE_HOME/calisto/scan/allow.json`.
+    pub allow: PathBuf,
+    /// `$XDG_STATE_HOME/calisto/scan/paths.json`.
+    pub paths: PathBuf,
+}
+
+impl ScanRoots {
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        [&self.home, &self.quarantine, &self.allow, &self.paths]
+            .iter()
+            .all(|p| p.is_absolute())
+    }
+}
+
 /// Where everything lives. `enabled` is the caller's decision: the configuration switch and the kill switch.
 #[derive(Debug, Clone)]
 pub struct Roots {
@@ -40,6 +66,7 @@ pub struct Roots {
     pub installations: Vec<PathBuf>,
     pub journal: PathBuf,
     pub drift_state: PathBuf,
+    pub scan: ScanRoots,
     pub enabled: bool,
 }
 
@@ -173,6 +200,29 @@ pub(crate) enum JEffect {
         on: Option<bool>,
         reversed: bool,
     },
+    /// A file in quarantine (`into` on the `after` side) or out of it. `path` is where it lies outside;
+    /// `held` is what the record becomes when the file leaves (held again, or restored); `data` is
+    /// shown to clients only.
+    Quarantine {
+        id: String,
+        path: String,
+        data: String,
+        sha256: String,
+        into: bool,
+        held: bool,
+    },
+    /// An exemption added (`before` none) or revoked (`after` none).
+    ScanAllow {
+        sha256: String,
+        signature: String,
+        before: Option<AllowEntry>,
+        after: Option<AllowEntry>,
+    },
+    ScanPath {
+        path: String,
+        before: bool,
+        after: bool,
+    },
 }
 
 impl JEffect {
@@ -258,6 +308,43 @@ impl JEffect {
                     KnownUndo::Ack { app, .. } | KnownUndo::Notify { app, .. } => app,
                 },
             },
+            JEffect::Quarantine {
+                id,
+                path,
+                data,
+                into,
+                ..
+            } => {
+                let (from, to) = if into { (path, data) } else { (data, path) };
+                Effect::Quarantine { id, from, to }
+            }
+            JEffect::ScanAllow {
+                sha256,
+                signature,
+                before,
+                after,
+            } => {
+                let wire = |entry: AllowEntry| calisto_proto::AllowEntry {
+                    name: entry.name,
+                    from: entry.from,
+                    at: entry.at,
+                };
+                Effect::ScanAllow {
+                    sha256,
+                    signature,
+                    before: before.map(wire),
+                    after: after.map(wire),
+                }
+            }
+            JEffect::ScanPath {
+                path,
+                before,
+                after,
+            } => Effect::ScanPath {
+                path,
+                before,
+                after,
+            },
         }
     }
 
@@ -319,6 +406,65 @@ impl JEffect {
                 on,
                 reversed: !reversed,
             },
+            JEffect::Quarantine {
+                id,
+                path,
+                data,
+                sha256,
+                into,
+                held,
+            } => JEffect::Quarantine {
+                id,
+                path,
+                data,
+                sha256,
+                into: !into,
+                held,
+            },
+            JEffect::ScanAllow {
+                sha256,
+                signature,
+                before,
+                after,
+            } => JEffect::ScanAllow {
+                sha256,
+                signature,
+                before: after,
+                after: before,
+            },
+            JEffect::ScanPath {
+                path,
+                before,
+                after,
+            } => JEffect::ScanPath {
+                path,
+                before: after,
+                after: before,
+            },
+        }
+    }
+
+    /// An undo that gives a file back looks for its place again: the folder may have been taken
+    /// meanwhile, and nothing is ever written over a file.
+    pub(crate) fn settled(self) -> JEffect {
+        match self {
+            JEffect::Quarantine {
+                id,
+                path,
+                data,
+                sha256,
+                into: false,
+                held,
+            } => JEffect::Quarantine {
+                path: qstore::restore_target(Path::new(&path))
+                    .map_or(path, |p| p.to_string_lossy().into_owned()),
+                id,
+                data,
+                sha256,
+                into: false,
+                held,
+            },
+            other => other,
         }
     }
 
@@ -337,7 +483,11 @@ impl JEffect {
                 *before = None;
                 *after = None;
             }
-            JEffect::Drift { .. } | JEffect::Known { .. } => {}
+            JEffect::Drift { .. }
+            | JEffect::Known { .. }
+            | JEffect::Quarantine { .. }
+            | JEffect::ScanAllow { .. }
+            | JEffect::ScanPath { .. } => {}
         }
     }
 
@@ -388,6 +538,22 @@ impl JEffect {
                 }
                 KnownUndo::Notify { app, .. } => validate_field(app).is_ok(),
             },
+            JEffect::Quarantine {
+                id, path, sha256, ..
+            } => qstore::is_id(id) && is_hex64(sha256) && plain_path(path),
+            JEffect::ScanAllow {
+                sha256,
+                signature,
+                before,
+                after,
+            } => {
+                is_hex64(sha256)
+                    && valid_signature(signature)
+                    && [before, after]
+                        .iter()
+                        .all(|entry| entry.as_ref().is_none_or(|e| allow_entry_ok(e)))
+            }
+            JEffect::ScanPath { path, .. } => plain_path(path),
         }
     }
 }
@@ -451,6 +617,18 @@ fn plain_entry(entry: &str) -> bool {
         && without_mode(entry) == entry
 }
 
+fn valid_signature(signature: &str) -> bool {
+    (1..=512).contains(&signature.len()) && !signature.chars().any(char::is_control)
+}
+
+fn allow_entry_ok(entry: &AllowEntry) -> bool {
+    is_hex64(&entry.sha256)
+        && valid_signature(&entry.signature)
+        && [&entry.name, &entry.from, &entry.at]
+            .iter()
+            .all(|s| s.len() <= 4096)
+}
+
 fn validate(action: &Action) -> Result<(), Reason> {
     let ok = match action {
         Action::FlatpakEntry {
@@ -497,12 +675,11 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
-        // Shapes are checked by the decoder; the session's scan actions check their targets.
-        Action::QuarantineRestore { .. }
-        | Action::QuarantineMove { .. }
-        | Action::ScanAllowRevoke { .. }
-        | Action::ScanPathAdd { .. }
-        | Action::ScanPathRemove { .. } => true,
+        Action::QuarantineRestore { id, .. } | Action::QuarantineMove { id } => qstore::is_id(id),
+        Action::ScanAllowRevoke { sha256, signature } => {
+            is_hex64(sha256) && valid_signature(signature)
+        }
+        Action::ScanPathAdd { path } | Action::ScanPathRemove { path } => plain_path(path),
     };
     if ok {
         Ok(())
@@ -648,6 +825,36 @@ pub(crate) fn matches(
         } => Ok(portal.id_state(table, id)? == *side.pick(before, after)),
         // The store reverts what is still there and leaves what left the set, so it always holds.
         JEffect::Known { .. } => Ok(true),
+        JEffect::Quarantine {
+            id,
+            path,
+            sha256,
+            into,
+            ..
+        } => qstore::holds(
+            roots,
+            id,
+            Path::new(path),
+            sha256,
+            (side == Side::After) == *into,
+        ),
+        JEffect::ScanAllow {
+            sha256,
+            signature,
+            before,
+            after,
+        } => {
+            let list = load_allow(roots).map_err(|(_, reason)| reason)?;
+            Ok(list.matches(sha256, signature) == side.pick(before, after).is_some())
+        }
+        JEffect::ScanPath {
+            path,
+            before,
+            after,
+        } => {
+            let added = peek_added(&roots.scan.paths).contains(&PathBuf::from(path));
+            Ok(added == *side.pick(before, after))
+        }
         JEffect::Drift {
             key, after_acked, ..
         } => {
@@ -665,6 +872,14 @@ pub(crate) fn matches(
             })
         }
     }
+}
+
+/// The exemption list as it is now; an absent file is an empty list.
+fn load_allow(roots: &Roots) -> Result<Allow, Fail> {
+    if !roots.scan.ready() {
+        return Err(refused(Reason::Disabled));
+    }
+    Allow::load(&roots.scan.allow).map_err(|_| failed(Reason::Io))
 }
 
 fn apply(
@@ -719,6 +934,57 @@ fn apply(
                 Side::Before => !*after_acked,
             };
             set_acked(roots, key, item, *index, acked)
+        }
+        JEffect::Quarantine {
+            id,
+            path,
+            sha256,
+            into,
+            held,
+            ..
+        } => qstore::apply(
+            roots,
+            id,
+            Path::new(path),
+            sha256,
+            (side == Side::After) == *into,
+            if *held {
+                RecState::Held
+            } else {
+                RecState::Restored
+            },
+        ),
+        JEffect::ScanAllow {
+            sha256,
+            signature,
+            before,
+            after,
+        } => {
+            let mut list = load_allow(roots).map_err(|(_, reason)| reason)?;
+            match side.pick(before, after) {
+                Some(entry) => {
+                    if !list.add(entry.clone()) {
+                        return Err(Reason::TooLarge);
+                    }
+                }
+                None => {
+                    list.remove(sha256, signature);
+                }
+            }
+            list.save(&roots.scan.allow).map_err(|_| Reason::Io)
+        }
+        JEffect::ScanPath {
+            path,
+            before,
+            after,
+        } => {
+            let path = PathBuf::from(path);
+            let mut added = peek_added(&roots.scan.paths);
+            added.retain(|p| *p != path);
+            if *side.pick(before, after) {
+                added.push(path);
+            }
+            save_added(&roots.scan.paths, &added).map_err(|_| Reason::Io)
         }
         JEffect::Known { undo, on, reversed } => {
             let store = portal.known().ok_or(Reason::InvalidTarget)?;
@@ -795,6 +1061,18 @@ struct DriftSim {
     acks: Vec<String>,
 }
 
+/// The exemption list as it was and as the batch has left it so far.
+struct AllowSim {
+    before: Allow,
+    now: Allow,
+}
+
+/// The added watched folders, likewise.
+struct PathSim {
+    before: Vec<PathBuf>,
+    now: Vec<PathBuf>,
+}
+
 struct Plan {
     effects: Vec<JEffect>,
     warnings: Vec<Warning>,
@@ -804,6 +1082,12 @@ struct Plan {
 struct Planner<'a> {
     roots: &'a Roots,
     portal: &'a dyn PortalStore,
+    now: &'a str,
+    quarantine_effects: Vec<JEffect>,
+    /// Quarantine ids a batch touched: one change each.
+    quarantine_ids: BTreeSet<String>,
+    allow: Option<AllowSim>,
+    scan_paths: Option<PathSim>,
     files: Vec<FileDoc>,
     grants: BTreeMap<(String, String), Grants>,
     drift: Option<DriftSim>,
@@ -817,10 +1101,15 @@ struct Planner<'a> {
 }
 
 impl<'a> Planner<'a> {
-    fn new(roots: &'a Roots, portal: &'a dyn PortalStore) -> Self {
+    fn new(roots: &'a Roots, portal: &'a dyn PortalStore, now: &'a str) -> Self {
         Planner {
             roots,
             portal,
+            now,
+            quarantine_effects: Vec::new(),
+            quarantine_ids: BTreeSet::new(),
+            allow: None,
+            scan_paths: None,
             files: Vec::new(),
             grants: BTreeMap::new(),
             drift: None,
@@ -911,6 +1200,41 @@ impl<'a> Planner<'a> {
             return Err(refused(Reason::InvalidTarget));
         }
         Ok(store.peek(action))
+    }
+
+    /// The antivirus actions need their directories; `id` may be touched once per batch.
+    fn scan_ready(&mut self, id: Option<&str>) -> Result<(), Fail> {
+        if !self.roots.scan.ready() {
+            return Err(refused(Reason::Disabled));
+        }
+        match id {
+            Some(id) if !self.quarantine_ids.insert(id.to_owned()) => {
+                Err(refused(Reason::InvalidTarget))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn allow_sim(&mut self) -> Result<&mut AllowSim, Fail> {
+        if self.allow.is_none() {
+            let list = load_allow(self.roots)?;
+            self.allow = Some(AllowSim {
+                before: list.clone(),
+                now: list,
+            });
+        }
+        self.allow.as_mut().ok_or(failed(Reason::Io))
+    }
+
+    fn path_sim(&mut self) -> &mut PathSim {
+        let file = &self.roots.scan.paths;
+        self.scan_paths.get_or_insert_with(|| {
+            let list = peek_added(file);
+            PathSim {
+                before: list.clone(),
+                now: list,
+            }
+        })
     }
 
     fn drift(&mut self) -> &mut DriftSim {
@@ -1027,12 +1351,48 @@ impl<'a> Planner<'a> {
                     grant.1 = None;
                 }
             }
-            // F8 actions: wired in C5.
-            Action::QuarantineRestore { .. }
-            | Action::QuarantineMove { .. }
-            | Action::ScanAllowRevoke { .. }
-            | Action::ScanPathAdd { .. }
-            | Action::ScanPathRemove { .. } => return Err(refused(Reason::Disabled)),
+            Action::QuarantineRestore { id, allow } => {
+                self.scan_ready(Some(id))?;
+                let (effect, entry) = qstore::plan_restore(self.roots, id, *allow, self.now)?;
+                self.quarantine_effects.push(effect);
+                if let Some(entry) = entry {
+                    if !self.allow_sim()?.now.add(entry) {
+                        return Err(refused(Reason::TooLarge));
+                    }
+                }
+            }
+            Action::QuarantineMove { id } => {
+                self.scan_ready(Some(id))?;
+                let effect = qstore::plan_move_held(self.roots, id)?;
+                self.quarantine_effects.push(effect);
+            }
+            Action::ScanAllowRevoke { sha256, signature } => {
+                self.scan_ready(None)?;
+                self.allow_sim()?.now.remove(sha256, signature);
+            }
+            Action::ScanPathAdd { path } => {
+                self.scan_ready(None)?;
+                let path = PathBuf::from(path);
+                if !valid_watch(&path, &self.roots.scan.home) {
+                    return Err(refused(Reason::InvalidTarget));
+                }
+                let sim = self.path_sim();
+                if !sim.now.contains(&path) {
+                    if sim.now.len() >= MAX_ADDED {
+                        return Err(refused(Reason::TooLarge));
+                    }
+                    sim.now.push(path);
+                }
+            }
+            Action::ScanPathRemove { path } => {
+                self.scan_ready(None)?;
+                let path = PathBuf::from(path);
+                let sim = self.path_sim();
+                let Some(index) = sim.now.iter().position(|p| *p == path) else {
+                    return Err(refused(Reason::InvalidTarget));
+                };
+                sim.now.remove(index);
+            }
             Action::DriftAck { key } => {
                 let sim = self.drift();
                 if sim.acks.iter().any(|k| k == key) {
@@ -1145,6 +1505,49 @@ impl<'a> Planner<'a> {
         }
         effects.extend(self.drift_effects);
         effects.extend(self.known_effects);
+        effects.extend(self.quarantine_effects);
+        if let Some(sim) = self.allow {
+            for entry in sim.before.entries() {
+                if !sim.now.matches(&entry.sha256, &entry.signature) {
+                    effects.push(JEffect::ScanAllow {
+                        sha256: entry.sha256.clone(),
+                        signature: entry.signature.clone(),
+                        before: Some(entry.clone()),
+                        after: None,
+                    });
+                }
+            }
+            for entry in sim.now.entries() {
+                if !sim.before.matches(&entry.sha256, &entry.signature) {
+                    effects.push(JEffect::ScanAllow {
+                        sha256: entry.sha256.clone(),
+                        signature: entry.signature.clone(),
+                        before: None,
+                        after: Some(entry.clone()),
+                    });
+                }
+            }
+        }
+        if let Some(sim) = self.scan_paths {
+            let changes = sim
+                .before
+                .iter()
+                .filter(|p| !sim.now.contains(p))
+                .map(|p| (p, true, false))
+                .chain(
+                    sim.now
+                        .iter()
+                        .filter(|p| !sim.before.contains(p))
+                        .map(|p| (p, false, true)),
+                );
+            for (path, before, after) in changes {
+                effects.push(JEffect::ScanPath {
+                    path: path.to_string_lossy().into_owned(),
+                    before,
+                    after,
+                });
+            }
+        }
         let portal_effects = effects
             .iter()
             .filter(|e| matches!(e, JEffect::Portal { .. } | JEffect::PortalId { .. }))
@@ -1163,8 +1566,13 @@ impl<'a> Planner<'a> {
     }
 }
 
-fn plan(actions: &[Action], roots: &Roots, portal: &dyn PortalStore) -> Result<Plan, Fail> {
-    let mut planner = Planner::new(roots, portal);
+fn plan(
+    actions: &[Action],
+    roots: &Roots,
+    portal: &dyn PortalStore,
+    now: &str,
+) -> Result<Plan, Fail> {
+    let mut planner = Planner::new(roots, portal, now);
     for action in actions {
         planner.step(action)?;
     }
@@ -1187,7 +1595,7 @@ pub fn run(
     if actions.len() > MAX_ACTIONS || actions.iter().any(|a| validate(a).is_err()) {
         return ActionResult::failure(ResultStatus::Refused, Reason::InvalidTarget, dry_run);
     }
-    let mut planned = plan(actions, roots, portal);
+    let mut planned = plan(actions, roots, portal, now);
     if let Ok(first) = &planned {
         let probe = Record::new(now, None, actions.to_vec(), first.effects.clone());
         if let Err((status, reason)) = journal::check_size(&probe) {
@@ -1202,7 +1610,7 @@ pub fn run(
     } else {
         match journal::lock(roots) {
             Ok(file) => {
-                planned = plan(actions, roots, portal);
+                planned = plan(actions, roots, portal, now);
                 Some(file)
             }
             Err((status, reason)) => return ActionResult::failure(status, reason, false),
@@ -1404,6 +1812,12 @@ pub(crate) mod support {
                 installations: vec![dir.0.join("system"), dir.0.join("user")],
                 journal: dir.0.join("state/journal"),
                 drift_state: dir.0.join("state/drift.json"),
+                scan: ScanRoots {
+                    home: dir.0.join("home"),
+                    quarantine: dir.0.join("data/quarantine"),
+                    allow: dir.0.join("state/scan/allow.json"),
+                    paths: dir.0.join("state/scan/paths.json"),
+                },
                 enabled: true,
             };
             std::fs::create_dir_all(&roots.overrides).unwrap();

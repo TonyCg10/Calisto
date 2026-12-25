@@ -1,5 +1,6 @@
 //! Spanish words of the notifications: the only place the session service holds user-facing text.
 
+use calisto_core::qstore::HeldKind;
 use calisto_proto::DriftKind;
 
 pub(crate) const APP_NAME: &str = "Calisto";
@@ -59,3 +60,52 @@ pub(crate) fn destinations_body(names: &[String], sites: usize) -> String {
         [a, b, ..] => format!("{a}, {b} y {} más", sites.saturating_sub(2)),
     }
 }
+
+/// The action of a notice about an area (preview section 4, «Ver en Barita»).
+pub(crate) const VIEW_IN_BARITA: &str = "Ver en Barita";
+
+/// The detection notice (preview section 4, «Aviso de una detección»).
+pub(crate) fn quarantined_summary(name: &str) -> String {
+    format!("{name} está en cuarentena")
+}
+
+pub(crate) fn quarantined_body(signature: &str, folder: &str) -> String {
+    format!(
+        "ClamAV reconoce en él «{signature}». Calisto lo ha movido de {folder}; no se ha borrado."
+    )
+}
+
+/// A detection that was not moved. The preview has no such notice: the words follow its tone, and
+/// «sigue en marcha» and «Mover a cuarentena» are the ones spec 6 and the plan name.
+pub(crate) fn held_summary(name: &str) -> String {
+    format!("{name} no se ha movido")
+}
+
+pub(crate) fn held_body(signature: &str, kind: HeldKind) -> String {
+    let why = match kind {
+        HeldKind::Running => {
+            "Sigue en marcha y Calisto no lo ha movido. Puedes usar «Mover a cuarentena» en Barita."
+        }
+        HeldKind::Startup => {
+            "Arranca con tu sesión y Calisto no lo ha movido. Puedes usar «Mover a cuarentena» en Barita."
+        }
+        HeldKind::ActionsOff => "Los cambios de Calisto están apagados y no lo ha movido.",
+        HeldKind::Unsafe => "No es un archivo que Calisto mueva por su cuenta. Sigue donde estaba.",
+    };
+    format!("ClamAV reconoce en él «{signature}». {why}")
+}
+
+pub(crate) fn failed_summary(name: &str) -> String {
+    format!("No se ha podido mover {name}")
+}
+
+pub(crate) fn failed_body(signature: &str, folder: &str) -> String {
+    format!(
+        "ClamAV reconoce en él «{signature}». Sigue en {folder}. Puedes intentarlo desde Barita."
+    )
+}
+
+/// After five detection notices in a minute the rest wait in Barita.
+pub(crate) const MORE_DETECTIONS_SUMMARY: &str = "Más archivos detectados";
+pub(crate) const MORE_DETECTIONS_BODY: &str =
+    "Calisto ha detectado más archivos. Míralos en Barita.";

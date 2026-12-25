@@ -8,8 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
 use calisto_core::{
-    Config, IdState, KnownStore, PortalStore, Roots, Stored, read_state, rfc3339, run_actions,
-    undo_journal,
+    Config, IdState, KnownStore, PortalStore, Roots, ScanRoots, Stored, read_state, rfc3339,
+    run_actions, undo_journal,
 };
 use calisto_proto::{ActionResult, DriftItem, Message, Reason, Request, ResultStatus};
 use zbus::blocking::Connection;
@@ -22,7 +22,7 @@ use crate::sources::flatpak_apps::collect_flatpak_items;
 use crate::sources::portal;
 
 /// The kill switch: its existence turns Calisto off.
-const KILL_SWITCH: &str = "/etc/calisto/disabled";
+pub(crate) const KILL_SWITCH: &str = "/etc/calisto/disabled";
 
 /// An `act` or `undo` waiting for the worker, and where its answer goes.
 pub(crate) struct Job {
@@ -43,8 +43,27 @@ pub fn user_roots(state_dir: &Path, enabled: bool) -> Option<Roots> {
         installations: layout.installations,
         journal: state_dir.join("journal"),
         drift_state: state_dir.join("drift.json"),
+        scan: scan_roots(state_dir),
         enabled,
     })
+}
+
+/// The antivirus directories: the quarantine under the data home, the lists beside the scan state.
+/// Without `HOME` or a data home the paths stay empty and the antivirus actions are refused.
+fn scan_roots(state_dir: &Path) -> ScanRoots {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute());
+    let data = crate::xdg_dir("XDG_DATA_HOME", ".local/share");
+    match (home, data) {
+        (Some(home), Some(data)) => ScanRoots {
+            home,
+            quarantine: data.join("calisto/quarantine"),
+            allow: state_dir.join("scan/allow.json"),
+            paths: state_dir.join("scan/paths.json"),
+        },
+        _ => ScanRoots::default(),
+    }
 }
 
 /// What the worker acts on: the directories, the permission store and the switches.
@@ -220,6 +239,9 @@ fn refresh(backend: &ActionsBackend, publisher: &Publisher) {
         &roots.overrides,
     ));
     publisher.publish(&calisto_core::list_journal(roots));
+    if roots.scan.ready() {
+        publisher.publish(&crate::sources::quarantine::area_items(roots));
+    }
     if let Stored::Found(drift) = read_state::<Vec<DriftItem>>(&roots.drift_state) {
         publisher.publish(&drift);
     }
@@ -525,6 +547,7 @@ mod tests {
                 installations: Vec::new(),
                 journal: state.join("journal"),
                 drift_state: state.join("drift.json"),
+                scan: calisto_core::ScanRoots::default(),
                 enabled: true,
             },
             Arc::new(MapPortal(StdMutex::new(Grants::new()))),
@@ -644,5 +667,134 @@ mod tests {
         assert_eq!(result.status, ResultStatus::Refused);
         assert_eq!(result.reason, Some(Reason::Disabled));
         assert!(!tmp.path().join("overrides").exists());
+    }
+
+    /// A service whose actions reach a quarantine under `tmp`, with one file already quarantined.
+    fn quarantine_service(
+        tmp: &TempDir,
+        kill: &str,
+    ) -> (Service, Roots, String, std::path::PathBuf) {
+        let state = tmp.path().join("state");
+        let roots = Roots {
+            overrides: tmp.path().join("overrides"),
+            installations: Vec::new(),
+            journal: state.join("journal"),
+            drift_state: state.join("drift.json"),
+            scan: calisto_core::ScanRoots {
+                home: tmp.path().join("home"),
+                quarantine: tmp.path().join("data/calisto/quarantine"),
+                allow: state.join("scan/allow.json"),
+                paths: state.join("scan/paths.json"),
+            },
+            enabled: true,
+        };
+        let dir = tmp.path().join("home/Descargas");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("eicar.com");
+        std::fs::write(&path, b"virus: a stand-in").expect("file");
+        let file = std::fs::File::open(&path).expect("open");
+        let filed = calisto_core::qstore::intake(
+            &roots,
+            &calisto_core::qstore::Found {
+                file: &file,
+                path: &path,
+                shown: &path,
+                signature: "Test.Sig",
+                how: calisto_proto::ScanKind::Arrival,
+                held: false,
+                engine: None,
+            },
+            "2026-12-25T10:00:00Z",
+        );
+        let calisto_core::qstore::Intake::Quarantined(id) = filed else {
+            panic!("not quarantined: {filed:?}")
+        };
+        let backend = ActionsBackend::new(
+            roots.clone(),
+            Arc::new(MapPortal(StdMutex::new(Grants::new()))),
+            tmp.path().join(kill),
+        );
+        let idle =
+            |area| ScriptedSource::boxed(area, |ctx| ctx.publisher.publish::<JournalItem>(&[]));
+        let service = Service::start_with(
+            &tmp.path().join("s.sock"),
+            vec![idle(Area::Journal)],
+            &Config::default(),
+            &state,
+            Some(backend),
+        )
+        .expect("service");
+        (service, roots, id, path)
+    }
+
+    fn restore(id: &str) -> Request {
+        Request::Act {
+            dry_run: false,
+            actions: vec![Action::QuarantineRestore {
+                id: id.to_owned(),
+                allow: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn v4_a_restore_goes_through_act_and_undo_quarantines_again() {
+        let tmp = TempDir::new("v4-restore");
+        let (service, roots, id, path) = quarantine_service(&tmp, "no-kill");
+        assert!(!path.exists());
+        let Message::Result(result) = ask_at(&service, 4, restore(&id)) else {
+            panic!("result")
+        };
+        assert_eq!(result.status, ResultStatus::Applied, "{result:?}");
+        assert_eq!(std::fs::read(&path).expect("back"), b"virus: a stand-in");
+        let undo = result.undo_id.expect("undo id");
+        let Message::Result(undone) = ask_at(&service, 4, Request::Undo { id: undo }) else {
+            panic!("result")
+        };
+        assert_eq!(undone.status, ResultStatus::Applied, "{undone:?}");
+        assert!(!path.exists());
+        assert!(roots.scan.quarantine.join(&id).join("data").exists());
+    }
+
+    #[test]
+    fn v4_the_kill_switch_stops_the_five_actions_and_the_file_stays_in_quarantine() {
+        let tmp = TempDir::new("v4-kill");
+        std::fs::write(tmp.path().join("kill"), b"").expect("kill switch");
+        let (service, roots, id, path) = quarantine_service(&tmp, "kill");
+        let five = [
+            Action::QuarantineRestore {
+                id: id.clone(),
+                allow: true,
+            },
+            Action::QuarantineMove { id: id.clone() },
+            Action::ScanAllowRevoke {
+                sha256: "0".repeat(64),
+                signature: "Test.Sig".to_owned(),
+            },
+            Action::ScanPathAdd {
+                path: tmp.path().join("home").to_string_lossy().into_owned(),
+            },
+            Action::ScanPathRemove {
+                path: tmp.path().join("home").to_string_lossy().into_owned(),
+            },
+        ];
+        for action in five {
+            let Message::Result(result) = ask_at(
+                &service,
+                4,
+                Request::Act {
+                    dry_run: false,
+                    actions: vec![action],
+                },
+            ) else {
+                panic!("result")
+            };
+            assert_eq!(
+                (result.status, result.reason),
+                (ResultStatus::Refused, Some(Reason::Disabled))
+            );
+        }
+        assert!(!path.exists());
+        assert!(roots.scan.quarantine.join(&id).join("data").exists());
     }
 }

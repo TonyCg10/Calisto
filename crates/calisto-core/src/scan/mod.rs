@@ -2,6 +2,7 @@
 
 pub mod allow;
 pub mod partial;
+pub mod paths;
 pub mod quiet;
 pub mod targets;
 pub mod verdict;

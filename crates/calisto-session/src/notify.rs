@@ -32,6 +32,8 @@ pub(crate) struct Notice {
     pub(crate) body: String,
     /// The `connections` key a `Ver` action opens in Barita; none for notices without one.
     pub(crate) app: Option<String>,
+    /// The area a `Ver` action opens in Barita (`quarantine`), told in the `x-calisto-area` hint.
+    pub(crate) area: Option<&'static str>,
 }
 
 /// What is kept between runs: the areas whose first population has passed, and the keys noticed.
@@ -56,6 +58,7 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
                 summary: copy::ADVISORY_SUMMARY.to_owned(),
                 body: copy::advisory_body(&finding.package, &finding.installed, &fixed),
                 app: None,
+                area: None,
             })
         }
         Area::Drift => {
@@ -64,6 +67,7 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::drift_body(drift.kind, &drift.subject),
                 app: None,
+                area: None,
             })
         }
         _ => None,
@@ -186,6 +190,7 @@ impl Noticer {
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::collapsed_body(u32::try_from(rest).unwrap_or(u32::MAX)),
                 app: None,
+                area: None,
             });
             self.held = 0;
             fresh
@@ -289,6 +294,7 @@ impl DestinationNoticer {
                 summary: copy::destinations_title(&held.name, sites),
                 body: copy::destinations_body(&first, sites),
                 app: Some(app.clone()),
+                area: None,
             });
             held.labels.clear();
             held.last_sent = Some(now);
@@ -331,6 +337,13 @@ impl Bus {
             // The action's id is `view`; the shell that shows the notice opens Barita on `x-calisto-app`.
             actions.extend(["view", copy::VIEW_ACTION]);
             hints.insert("x-calisto-app", Variant::from(app.as_str()));
+        }
+        if let Some(area) = notice.area {
+            // Same action, for a notice about an area and not an application.
+            if actions.is_empty() {
+                actions.extend(["view", copy::VIEW_IN_BARITA]);
+            }
+            hints.insert("x-calisto-area", Variant::from(area));
         }
         let result = connection.call_method(
             Some(BUS_NAME),

@@ -3,6 +3,7 @@
 pub mod clamd_conf;
 pub mod engine;
 pub mod jobs;
+pub mod move_;
 pub mod places;
 pub mod quiet;
 pub mod sigs;

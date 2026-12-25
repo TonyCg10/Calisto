@@ -9,8 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use calisto_core::scan::{DirEntry, Kind, Meta, Place, Process, Target, TargetFs};
-use calisto_core::{Stored, read_state, write_state};
-use serde::{Deserialize, Serialize};
+
+pub use calisto_core::scan::paths::{MAX_ADDED, load_added, save_added, valid_watch};
 
 use super::engine::open_target;
 
@@ -23,8 +23,6 @@ const MAX_WANTS_DIRS: usize = 64;
 const MAX_UNITS: usize = 4096;
 const UNIT_BYTES: u64 = 64 * 1024;
 const USER_DIRS_BYTES: u64 = 16 * 1024;
-/// Folders a person may add.
-pub const MAX_ADDED: usize = 256;
 const CACHE_TAG: &str = "CACHEDIR.TAG";
 
 /// The folders Calisto knows by name, and its state directory.
@@ -115,50 +113,6 @@ pub fn parse_user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
         let (name, value) = line.trim().split_once('=')?;
         (name.trim() == key).then(|| user_dir_value(value, home))?
     })
-}
-
-/// A watched folder is a real directory under the home: not a symlink, and no link on the way out of it.
-#[must_use]
-pub fn valid_watch(path: &Path, home: &Path) -> bool {
-    if !path.is_absolute() || !fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir()) {
-        return false;
-    }
-    match (fs::canonicalize(path), fs::canonicalize(home)) {
-        (Ok(real), Ok(real_home)) => real != real_home && real.starts_with(real_home),
-        _ => false,
-    }
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-struct AddedFile {
-    paths: Vec<String>,
-}
-
-/// The folders added by the person (`scan/paths.json`); an unreadable file is set aside and counts as none.
-#[must_use]
-pub fn load_added(file: &Path) -> Vec<PathBuf> {
-    match read_state::<AddedFile>(file) {
-        Stored::Found(found) => found
-            .paths
-            .into_iter()
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .take(MAX_ADDED)
-            .collect(),
-        Stored::Missing | Stored::SetAside(_) => Vec::new(),
-    }
-}
-
-/// # Errors
-/// The file cannot be written.
-pub fn save_added(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
-    let paths = paths
-        .iter()
-        .take(MAX_ADDED)
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    write_state(file, &AddedFile { paths })
 }
 
 struct Frame {

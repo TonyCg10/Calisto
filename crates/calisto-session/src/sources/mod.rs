@@ -4,8 +4,15 @@ use calisto_core::Config;
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
+use std::path::PathBuf;
 
 use crate::Source;
+use crate::actions::{KILL_SWITCH, user_roots};
+use crate::notify::Bus;
+use crate::scan::jobs::{CountOnly, Jobs, OnFound};
+use crate::scan::move_::Quarantiner;
 
 pub mod advisories;
 pub mod calistod;
@@ -17,6 +24,7 @@ pub mod journal;
 pub mod listeners;
 pub mod overview;
 pub mod portal;
+pub mod quarantine;
 pub mod reviews;
 pub mod scans;
 pub mod sensors;
@@ -48,7 +56,10 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
     // reviews:     foreign packages against the AUR approval record
     // connections, destinations: calistod's raw destinations, named and marked
     // scans:       the antivirus engine, watched folders, jobs and history
+    // quarantine:  files moved by the antivirus, held detections, exemptions
     // overview:    folds the others; added last
+    let filed = Arc::new(AtomicU64::new(0));
+    let found = detection_seam(config, &filed);
     vec![
         Box::new(flatpak::PermissionsSource),
         Box::new(flatpak_apps::FlatpakAppsSource),
@@ -64,9 +75,31 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(connections::DestinationsSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
-        Box::new(scans::ScansSource::system(config)),
+        Box::new(scans::ScansSource::with_found(
+            Jobs::new(config.antivirus.enabled),
+            found,
+        )),
+        Box::new(quarantine::QuarantineSource::new(filed)),
         Box::new(overview::OverviewSource),
     ]
+}
+
+/// What happens to a detection: the quarantine files it. Without a home or data directory nothing can
+/// be moved or written, and detections are only counted.
+fn detection_seam(config: &Config, filed: &Arc<AtomicU64>) -> Box<dyn OnFound> {
+    let roots = crate::state_dir()
+        .and_then(|dir| user_roots(&dir, config.actions.enabled))
+        .filter(|roots| roots.scan.ready());
+    match roots {
+        Some(roots) => Box::new(Quarantiner::new(
+            roots,
+            PathBuf::from(KILL_SWITCH),
+            config.antivirus.notify,
+            Box::new(Bus::new()),
+            Arc::clone(filed),
+        )),
+        None => Box::new(CountOnly),
+    }
 }
 
 #[cfg(test)]

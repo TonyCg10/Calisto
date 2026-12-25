@@ -137,6 +137,22 @@ fn write_record(roots: &Roots, record: &Record, n: u64) -> Result<(), Fail> {
     write_atomic_mode(&record_path(roots, n), &bytes, FILE_MODE).map_err(|_| failed(Reason::Io))
 }
 
+/// Writes the record under the next id and says which. The caller holds the lock and runs the effects
+/// itself, then `forget`s the record if nothing changed (the automatic quarantine move does this).
+pub(crate) fn begin(roots: &Roots, record: &mut Record) -> Result<u64, Fail> {
+    let next = numbers(roots).map_err(failed)?.last().map_or(1, |n| n + 1);
+    record.id = id_of(next);
+    write_record(roots, record, next)?;
+    Ok(next)
+}
+
+/// Removes a record whose change did not happen.
+pub(crate) fn forget(roots: &Roots, id: &str) {
+    if let Some(n) = parse_id(id) {
+        let _ = std::fs::remove_file(record_path(roots, n));
+    }
+}
+
 /// Writes the record under the next id, then runs its effects. Any failure puts back what was
 /// written, removes the record and says why.
 pub(crate) fn commit(
@@ -144,9 +160,7 @@ pub(crate) fn commit(
     portal: &dyn PortalStore,
     record: &mut Record,
 ) -> Result<(), Fail> {
-    let next = numbers(roots).map_err(failed)?.last().map_or(1, |n| n + 1);
-    record.id = id_of(next);
-    write_record(roots, record, next)?;
+    let next = begin(roots, record)?;
     if let Err(stopped) = execute(&record.effects, Side::After, roots, portal) {
         if stopped.complete {
             let _ = std::fs::remove_file(record_path(roots, next));
@@ -224,7 +238,8 @@ pub fn list(roots: &Roots) -> Vec<JournalItem> {
 }
 
 /// Ids `undo --all` walks: applied records that keep their bytes and are not themselves an undo,
-/// newest first. Undoing an undo would put a change back.
+/// newest first. Undoing an undo would put a change back. A record that moved a file into or out of
+/// quarantine is left out: giving a virus back is one named file at a time (`quarantine restore`).
 #[must_use]
 pub fn undoable_originals(roots: &Roots) -> Vec<String> {
     let all = numbers(roots).unwrap_or_default();
@@ -234,6 +249,11 @@ pub fn undoable_originals(roots: &Roots) -> Vec<String> {
         .rev()
         .filter_map(|&n| read_record(roots, n))
         .filter(|r| r.retained && r.state == JournalState::Applied && r.undo_of.is_none())
+        .filter(|r| {
+            !r.effects
+                .iter()
+                .any(|e| matches!(e, JEffect::Quarantine { .. }))
+        })
         .map(|r| r.id)
         .collect()
 }
@@ -297,7 +317,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
         .effects
         .iter()
         .rev()
-        .map(JEffect::swapped)
+        .map(|effect| effect.swapped().settled())
         .collect();
     let mut record = Record::new(
         now,

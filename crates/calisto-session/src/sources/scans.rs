@@ -50,6 +50,7 @@ impl LateNotice for BusLate {
             summary: copy::late_summary(days),
             body: copy::LATE_BODY.to_owned(),
             app: None,
+            area: None,
         });
     }
 }
@@ -63,7 +64,7 @@ pub struct ScansSource {
 
 impl ScansSource {
     /// The real service: logind and UPower for the quiet conditions, the sandboxed `clamd`, the
-    /// notification bus. Detections are only counted until the quarantine is wired in with `with_found`.
+    /// notification bus. Detections are only counted; `sources()` files them with `with_found`.
     #[must_use]
     pub fn system(config: &Config) -> ScansSource {
         ScansSource::with_found(Jobs::new(config.antivirus.enabled), Box::new(CountOnly))

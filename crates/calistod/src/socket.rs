@@ -411,10 +411,12 @@ fn serve(
             subscribe(stream, tx, areas, app);
             return;
         }
-        Request::Act { .. } | Request::Undo { .. } => Some(Message::Error(ProtocolError::new(
-            ErrorCode::InvalidRequest,
-            "calistod serves no actions",
-        ))),
+        Request::Act { .. } | Request::Undo { .. } | Request::Scan { .. } | Request::ScanStop => {
+            Some(Message::Error(ProtocolError::new(
+                ErrorCode::InvalidRequest,
+                "calistod serves no actions",
+            )))
+        }
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(

@@ -594,6 +594,7 @@ mod tests {
                 installations: Vec::new(),
                 journal: state.join("journal"),
                 drift_state: state.join("drift.json"),
+                scan: calisto_core::ScanRoots::default(),
                 enabled: true,
             };
             ActionsBackend::new(roots, Arc::new(NoPortal), tmp.path().join("kill"))
