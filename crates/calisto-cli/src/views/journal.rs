@@ -51,6 +51,7 @@ mod tests {
             summary: vec![JournalSummary {
                 kind: ActionKind::FlatpakReset,
                 app: Some("com.example.Chat".to_owned()),
+                unit: None,
             }],
             state: JournalState::Applied,
             undoable: true,

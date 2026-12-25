@@ -57,6 +57,10 @@ mod tests {
             listens: vec![],
             listens_more: 0,
             protected: false,
+            protected_by: None,
+            protected_by_more: 0,
+            triggered_by: None,
+            triggered_by_more: 0,
         }
     }
 

@@ -192,11 +192,23 @@ fn summary(action: &Action) -> JournalSummary {
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
-        Action::DriftAck { .. } => None,
+        Action::DriftAck { .. }
+        | Action::UnitDisable { .. }
+        | Action::UnitMask { .. }
+        | Action::UnitStop { .. } => None,
+    };
+    let unit = match action {
+        Action::UnitDisable { scope, unit }
+        | Action::UnitMask { scope, unit }
+        | Action::UnitStop { scope, unit } => {
+            Some(format!("{}:{unit}", crate::units::scope_word(*scope)))
+        }
+        _ => None,
     };
     JournalSummary {
         kind: action.kind(),
         app,
+        unit,
     }
 }
 
@@ -318,6 +330,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
         reason: None,
         warnings: Vec::new(),
         effects: record.effects.iter().flat_map(JEffect::wire).collect(),
+        protected_by: Vec::new(),
     }
 }
 
@@ -390,11 +403,13 @@ mod tests {
             vec![
                 JournalSummary {
                     kind: ActionKind::FlatpakEnv,
-                    app: Some(CHAT.to_owned())
+                    app: Some(CHAT.to_owned()),
+                    unit: None,
                 },
                 JournalSummary {
                     kind: ActionKind::PortalDelete,
-                    app: Some(CHAT.to_owned())
+                    app: Some(CHAT.to_owned()),
+                    unit: None,
                 },
             ]
         );

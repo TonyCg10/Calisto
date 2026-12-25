@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_SUBSCRIBE_AREAS,
-    ProtocolError, SUPPORTED_VERSIONS,
+    ProtocolError, SUPPORTED_VERSIONS, valid_unit_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,6 +123,13 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
         {
             return Err(invalid("destination_ack takes one to 64 keys"));
         }
+        if let Action::UnitDisable { unit, .. }
+        | Action::UnitMask { unit, .. }
+        | Action::UnitStop { unit, .. } = action
+            && !valid_unit_name(unit)
+        {
+            return Err(invalid("not a valid unit name"));
+        }
     }
     Ok(())
 }
@@ -212,7 +219,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
     }
 
     #[test]

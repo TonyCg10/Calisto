@@ -497,6 +497,8 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
+        // F6 C3
+        Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. } => false,
     };
     if ok {
         Ok(())
@@ -1058,6 +1060,10 @@ impl<'a> Planner<'a> {
                     });
                 }
             }
+            // F6 C3
+            Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. } => {
+                return Err(refused(Reason::InvalidTarget));
+            }
         }
         Ok(())
     }
@@ -1208,6 +1214,7 @@ pub fn run(
             reason: None,
             warnings: Vec::new(),
             effects: Vec::new(),
+            protected_by: Vec::new(),
         };
     }
     let wire: Vec<Effect> = effects.iter().flat_map(JEffect::wire).collect();
@@ -1223,6 +1230,7 @@ pub fn run(
             reason: None,
             warnings,
             effects: wire,
+            protected_by: Vec::new(),
         };
     }
     if let Err((status, reason)) = journal::commit(roots, portal, &mut record) {
@@ -1236,6 +1244,7 @@ pub fn run(
         reason: None,
         warnings,
         effects: wire,
+        protected_by: Vec::new(),
     }
 }
 

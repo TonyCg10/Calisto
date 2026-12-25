@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v3: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v4: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -13,7 +13,8 @@ mod net_item;
 mod text;
 
 pub use action::{
-    Action, ActionKind, ActionResult, Effect, EntryState, Reason, ResultStatus, Warning,
+    Action, ActionKind, ActionResult, Effect, EntryState, Reason, ResultStatus, UnitOp,
+    UnitStateWire, Warning, valid_unit_name,
 };
 pub use app::{AppKind, AppRef};
 pub use area::Area;
@@ -38,8 +39,8 @@ pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3];
-pub const LATEST_VERSION: u32 = 3;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4];
+pub const LATEST_VERSION: u32 = 4;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Keys in one `destination_ack`.
@@ -73,6 +74,10 @@ mod fixture_tests {
 
     fn fixture_dir_v3() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v3")
+    }
+
+    fn fixture_dir_v4() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v4")
     }
 
     fn typed_round_trip(area: Area, item: &Value) {
@@ -109,6 +114,99 @@ mod fixture_tests {
     #[test]
     fn v3_fixtures_round_trip() {
         assert_eq!(round_trip_dir(&fixture_dir_v3()), 7);
+    }
+
+    #[test]
+    fn v4_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v4()), 6);
+    }
+
+    #[test]
+    fn valid_unit_name_table() {
+        for ok in [
+            "avahi-daemon.service",
+            "getty@tty1.service",
+            "dbus-org.freedesktop.login1.service",
+            "avahi-daemon.socket",
+            "fstrim.timer",
+        ] {
+            assert!(valid_unit_name(ok), "{ok}");
+        }
+        let long = format!("{}.service", "a".repeat(249));
+        assert_eq!(long.len(), 257);
+        let max = format!("{}.service", "a".repeat(248));
+        assert!(valid_unit_name(&max));
+        for bad in [
+            "",
+            "a/b.service",
+            "../x.service",
+            "x.mount",
+            "foo@.service",
+            "a\u{0}.service",
+            "a b.service",
+            "x.service.d",
+            &long,
+        ] {
+            assert!(!valid_unit_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn v4_unit_actions_need_v4_and_a_valid_name() {
+        let line = |version: u32, unit: &str| {
+            format!(
+                r#"{{"version":{version},"request":{{"type":"act","dry_run":true,"actions":[{{"kind":"unit_stop","scope":"system","unit":"{unit}"}}]}}}}"#
+            )
+        };
+        assert!(decode_request(line(4, "a.service").as_bytes()).is_ok());
+        for (version, unit) in [
+            (3, "a.service"),
+            (2, "a.service"),
+            (4, "a/b.service"),
+            (4, "x.mount"),
+        ] {
+            assert_eq!(
+                decode_request(line(version, unit).as_bytes())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRequest,
+                "{version} {unit}"
+            );
+        }
+    }
+
+    #[test]
+    fn v4_service_fields_are_absent_below_v4() {
+        let text = std::fs::read_to_string(fixture_dir().join("services.jsonl")).unwrap();
+        let line = text.lines().find(|l| l.contains("snapshot")).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: ServiceItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.protected_by, None);
+        assert_eq!(item.triggered_by, None);
+        let wire = serde_json::to_value(&item).unwrap();
+        for field in [
+            "protected_by",
+            "protected_by_more",
+            "triggered_by",
+            "triggered_by_more",
+        ] {
+            assert!(wire.get(field).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn v3_hello_lists_no_unit_action() {
+        assert!(
+            ActionKind::ALL
+                .iter()
+                .filter(|k| k.min_version() <= 3)
+                .all(|k| !matches!(
+                    k,
+                    ActionKind::UnitDisable | ActionKind::UnitMask | ActionKind::UnitStop
+                ))
+        );
     }
 
     #[test]
