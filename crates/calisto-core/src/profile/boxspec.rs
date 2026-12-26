@@ -95,6 +95,41 @@ pub struct BoxSpec {
     pub host_env: Vec<(String, String)>,
     /// `proxy_rules` of the profile.
     pub proxy_rules: Vec<String>,
+    /// An `[appimage]` profile's host tree (`<store>/<name>/current/tree`), bound read-only at `/app`.
+    pub app_tree: Option<PathBuf>,
+    /// The tree opened by the caller at launch: the version cannot change under a running box.
+    pub app_tree_fd: Option<u32>,
+    /// `ARGV0` for an AppImage: the profile's name.
+    pub argv0: Option<String>,
+}
+
+/// Where an AppImage's tree is inside the box.
+pub const APP_DIR: &str = "/app";
+/// Chromium's own sandbox cannot start in the box; Wayland when the Electron knows the hint (F5-B B3).
+pub const ELECTRON_ARGS: [&str; 2] = ["--no-sandbox", "--ozone-platform-hint=auto"];
+
+/// The box's command for an `[appimage]` profile: the tree prefix of the program becomes `/app`, and an
+/// Electron gets [`ELECTRON_ARGS`] right after it, before the profile's own arguments. Other profiles keep
+/// `exec` as it is.
+fn box_command(profile: &Profile, env: &Env) -> (Vec<OsString>, Option<PathBuf>) {
+    let plain = || profile.exec.iter().map(OsString::from).collect();
+    let Some(table) = &profile.appimage else {
+        return (plain(), None);
+    };
+    let tree = super::appimage_tree(&env.data_home, &table.name);
+    let Some((program, args)) = profile.exec.split_first() else {
+        return (plain(), Some(tree));
+    };
+    let Ok(inside) = Path::new(program).strip_prefix(&tree) else {
+        // The validator refuses this; keep the host words rather than guess.
+        return (plain(), Some(tree));
+    };
+    let mut command = vec![Path::new(APP_DIR).join(inside).into_os_string()];
+    if table.electron {
+        command.extend(ELECTRON_ARGS.iter().map(OsString::from));
+    }
+    command.extend(args.iter().map(OsString::from));
+    (command, Some(tree))
 }
 
 fn clean_instance(instance: &str) -> String {
@@ -185,6 +220,7 @@ pub fn box_spec(profile: &Profile, resolved: &ResolvedPaths, env: &Env, instance
     let instance_dir = runtime_dir.join("calisto").join(&instance);
     let proxy_dir = instance_dir.join("proxy");
     let file_chooser = profile.portals.contains(&PortalKey::FileChooser);
+    let (command, app_tree) = box_command(profile, env);
     BoxSpec {
         id: profile.id.clone(),
         network: profile.values.network,
@@ -220,7 +256,10 @@ pub fn box_spec(profile: &Profile, resolved: &ResolvedPaths, env: &Env, instance
         },
         render_nodes: env.render_nodes.clone(),
         pci_roots: env.pci_roots.clone(),
-        command: profile.exec.iter().map(OsString::from).collect(),
+        command,
+        argv0: app_tree.as_ref().map(|_| profile.name.clone()),
+        app_tree,
+        app_tree_fd: None,
         host_env: env.host_env.clone(),
         proxy_rules: proxy_rules(profile),
         runtime_dir,
@@ -281,6 +320,10 @@ impl BoxSpec {
         );
         if self.pulseaudio {
             out.push(("PULSE_SERVER".into(), format!("unix:{rt}/pulse/native")));
+        }
+        if self.app_tree.is_some() {
+            out.push(("APPDIR".into(), APP_DIR.into()));
+            out.extend(self.argv0.clone().map(|a| ("ARGV0".to_owned(), a)));
         }
         out.into_iter()
             .map(|(n, v)| (OsString::from(n), OsString::from(v)))
@@ -388,6 +431,17 @@ impl BoxSpec {
         }
         for path in &self.appearance {
             bind(v, "--ro-bind-try", path, path);
+        }
+        if let Some(tree) = &self.app_tree {
+            let app = OsStr::new(APP_DIR);
+            match self.app_tree_fd {
+                Some(fd) => flag(
+                    v,
+                    "--ro-bind-fd",
+                    &[OsString::from(fd.to_string()).as_os_str(), app],
+                ),
+                None => flag(v, "--ro-bind", &[tree.as_os_str(), app]),
+            }
         }
         let rt = self.runtime_dir.as_path();
         flag(v, "--dir", &[rt.as_os_str()]);
@@ -580,6 +634,56 @@ mod tests {
                 && !text.contains("SSH_AUTH")
         );
         assert!(!text.contains("pulse") && !text.contains("/doc") && !text.contains("resolve"));
+    }
+
+    fn appimage(electron: bool) -> Profile {
+        let mut profile = quiet();
+        let tree = "/home/me/.local/share/calisto/appimages/x/current/tree";
+        profile.exec = vec![format!("{tree}/AppRun"), "--flag".into()];
+        profile.appimage = Some(crate::profile::AppimageTable {
+            name: "x".into(),
+            electron,
+        });
+        profile
+    }
+
+    #[test]
+    fn box_binds_tree_read_only_at_app() {
+        let mut spec = box_spec(&appimage(false), &resolved(&[]), &env(), "1234567890");
+        let text = line(&spec.bwrap_argv());
+        let tree = "/home/me/.local/share/calisto/appimages/x/current/tree";
+        assert!(
+            text.contains(&format!(
+                "--bind /home/me/.local/share/calisto/homes/org.calisto.run.x /home/me --ro-bind {tree} /app --dir /run/user/1000"
+            )),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "--setenv XDG_CURRENT_DESKTOP niri --setenv APPDIR /app --setenv ARGV0 x -- /app/AppRun --flag"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("APPIMAGE") && !text.contains(&format!("{tree} /home")));
+        spec.app_tree_fd = Some(9);
+        assert!(line(&spec.bwrap_argv()).contains(" --ro-bind-fd 9 /app "));
+        // A plain profile gets neither the mount nor the variables.
+        let plain = line(&box_spec(&quiet(), &resolved(&[]), &env(), "1").bwrap_argv());
+        assert!(!plain.contains("/app") && !plain.contains("APPDIR"));
+    }
+
+    #[test]
+    fn electron_args_only_inside_the_box() {
+        let profile = appimage(true);
+        let spec = box_spec(&profile, &resolved(&[]), &env(), "1234567890");
+        assert_eq!(
+            line(&spec.command),
+            "/app/AppRun --no-sandbox --ozone-platform-hint=auto --flag"
+        );
+        // The profile, and so the menu entry and every host launch, keep the words without them.
+        assert!(!profile.exec.iter().any(|a| a.contains("sandbox")));
+        let spec = box_spec(&appimage(false), &resolved(&[]), &env(), "1");
+        assert_eq!(line(&spec.command), "/app/AppRun --flag");
     }
 
     #[test]

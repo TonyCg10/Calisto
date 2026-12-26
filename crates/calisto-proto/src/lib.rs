@@ -1,7 +1,8 @@
-//! Calisto local protocol v1 to v8: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v9: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
+mod appimage_item;
 mod area;
 mod envelope;
 mod flatpak_item;
@@ -17,10 +18,15 @@ mod scan_item;
 mod text;
 
 pub use action::{
-    Action, ActionKind, ActionResult, Effect, EntryState, Reason, ResultStatus, UnitOp,
-    UnitStateWire, Warning, valid_unit_name,
+    Action, ActionKind, ActionResult, AppimageVersions, Effect, EntryState, Grants, Reason,
+    ResultStatus, UnitOp, UnitStateWire, Warning, valid_unit_name,
 };
 pub use app::{AppKind, AppRef};
+pub use appimage_item::{
+    AppimageItem, CheckResult, InspectSignature, InspectUpdate, Inspected, Installed, Job,
+    JobFailure, JobKind, JobPhase, PinRelation, Previous, Proposal, Review, ReviewKind, Scan,
+    ScanState, Signature, SignatureState, Update, UpdateKind, VersionRelation,
+};
 pub use area::Area;
 pub use envelope::{
     Request, RequestEnvelope, decode_request, encode_request, is_quarantine_id, is_sha256_hex,
@@ -35,8 +41,9 @@ pub use items::{
     SensorVia, ServiceItem, SetBy, Severity, VulnSource, VulnerabilityItem,
 };
 pub use items::{
-    OverviewAntivirus, OverviewConnections, OverviewDrift, OverviewListeners, OverviewPermissions,
-    OverviewProfiles, OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities,
+    OverviewAntivirus, OverviewAppimages, OverviewConnections, OverviewDrift, OverviewListeners,
+    OverviewPermissions, OverviewProfiles, OverviewReviews, OverviewSensors, OverviewServices,
+    OverviewVulnerabilities,
 };
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
 pub use message::{
@@ -61,8 +68,8 @@ pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
-pub const LATEST_VERSION: u32 = 8;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub const LATEST_VERSION: u32 = 9;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Net rule ids and change ids are short; these bound what a request may carry (protocol v6).
@@ -123,6 +130,10 @@ mod fixture_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v8")
     }
 
+    fn fixture_dir_v9() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v9")
+    }
+
     fn typed_round_trip(area: Area, item: &Value) {
         fn go<T: Item + serde::de::DeserializeOwned>(item: &Value) {
             let typed: T = serde_json::from_value(item.clone()).expect("typed item");
@@ -155,6 +166,7 @@ mod fixture_tests {
             Area::NetRules => go::<NetRulesEntry>(item),
             Area::Profiles => go::<ProfileItem>(item),
             Area::ProfileCandidates => go::<CandidateItem>(item),
+            Area::Appimages => go::<AppimageItem>(item),
         }
     }
 
@@ -196,6 +208,134 @@ mod fixture_tests {
     #[test]
     fn v8_fixtures_round_trip() {
         assert_eq!(round_trip_dir(&fixture_dir_v8()), 8);
+    }
+
+    #[test]
+    fn v9_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v9()), 8);
+    }
+
+    #[test]
+    fn v1_to_v8_hellos_list_no_v9_area_or_kind() {
+        for dir in [
+            fixture_dir(),
+            fixture_dir_v2(),
+            fixture_dir_v3(),
+            fixture_dir_v4(),
+            fixture_dir_v5(),
+            fixture_dir_v6(),
+            fixture_dir_v7(),
+            fixture_dir_v8(),
+        ] {
+            let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
+            assert!(!text.contains("appimage"), "{}", dir.display());
+        }
+        for version in 1..9 {
+            assert!(!Area::for_version(version).contains(&Area::Appimages));
+            assert!(
+                ActionKind::ALL
+                    .iter()
+                    .filter(|kind| kind.min_version() <= version)
+                    .all(|kind| !serde_json::to_string(kind).unwrap().contains("appimage"))
+            );
+        }
+    }
+
+    fn v9_line(version: u32, request: &str) -> String {
+        format!(r#"{{"version":{version},"request":{request}}}"#)
+    }
+
+    fn v9_act(action: &str) -> String {
+        format!(r#"{{"type":"act","dry_run":false,"actions":[{action}]}}"#)
+    }
+
+    fn v9_install(path: &str, sha256: &str) -> String {
+        v9_act(&format!(
+            r#"{{"kind":"appimage_install","path":"{path}","sha256":"{sha256}","replace":false,"grants":{{"network":false,"dri":false,"pulseaudio":false}}}}"#
+        ))
+    }
+
+    fn assert_invalid(line: &str) {
+        assert_eq!(
+            decode_request(line.as_bytes()).unwrap_err().code,
+            ErrorCode::InvalidRequest,
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn v9_requests_and_actions_are_refused_below_v9() {
+        for request in [
+            r#"{"type":"get","area":"appimages"}"#.to_owned(),
+            r#"{"type":"subscribe","areas":["appimages"]}"#.to_owned(),
+            r#"{"type":"appimage_inspect","path":"/a"}"#.to_owned(),
+            r#"{"type":"appimage_check","name":null}"#.to_owned(),
+            v9_act(r#"{"kind":"appimage_remove","name":"krita"}"#),
+            v9_install("/a", &"a".repeat(64)),
+        ] {
+            for version in 1..9 {
+                assert_invalid(&v9_line(version, &request));
+            }
+            assert!(decode_request(v9_line(9, &request).as_bytes()).is_ok());
+        }
+    }
+
+    #[test]
+    fn v9_bad_names_paths_and_digests_are_invalid_request() {
+        let long = "a".repeat(64);
+        for name in ["", "-a", "Krita", "a_b", "a.b", "a/b", "..", &long] {
+            assert_invalid(&v9_line(
+                9,
+                &format!(r#"{{"type":"appimage_check","name":"{name}"}}"#),
+            ));
+            for kind in [
+                "update",
+                "rollback",
+                "remove",
+                "key_reject",
+                "cancel",
+                "dismiss",
+            ] {
+                assert_invalid(&v9_line(
+                    9,
+                    &v9_act(&format!(r#"{{"kind":"appimage_{kind}","name":"{name}"}}"#)),
+                ));
+            }
+            assert_invalid(&v9_line(
+                9,
+                &v9_act(&format!(
+                    r#"{{"kind":"appimage_key_accept","name":"{name}","fingerprint":null,"typed":"a"}}"#
+                )),
+            ));
+        }
+        let sha = "a".repeat(64);
+        for path in ["", "a", "./a", "~/a", r"/a "] {
+            assert_invalid(&v9_line(
+                9,
+                &format!(r#"{{"type":"appimage_inspect","path":"{path}"}}"#),
+            ));
+            assert_invalid(&v9_line(9, &v9_install(path, &sha)));
+        }
+        for digest in ["a".repeat(63), "A".repeat(64)] {
+            assert_invalid(&v9_line(9, &v9_install("/a", &digest)));
+        }
+    }
+
+    #[test]
+    fn v9_overview_appimages_is_absent_below_v9() {
+        let text = std::fs::read_to_string(fixture_dir_v8().join("overview.jsonl")).unwrap();
+        let line = text.lines().next().unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.appimages, None);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("appimages")
+                .is_none()
+        );
     }
 
     /// A peer below v6 sees no `net_rules` area, no net request, no `blocked`, `cut`, `blockable`

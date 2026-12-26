@@ -16,12 +16,14 @@ use calisto_proto::is_valid_profile_name;
 
 use crate::cleanup::Cleanup;
 use crate::proxy::raw;
-use crate::{Choice, Host, Reach, Refusal, copy, docs, info, proxy, scope};
+use crate::{Choice, Host, Reach, Refusal, RunEnv, copy, docs, info, proxy, scope};
 
 /// How a Chromium that cannot build its sandbox ends: `SIGILL`, `SIGTRAP` or `SIGABRT`, as bwrap reports it.
 const ABORTED: [i32; 3] = [132, 133, 134];
 /// It does so at once; a later crash is the application's own.
 const AT_START: Duration = Duration::from_secs(10);
+/// `detected.json` is a few lines the session writes.
+const MAX_DETECTED_BYTES: u64 = 4096;
 
 /// `calisto-run [--sin-perfil] <name> -- <command…>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,8 +99,16 @@ pub fn run(argv: &[OsString], host: &mut dyn Host) -> Outcome {
     }
 }
 
+/// The panic path and «Abrir sin perfil esta vez»: the command as written, on the host. A program in
+/// Calisto's AppImage store gets `APPDIR` from its path alone (F5-B 7.2); no profile is read.
 fn exec_unprofiled(host: &mut dyn Host, command: &[OsString]) -> Outcome {
-    let error = host.exec(command);
+    let data_home = &host.env().profile.data_home;
+    let set: Vec<(OsString, OsString)> =
+        profile::appimage_of_program(data_home, Path::new(&command[0]))
+            .map(|(_, tree)| (OsString::from("APPDIR"), tree.into_os_string()))
+            .into_iter()
+            .collect();
+    let error = host.exec(command, &set);
     host.say(&format!(
         "calisto-run: {}: {error}\n",
         Path::new(&command[0]).display()
@@ -233,9 +243,20 @@ fn program_file(exec: &[String], home: &Path, resolved: &ResolvedPaths) -> Optio
     })
 }
 
-fn require_program(exec: &[String], home: &Path, resolved: &ResolvedPaths) -> Result<(), Refusal> {
+fn require_program(
+    profile: &Profile,
+    home: &Path,
+    resolved: &ResolvedPaths,
+) -> Result<(), Refusal> {
     use std::os::unix::fs::PermissionsExt;
-    let Some(host) = program_file(exec, home, resolved) else {
+    let exec = &profile.exec;
+    // An AppImage's program is in its host tree, bound at `/app`, not in the box's home.
+    let host = if profile.appimage.is_some() {
+        exec.first().map(PathBuf::from)
+    } else {
+        program_file(exec, home, resolved)
+    };
+    let Some(host) = host else {
         return Err(Refusal::new(copy::MISMATCH));
     };
     fs::metadata(&host)
@@ -245,10 +266,29 @@ fn require_program(exec: &[String], home: &Path, resolved: &ResolvedPaths) -> Re
         .ok_or_else(|| Refusal::new(copy::missing_program(&exec[0])))
 }
 
+/// Q1 (F5-B 13b): the antivirus found something in this AppImage's current tree.
+fn detected(env: &RunEnv, profile: &Profile) -> Result<(), Refusal> {
+    let Some(table) = &profile.appimage else {
+        return Ok(());
+    };
+    let file = profile::appimage_store(&env.profile.data_home)
+        .join(&table.name)
+        .join("detected.json");
+    if fs::symlink_metadata(&file).is_err() {
+        return Ok(());
+    }
+    let signature = calisto_core::fsutil::read_text_capped(&file, MAX_DETECTED_BYTES)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| v.get("signature")?.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control));
+    Err(Refusal::new(copy::detected(signature.as_deref())))
+}
+
 /// Everything up to the box's exit code; the cleanup runs when this returns, on every path.
 fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     let profile = load(host, &args.name)?;
     let env = host.env().clone();
+    detected(&env, &profile)?;
     let resolved = validate_with(&profile, &env.profile, &Offered::default())
         .map_err(|e| Refusal::new(copy::profile_error(e.line, &e.text)))?;
     // M4: the profile's exec wins; the entry's command must start with it, the rest are its arguments.
@@ -259,7 +299,7 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     if !profile::exec::files_within_bounds(files) {
         return Err(Refusal::new(copy::TOO_MANY_FILES));
     }
-    require_program(&profile.exec, &env.profile.home, &resolved)?;
+    require_program(&profile, &env.profile.home, &resolved)?;
     require(&env.bwrap, "bubblewrap")?;
     require(&env.proxy, "xdg-dbus-proxy")?;
 
@@ -296,7 +336,12 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     }
     let started = Instant::now();
     let mut ended = run_box(host, &mut spec, &env.bwrap);
-    if matches!(ended, Ok(code) if ABORTED.contains(&code)) && started.elapsed() < AT_START {
+    // An AppImage Calisto already starts with Electron's flags is not the case the notice speaks of.
+    let flagged = profile.appimage.as_ref().is_some_and(|a| a.electron);
+    if !flagged
+        && matches!(ended, Ok(code) if ABORTED.contains(&code))
+        && started.elapsed() < AT_START
+    {
         let path = std::env::var("PATH").unwrap_or_default();
         let sign = program_file(&profile.exec, &env.profile.home, &resolved)
             .and_then(|program| profile::chromium_sign(&program.to_string_lossy(), &path));
@@ -320,10 +365,18 @@ fn run_box(host: &mut dyn Host, spec: &mut BoxSpec, program: &Path) -> Result<i3
     spec.status_fd = raw(&status_file);
     let granted = info::open_granted(&spec.granted).map_err(host_failed)?;
     spec.granted_fds = granted.iter().map(raw).collect();
+    let tree = match &spec.app_tree {
+        Some(path) => Some(info::open_tree(path).map_err(|e| {
+            Refusal::new(copy::missing_program(&format!("{} ({e})", path.display())))
+        })?),
+        None => None,
+    };
+    spec.app_tree_fd = tree.as_ref().map(raw);
     let mut argv = spec.bwrap_argv();
     argv[0] = OsString::from(program);
     let mut keep = vec![identity.as_fd(), info_file.as_fd(), status_file.as_fd()];
     keep.extend(granted.iter().map(AsFd::as_fd));
+    keep.extend(tree.iter().map(AsFd::as_fd));
     // Without network the box has its own namespace, and the host's abstract sockets are not in it.
     let reach = if spec.network {
         Reach::OwnSockets
@@ -340,6 +393,7 @@ fn run_box(host: &mut dyn Host, spec: &mut BoxSpec, program: &Path) -> Result<i3
     drop(identity);
     drop(info_file);
     drop(granted);
+    drop(tree);
     let status = child
         .wait()
         .map_err(|e| Refusal::new(copy::box_failed(&e.to_string())))?;

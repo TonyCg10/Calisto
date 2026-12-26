@@ -24,6 +24,18 @@ pub fn memfd(text: &str) -> io::Result<OwnedFd> {
     Ok(OwnedFd::from(file))
 }
 
+/// An AppImage's tree, through the `current` link as it is now: the box keeps that version while it runs.
+///
+/// # Errors
+/// The tree is missing or not a directory.
+pub fn open_tree(path: &Path) -> io::Result<OwnedFd> {
+    Ok(open(
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?)
+}
+
 /// Opens each granted path and checks it is still the one validated, so bwrap mounts that and not what a
 /// link swapped in meanwhile points at.
 ///

@@ -62,8 +62,9 @@ pub enum Reach {
 pub trait Host {
     /// The host's directories and variables.
     fn env(&self) -> &RunEnv;
-    /// Replaces this process with `argv` (an unprofiled launch); returns only on failure.
-    fn exec(&mut self, argv: &[OsString]) -> io::Error;
+    /// Replaces this process with `argv` (an unprofiled launch), with `set` added to its environment;
+    /// returns only on failure.
+    fn exec(&mut self, argv: &[OsString], set: &[(OsString, OsString)]) -> io::Error;
     /// Moves this process into the transient scope `unit`; a failure is not fatal.
     ///
     /// # Errors

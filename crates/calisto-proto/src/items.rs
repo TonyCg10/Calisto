@@ -155,6 +155,21 @@ pub struct OverviewItem {
         deserialize_with = "present_or_null"
     )]
     pub profiles: Option<Option<OverviewProfiles>>,
+    /// Protocol v9 only: absent below it, `Some(None)` (`null`) while not ready.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_or_null"
+    )]
+    #[allow(clippy::option_option)] // absent, null and present are three wire states
+    pub appimages: Option<Option<OverviewAppimages>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewAppimages {
+    pub count: u32,
+    pub updates: u32,
+    pub reviews: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

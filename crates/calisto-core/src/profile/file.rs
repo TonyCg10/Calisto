@@ -33,6 +33,17 @@ pub struct Profile {
     pub own: Vec<String>,
     /// `[bus] talk`.
     pub talk: Vec<String>,
+    /// `[appimage]`: the program lives in Calisto's AppImage store (F5-B 7.1).
+    pub appimage: Option<AppimageTable>,
+}
+
+/// `[appimage]` of a profile Calisto made for an AppImage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppimageTable {
+    /// The store directory `$XDG_DATA_HOME/calisto/appimages/<name>`.
+    pub name: String,
+    /// Chromium inside: `--no-sandbox --ozone-platform-hint=auto` go after the program, in the box only.
+    pub electron: bool,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +68,15 @@ struct Raw {
     portals: RawPortals,
     #[serde(default)]
     bus: RawBus,
+    appimage: Option<RawAppimage>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAppimage {
+    name: String,
+    #[serde(default)]
+    electron: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -190,6 +210,10 @@ pub fn parse(text: &str) -> Result<Profile, ProfileError> {
         portals: raw.portals.allow,
         own: raw.bus.own,
         talk: raw.bus.talk,
+        appimage: raw.appimage.map(|a| AppimageTable {
+            name: a.name,
+            electron: a.electron,
+        }),
     };
     check_shape(&profile).map_err(|error| at(error, text))?;
     Ok(profile)
@@ -274,6 +298,16 @@ pub(crate) fn check_shape(profile: &Profile) -> Result<(), ProfileError> {
     if !profile.portals.iter().all(|p| portals.insert(*p)) {
         return bad("portals", "a portal is listed twice");
     }
+    if profile
+        .appimage
+        .as_ref()
+        .is_some_and(|a| !is_valid_profile_name(&a.name))
+    {
+        return bad(
+            "appimage",
+            "appimage name must match [a-z0-9][a-z0-9-]{0,62}",
+        );
+    }
     Ok(())
 }
 
@@ -351,6 +385,14 @@ pub fn render(profile: &Profile) -> String {
         list(&profile.own, |n| quote(n)),
         list(&profile.talk, |n| quote(n))
     );
+    if let Some(appimage) = &profile.appimage {
+        let _ = write!(
+            out,
+            "\n[appimage]\nname = {}\nelectron = {}\n",
+            quote(&appimage.name),
+            appimage.electron
+        );
+    }
     out
 }
 
@@ -484,6 +526,38 @@ mod tests {
             .exec
             .push("a \"quoted\" \\ tab\tüñí\u{1}".to_owned());
         assert_eq!(parse(&render(&profile)), Ok(profile));
+    }
+
+    #[test]
+    fn appimage_table_round_trip_and_unknown_key_refused() {
+        let text = format!("{EXAMPLE}\n[appimage]\nname = \"mpv\"\nelectron = true\n");
+        let profile = parse(&text).expect("appimage profile parses");
+        assert_eq!(
+            profile.appimage,
+            Some(AppimageTable {
+                name: "mpv".into(),
+                electron: true
+            })
+        );
+        assert_eq!(render(&profile), text);
+        assert_eq!(parse(EXAMPLE).expect("example").appimage, None);
+        for (bad, key) in [
+            (
+                text.replace("electron = true", "electron = true\nextra = 1"),
+                "extra",
+            ),
+            (
+                text.replace("name = \"mpv\"\nelectron", "electron"),
+                "appimage",
+            ),
+            (
+                text.replace("\"mpv\"\nelectron", "\"Mpv\"\nelectron"),
+                "appimage",
+            ),
+        ] {
+            let error = parse(&bad).expect_err(&bad);
+            assert_eq!(error.key.as_deref(), Some(key), "{bad}: {error}");
+        }
     }
 
     #[test]

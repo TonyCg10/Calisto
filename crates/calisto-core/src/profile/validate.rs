@@ -602,6 +602,7 @@ pub fn validate_with(
             "exec runs a shell line",
         ));
     }
+    check_appimage(profile, env)?;
     if let Some(portal) = profile
         .portals
         .iter()
@@ -637,6 +638,23 @@ pub fn validate_with(
         ));
     }
     resolve_paths(profile, env)
+}
+
+/// A program in Calisto's AppImage store runs only from a profile whose `[appimage]` names that store
+/// directory, and an `[appimage]` profile runs only a program of its own current tree (F5-B 7.1).
+fn check_appimage(profile: &Profile, env: &Env) -> Result<(), ProfileError> {
+    let program = Path::new(&profile.exec[0]);
+    let found = super::appimage_of_program(&env.data_home, program);
+    let in_store = program.starts_with(super::appimage_store(&env.data_home));
+    let refuse = |text: &str| Err(ProfileError::new(Why::Invalid, Some("exec"), text));
+    match (&profile.appimage, found) {
+        (Some(table), Some((name, _))) if table.name == name => Ok(()),
+        (Some(_), _) => refuse("an [appimage] profile runs a program of its own AppImage tree"),
+        (None, _) if in_store => {
+            refuse("a program in Calisto's AppImage store needs a matching [appimage] table")
+        }
+        (None, _) => Ok(()),
+    }
 }
 
 /// Matches a file name against the profile's name; the editor and the loader share it.
@@ -706,6 +724,47 @@ mod tests {
 
     fn why(profile: &Profile, env: &Env) -> Option<Why> {
         validate(profile, env).err().map(|e| e.why)
+    }
+
+    #[test]
+    fn appimage_exec_only_with_matching_table() {
+        use crate::profile::AppimageTable;
+        let env = Env::new(Path::new("/home/u"), Path::new("/run/user/1000"));
+        let tree = "/home/u/.local/share/calisto/appimages/obsidian/current/tree";
+        let table = |name: &str| {
+            Some(AppimageTable {
+                name: name.into(),
+                electron: false,
+            })
+        };
+        let cases = [
+            (format!("{tree}/AppRun"), table("obsidian"), true),
+            (format!("{tree}/usr/bin/obsidian"), table("obsidian"), true),
+            (format!("{tree}/AppRun"), table("krita"), false),
+            (format!("{tree}/AppRun"), None, false),
+            (
+                "/home/u/.local/share/calisto/appimages/obsidian/v2/tree/AppRun".into(),
+                None,
+                false,
+            ),
+            (
+                "/home/u/.local/share/calisto/appimages/obsidian/v2/tree/AppRun".into(),
+                table("obsidian"),
+                false,
+            ),
+            ("/usr/bin/mpv".into(), table("obsidian"), false),
+            ("/usr/bin/mpv".into(), None, true),
+        ];
+        for (program, appimage, ok) in cases {
+            let mut profile = parse(EXAMPLE).expect("example");
+            profile.exec = vec![program.clone()];
+            profile.appimage = appimage;
+            let got = check_appimage(&profile, &env);
+            assert_eq!(got.is_ok(), ok, "{program}: {got:?}");
+            if let Err(error) = got {
+                assert_eq!(error.key.as_deref(), Some("exec"));
+            }
+        }
     }
 
     #[test]

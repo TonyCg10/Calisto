@@ -1,0 +1,14 @@
+{"version":9,"message":{"type":"result","status":"accepted","dry_run":false,"undo_id":null,"warnings":[],"effects":[],"job":"krita"}}
+{"version":9,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000070","warnings":[],"effects":[{"target":"appimage","name":"krita","before":null,"after":{"current":"5.2.9","previous":null}}]}}
+{"version":9,"message":{"type":"result","status":"applied","dry_run":true,"undo_id":null,"warnings":[],"effects":[{"target":"appimage","name":"krita","before":{"current":"5.2.9","previous":"5.2.8"},"after":{"current":"5.2.10","previous":"5.2.9"}}]}}
+{"version":9,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000071","warnings":[],"effects":[{"target":"appimage","name":"krita","before":{"current":"5.2.9","previous":null},"after":null},{"target":"trash","path":"/home/u/.local/share/calisto/appimages/krita/v1/file.AppImage","trashed_as":"/home/u/.local/share/Trash/files/file.AppImage"}]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"review_needed","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"detected","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"no_update","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"download_failed","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"mismatch","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"exists","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"typed_mismatch","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"busy","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"changed_since","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"appimage","warnings":[],"effects":[]}}

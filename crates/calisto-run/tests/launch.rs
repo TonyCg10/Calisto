@@ -34,6 +34,7 @@ struct Fake {
     landlock: bool,
     spawned: Vec<Vec<OsString>>,
     execed: Option<Vec<OsString>>,
+    exec_env: Vec<(OsString, OsString)>,
     scopes: Vec<String>,
     /// Ordinary scopes asked for on the way out of the profile's.
     left: Vec<String>,
@@ -77,6 +78,7 @@ impl Fake {
             landlock: true,
             spawned: Vec::new(),
             execed: None,
+            exec_env: Vec::new(),
             scopes: Vec::new(),
             left: Vec::new(),
             notices: Vec::new(),
@@ -115,8 +117,9 @@ impl Host for Fake {
         &self.env
     }
 
-    fn exec(&mut self, argv: &[OsString]) -> io::Error {
+    fn exec(&mut self, argv: &[OsString], set: &[(OsString, OsString)]) -> io::Error {
         self.execed = Some(argv.to_vec());
+        self.exec_env = set.to_vec();
         io::Error::other("fake exec")
     }
 
@@ -569,5 +572,163 @@ fn a_program_missing_from_the_box_is_refused() {
         "{}",
         fake.notices[0].1
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// An AppImage profile `obs` whose tree holds `AppRun` (an empty file: the fake host never runs it).
+fn appimage(fake: &Fake, electron: bool, with_program: bool) -> (PathBuf, Vec<OsString>) {
+    use std::os::unix::fs::PermissionsExt;
+    let store = fake.env.profile.data_home.join("calisto/appimages/obs");
+    let tree = store.join("current/tree");
+    fs::create_dir_all(store.join("v1/tree")).unwrap();
+    std::os::unix::fs::symlink("v1", store.join("current")).unwrap();
+    let program = tree.join("AppRun");
+    if with_program {
+        fs::write(&program, "").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let word = program.display().to_string();
+    let mut profile = default_profile(
+        "obs.desktop",
+        "obs",
+        vec![word.clone()],
+        &Offered::default(),
+    );
+    profile.appimage = Some(calisto_core::profile::AppimageTable {
+        name: "obs".into(),
+        electron,
+    });
+    fake.write_profile("obs", &render(&profile));
+    (tree, os(&["obs", "--", &word]))
+}
+
+fn words(argv: &[OsString]) -> String {
+    argv.iter()
+        .map(|w| w.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn require_program_finds_the_host_tree() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (_, args) = appimage(&fake, true, true);
+    assert_eq!(run(&args, &mut fake), Outcome::Exited(0));
+    let line = words(fake.bwrap_argv());
+    assert!(line.contains(" --ro-bind-fd "), "{line}");
+    assert!(
+        line.ends_with("-- /app/AppRun --no-sandbox --ozone-platform-hint=auto"),
+        "{line}"
+    );
+    assert!(
+        line.contains("--setenv APPDIR /app --setenv ARGV0 obs"),
+        "{line}"
+    );
+    fs::remove_dir_all(&root).unwrap();
+
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (_, args) = appimage(&fake, false, false);
+    assert_eq!(run(&args, &mut fake), Outcome::Refused);
+    assert!(
+        fake.notices[0].1.starts_with("No se encontró el programa"),
+        "{:?}",
+        fake.notices
+    );
+    assert!(fake.spawned.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn panic_execs_host_apprun_without_electron_args_with_appdir() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (tree, mut args) = appimage(&fake, true, true);
+    let flag = fake.env.profile.state_home.join("calisto/panic");
+    fs::create_dir_all(flag.parent().unwrap()).unwrap();
+    fs::write(&flag, "").unwrap();
+    args.push("nota.md".into());
+    assert_eq!(run(&args, &mut fake), Outcome::ExecFailed);
+    assert_eq!(fake.execed.as_deref(), Some(&args[2..]));
+    assert_eq!(
+        fake.exec_env,
+        vec![(OsString::from("APPDIR"), tree.into_os_string())]
+    );
+    assert!(fake.spawned.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unprofiled_once_execs_host_apprun() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (tree, args) = appimage(&fake, false, true);
+    let mut once = os(&["--sin-perfil"]);
+    once.extend(args.iter().cloned());
+    assert_eq!(run(&once, &mut fake), Outcome::ExecFailed);
+    assert_eq!(fake.execed.as_deref(), Some(&args[2..]));
+    assert_eq!(fake.exec_env[0].1, tree.into_os_string());
+    // Any other program gets nothing added.
+    let mut fake = Fake::new(&root);
+    run(&os(&["--sin-perfil", "x", "--", "/usr/bin/x"]), &mut fake);
+    assert!(fake.exec_env.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_detected_appimage_refuses_with_the_notice() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (_, args) = appimage(&fake, false, true);
+    let flag = fake
+        .env
+        .profile
+        .data_home
+        .join("calisto/appimages/obs/detected.json");
+    fs::write(
+        &flag,
+        r#"{"at":"2026-12-26T10:00:00Z","signature":"Eicar-Test-Signature","path":"x"}"#,
+    )
+    .unwrap();
+    fake.choice = Choice::Unprofiled;
+    assert_eq!(run(&args, &mut fake), Outcome::ExecFailed);
+    assert!(fake.spawned.is_empty());
+    let (summary, body, _) = &fake.notices[0];
+    assert_eq!(summary, "obs no se abrió aislada");
+    assert_eq!(
+        body,
+        "El antivirus encontró Eicar-Test-Signature en sus archivos."
+    );
+    // «Abrir sin perfil esta vez» runs the host tree.
+    assert_eq!(fake.execed.as_deref(), Some(&args[2..]));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn panic_ignores_detected() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (_, args) = appimage(&fake, false, true);
+    let store = fake.env.profile.data_home.join("calisto/appimages/obs");
+    fs::write(store.join("detected.json"), "{}").unwrap();
+    let flag = fake.env.profile.state_home.join("calisto/panic");
+    fs::create_dir_all(flag.parent().unwrap()).unwrap();
+    fs::write(&flag, "").unwrap();
+    assert_eq!(run(&args, &mut fake), Outcome::ExecFailed);
+    assert!(fake.notices.is_empty());
+    assert_eq!(fake.execed.as_deref(), Some(&args[2..]));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_electron_appimage_abort_is_not_the_chromium_notice() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (tree, args) = appimage(&fake, true, true);
+    fs::write(tree.join("chrome-sandbox"), "").unwrap();
+    fake.run = BoxRun::Runs(133, 0);
+    assert_eq!(run(&args, &mut fake), Outcome::Exited(133));
+    assert!(fake.notices.is_empty());
     fs::remove_dir_all(root).unwrap();
 }

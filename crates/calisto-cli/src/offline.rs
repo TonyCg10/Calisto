@@ -115,7 +115,8 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         | Area::NetRules
         | Area::AurPending
         | Area::Profiles
-        | Area::ProfileCandidates => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
+        | Area::ProfileCandidates
+        | Area::Appimages => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
     }
 }
 

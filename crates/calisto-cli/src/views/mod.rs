@@ -220,7 +220,8 @@ pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Opt
         | Area::Profiles
         | Area::ProfileCandidates
         | Area::NetRules
-        | Area::AurPending => return None,
+        | Area::AurPending
+        | Area::Appimages => return None,
         Area::Flatpak => render_flatpak(&decode(values), options),
         Area::Journal => render_journal(&decode(values), options),
         Area::Vulnerabilities => render_vulns(&decode(values), options),

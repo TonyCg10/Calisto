@@ -153,11 +153,14 @@ impl Host for RealHost {
         &self.env
     }
 
-    fn exec(&mut self, argv: &[OsString]) -> io::Error {
+    fn exec(&mut self, argv: &[OsString], set: &[(OsString, OsString)]) -> io::Error {
         let Some((program, rest)) = argv.split_first() else {
             return io::Error::from(io::ErrorKind::InvalidInput);
         };
-        Command::new(program).args(rest).exec()
+        Command::new(program)
+            .args(rest)
+            .envs(set.iter().cloned())
+            .exec()
     }
 
     fn start_scope(&mut self, unit: &str) -> Result<(), String> {

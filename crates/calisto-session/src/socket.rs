@@ -418,6 +418,12 @@ fn serve(
                 Err(Refusal::InvalidTarget) => refused(Reason::InvalidTarget),
             },
         })),
+        Request::AppimageInspect { .. } | Request::AppimageCheck { .. } => {
+            Some(Message::Error(ProtocolError::new(
+                ErrorCode::Unavailable,
+                "AppImage support is not implemented yet",
+            )))
+        }
         Request::ScanStop => {
             if let Some(scans) = scans {
                 scans.stop();
@@ -444,6 +450,7 @@ fn applied() -> ActionResult {
         warnings: Vec::new(),
         effects: Vec::new(),
         protected_by: Vec::new(),
+        job: None,
     }
 }
 
