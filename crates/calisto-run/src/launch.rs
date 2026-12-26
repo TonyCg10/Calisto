@@ -108,8 +108,24 @@ fn refused(host: &mut dyn Host, args: &Args, refusal: &Refusal) -> Outcome {
     let app = display_name(host, &args.name);
     let id = profile::id_of(&args.name);
     match host.notify(&copy::notice_summary(&app), &refusal.reason, &id) {
-        Choice::Unprofiled => exec_unprofiled(host, &args.command),
+        Choice::Unprofiled => {
+            // Again: systemd may have been slow and moved this process in while the notice waited.
+            leave_scope(host, &args.name);
+            exec_unprofiled(host, &args.command)
+        }
         Choice::Barita | Choice::Dismissed => Outcome::Refused,
+    }
+}
+
+/// An unprofiled launch must not count as the isolated application.
+fn leave_scope(host: &mut dyn Host, name: &str) {
+    let left = instance_id()
+        .map_err(|e| e.to_string())
+        .and_then(|instance| host.leave_scope(&scope::plain_unit_name(name, &instance)));
+    if let Err(error) = left {
+        host.say(&format!(
+            "calisto-run: still in the profile's scope ({error})\n"
+        ));
     }
 }
 
@@ -271,12 +287,7 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     }
     let ended = run_box(host, &mut spec, &env.bwrap);
     if ended.is_err() {
-        // The person may still open it unprofiled from here, and it must not count as isolated.
-        if let Err(error) = host.leave_scope(&scope::plain_unit_name(&args.name, &spec.instance)) {
-            host.say(&format!(
-                "calisto-run: still in the profile's scope ({error})\n"
-            ));
-        }
+        leave_scope(host, &args.name);
     }
     ended
 }

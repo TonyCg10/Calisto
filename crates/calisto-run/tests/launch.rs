@@ -35,6 +35,8 @@ struct Fake {
     spawned: Vec<Vec<OsString>>,
     execed: Option<Vec<OsString>>,
     scopes: Vec<String>,
+    /// Ordinary scopes asked for on the way out of the profile's.
+    left: Vec<String>,
     notices: Vec<(String, String, String)>,
     documents: Vec<PathBuf>,
     /// Runtime directories that existed when the box was spawned.
@@ -76,6 +78,7 @@ impl Fake {
             spawned: Vec::new(),
             execed: None,
             scopes: Vec::new(),
+            left: Vec::new(),
             notices: Vec::new(),
             documents: Vec::new(),
             seen: Vec::new(),
@@ -123,7 +126,7 @@ impl Host for Fake {
     }
 
     fn leave_scope(&mut self, unit: &str) -> Result<(), String> {
-        self.scopes.push(unit.to_owned());
+        self.left.push(unit.to_owned());
         Ok(())
     }
 
@@ -309,7 +312,7 @@ fn a_failed_box_cleans_up() {
     assert!(!alive(fake.proxies[0]), "proxy left running");
     assert!(fake.scopes[0].starts_with("app-calisto-org.calisto.run.mpv-"));
     // Then out of it, so an unprofiled launch is not taken for the isolated one.
-    assert!(fake.scopes[1].starts_with("app-mpv-"), "{:?}", fake.scopes);
+    assert!(fake.left[0].starts_with("app-mpv-"), "{:?}", fake.left);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -323,6 +326,8 @@ fn a_launch_refused_before_its_box_never_enters_the_profile_scope() {
     let outcome = run(&os(&["mpv", "--", "/usr/bin/env", "--"]), &mut fake);
     assert_eq!(outcome, Outcome::ExecFailed);
     assert!(fake.scopes.is_empty(), "{:?}", fake.scopes);
+    // Checked once more right before the unprofiled launch.
+    assert_eq!(fake.left.len(), 1);
     fs::remove_dir_all(root).unwrap();
 }
 

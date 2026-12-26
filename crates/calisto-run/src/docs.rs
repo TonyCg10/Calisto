@@ -42,7 +42,9 @@ fn classify(arg: &OsStr, cwd: &Path, spec: &BoxSpec, env: &Env) -> Arg {
         cwd.join(arg)
     };
     // The portal names a document after the file itself, not after a link to it.
-    let (end, trusted) = follow_argument(&path, env, &spec.home_host, &spec.granted);
+    let Some((end, trusted)) = follow_argument(&path, env, &spec.home_host, &spec.granted) else {
+        return Arg::Other(arg.to_owned());
+    };
     let Ok(meta) = std::fs::symlink_metadata(&end) else {
         return Arg::Other(arg.to_owned());
     };

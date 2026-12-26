@@ -256,39 +256,60 @@ fn lexical(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// The canonical places the kernel passes through to reach `path`: where each link sits, then the target.
-/// Whoever can write the folder of any of them decides what `path` means.
-fn passes_through(path: &Path) -> Vec<PathBuf> {
-    let mut sites = Vec::new();
-    let mut at = PathBuf::from("/");
-    let mut todo: Vec<PathBuf> = vec![path.to_owned()];
-    while let Some(rest) = todo.pop() {
-        let mut parts = rest.components();
-        let Some(part) = parts.next() else { continue };
-        let left = parts.as_path().to_owned();
-        if !left.as_os_str().is_empty() {
-            todo.push(left);
-        }
-        match part {
-            Component::RootDir => at = PathBuf::from("/"),
-            Component::ParentDir => {
-                at.pop();
+/// One walk of a path, as the kernel does it. Every question about a path is answered from the same walk:
+/// a running application may swap a file for a link between two.
+struct Walk {
+    /// Where each link on the way sits, canonical. Whoever writes the folder of one decides where it leads.
+    links: Vec<PathBuf>,
+    /// The canonical end, which need not exist; `None` past the links the kernel follows.
+    end: Option<PathBuf>,
+}
+
+impl Walk {
+    fn of(path: &Path) -> Walk {
+        let mut links = Vec::new();
+        let mut at = PathBuf::from("/");
+        let mut todo: Vec<PathBuf> = vec![path.to_owned()];
+        while let Some(rest) = todo.pop() {
+            let mut parts = rest.components();
+            let Some(part) = parts.next() else { continue };
+            let left = parts.as_path().to_owned();
+            if !left.as_os_str().is_empty() {
+                todo.push(left);
             }
-            Component::Normal(name) => {
-                let next = at.join(name);
-                match std::fs::read_link(&next) {
-                    Ok(target) if sites.len() < MAX_LINKS => {
-                        sites.push(next);
-                        todo.push(target);
-                    }
-                    _ => at = next,
+            match part {
+                Component::RootDir => at = PathBuf::from("/"),
+                Component::ParentDir => {
+                    at.pop();
                 }
+                Component::Normal(name) => {
+                    let next = at.join(name);
+                    if let Ok(target) = std::fs::read_link(&next) {
+                        links.push(next);
+                        if links.len() > MAX_LINKS {
+                            return Walk { links, end: None };
+                        }
+                        todo.push(target);
+                    } else {
+                        at = next;
+                    }
+                }
+                Component::CurDir | Component::Prefix(_) => {}
             }
-            Component::CurDir | Component::Prefix(_) => {}
+        }
+        Walk {
+            links,
+            end: Some(at),
         }
     }
-    sites.push(at);
-    sites
+
+    /// Whether something in a `writable` folder takes part in what the path means.
+    fn controlled(&self, writable: &[PathBuf]) -> bool {
+        self.links
+            .iter()
+            .chain(&self.end)
+            .any(|site| writable.iter().any(|dir| inside(site, dir)))
+    }
 }
 
 /// `path` is under `dir`, not `dir` itself.
@@ -296,11 +317,9 @@ fn inside(path: &Path, dir: &Path) -> bool {
     path != dir && path.starts_with(dir)
 }
 
-/// `path` with every link resolved, the same walk as [`passes_through`]; it need not exist.
+/// `path` with every link resolved; it need not exist.
 fn end_of(path: &Path) -> PathBuf {
-    passes_through(path)
-        .pop()
-        .unwrap_or_else(|| path.to_owned())
+    Walk::of(path).end.unwrap_or_else(|| path.to_owned())
 }
 
 /// Protected paths: as written, where they end (`~/.zshrc` may live in `~/dotfiles`), and the links between.
@@ -315,9 +334,9 @@ impl Protected {
         let mut whole = Vec::new();
         let mut links = Vec::new();
         for path in written {
-            let mut sites = passes_through(&path);
-            whole.extend(sites.pop());
-            links.extend(sites);
+            let walk = Walk::of(&path);
+            whole.extend(walk.end);
+            links.extend(walk.links);
             whole.push(path);
         }
         Protected { whole, links }
@@ -386,27 +405,36 @@ fn writable(own_home: &Path, granted: &[ResolvedPath]) -> Vec<PathBuf> {
     dirs
 }
 
-/// Whether something the application can replace takes part in what `path` means.
-fn controlled(path: &Path, writable: &[PathBuf]) -> bool {
-    passes_through(path)
-        .iter()
-        .any(|site| writable.iter().any(|dir| inside(site, dir)))
-}
-
 /// Where a file argument leads, and whether to trust it: a link the application planted, or one into a
-/// forbidden path, would hand it a file nobody chose. A path without links is the person's own choice.
+/// forbidden path, would hand it a file nobody chose. A path without links is the person's own choice, and
+/// the links the home itself sits behind (`/home` → `/var/home`) are not one. `None`: it leads nowhere.
 #[must_use]
 pub fn follow_argument(
     path: &Path,
     env: &Env,
     own_home: &Path,
     granted: &[ResolvedPath],
-) -> (PathBuf, bool) {
-    let linked = passes_through(path).len() > 1;
-    let end = end_of(path);
-    let trusted = !linked
-        || !(controlled(path, &writable(own_home, granted)) || forbidden_roots(env).holds(&end));
-    (end, trusted)
+) -> Option<(PathBuf, bool)> {
+    let walk = Walk::of(path);
+    let end = walk.end?;
+    let links: Vec<&PathBuf> = walk
+        .links
+        .iter()
+        .filter(|link| !env.home.starts_with(link))
+        .collect();
+    let writable = writable(own_home, granted);
+    let planted = links
+        .iter()
+        .any(|link| writable.iter().any(|dir| inside(link, dir)));
+    let trusted = !planted && (links.is_empty() || !forbidden_roots(env).holds(&end));
+    Some((end, trusted))
+}
+
+/// The paths a command's word may name: the word itself, `--script=/…`, `-I/…`, `file:///…`, `/a.jar:/b.jar`.
+fn paths_in(word: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(word)
+        .chain(word.split([':', ',', '=']))
+        .filter_map(|piece| piece.find('/').map(|at| &piece[at..]))
 }
 
 fn refuse(key: &str, text: &str) -> ProfileError {
@@ -453,7 +481,7 @@ fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileE
         paths: Vec::new(),
         skipped: Vec::new(),
     };
-    let mut written_paths = Vec::new();
+    let mut walks = Vec::new();
     for (key, mode) in &profile.paths {
         let Some(written) = resolve_key(key, env)? else {
             resolved.skipped.push(key.clone());
@@ -469,13 +497,16 @@ fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileE
         if let Some(why) = forbidden(&written, env, &roots) {
             return Err(refuse(key, why));
         }
-        let target = end_of(&written);
-        written_paths.push((key, written));
-        // A link here means more links than the kernel follows: as good as missing.
-        if !std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_symlink()) {
+        let walk = Walk::of(&written);
+        let target = walk
+            .end
+            .clone()
+            .filter(|end| std::fs::symlink_metadata(end).is_ok_and(|m| !m.is_symlink()));
+        walks.push((key, walk));
+        let Some(target) = target else {
             resolved.skipped.push(key.clone());
             continue;
-        }
+        };
         if let Some(why) = forbidden(&target, env, &roots) {
             return Err(refuse(key, why));
         }
@@ -496,21 +527,21 @@ fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileE
     // decide what the next launch mounts, nor hold the program an unprofiled launch runs.
     // A path that does not exist yet counts too: the application may be the one that creates it.
     let writable = writable(&resolved.home, &resolved.paths);
-    for (key, written) in written_paths {
-        if controlled(&written, &writable) {
+    for (key, walk) in walks {
+        if walk.controlled(&writable) {
             return Err(refuse(key, "it is inside a folder this profile can write"));
         }
     }
-    // Any word of the command may be the code that runs (`python3 /…/main.py`, `--script=/…`).
-    let code = profile.exec.iter().flat_map(|word| {
-        let value = word.split_once('=').map(|(_, value)| value);
-        [Some(word.as_str()), value].into_iter().flatten()
-    });
-    for path in code.filter(|w| w.starts_with('/')) {
-        if controlled(Path::new(path), &writable) {
-            return Err(refuse(
-                "exec",
-                "the program is inside a folder this profile can write",
+    // Any word of the command may be the code that runs (`python3 /…/main.py`), and which one is cannot be
+    // told: a word that only names data there is refused too.
+    for word in &profile.exec {
+        if paths_in(word).any(|p| Walk::of(Path::new(p)).controlled(&writable)) {
+            return Err(ProfileError::new(
+                Why::ForbiddenPath,
+                Some("exec"),
+                format!(
+                    "the command names something inside a folder this profile can write: {word}"
+                ),
             ));
         }
     }
@@ -855,6 +886,11 @@ mod tests {
         env.user_dirs.clear();
         let profile = Sandbox::profile(&[("~/Música", PathMode::Rw)]);
         assert_eq!(why(&profile, &env), None);
+        // Nor is a file named under that home a planted link.
+        std::fs::create_dir_all(env.home.join(".ssh")).expect("ssh");
+        let own = env.profile_home("org.calisto.run.x");
+        let named = follow_argument(&env.home.join(".ssh/config"), &env, &own, &[]);
+        assert!(named.is_some_and(|(_, trusted)| trusted));
         let profile = Sandbox::profile(&[("~", PathMode::Ro)]);
         assert_eq!(why(&profile, &env), Some(Why::ForbiddenPath));
     }
@@ -867,6 +903,9 @@ mod tests {
         for exec in [
             vec!["/usr/bin/python3".to_owned(), main.clone()],
             vec!["/usr/bin/run".to_owned(), format!("--script={main}")],
+            vec!["/usr/bin/run".to_owned(), format!("--app=file://{main}")],
+            vec!["/usr/bin/run".to_owned(), format!("-I{main}")],
+            vec!["/usr/bin/java".to_owned(), format!("/usr/a.jar:{main}")],
         ] {
             let mut profile = Sandbox::profile(&[("~/app", PathMode::Rw)]);
             profile.exec.clone_from(&exec);
@@ -900,13 +939,76 @@ mod tests {
             mode: PathMode::Rw,
         }];
         let own = sandbox.env.profile_home("org.calisto.run.x");
-        let follow = |p: PathBuf| follow_argument(&p, &sandbox.env, &own, &granted);
+        let follow = |p: PathBuf| {
+            follow_argument(&p, &sandbox.env, &own, &granted).expect("leads somewhere")
+        };
         assert_eq!(follow(docs.join("planted")), (plain.clone(), false));
         assert_eq!(follow(sandbox.env.home.join("mine")), (plain.clone(), true));
         assert_eq!(follow(plain.clone()), (plain, true));
         assert!(!follow(sandbox.env.home.join("key")).1);
         // Named without a link, the file is the person's choice.
         assert!(follow(ssh.join("id")).1);
+    }
+
+    /// The application, running, swaps its document for a link while the person opens it.
+    #[test]
+    fn a_link_swapped_in_during_the_check_is_never_trusted() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let sandbox = Sandbox::new("race");
+        let docs = sandbox.dir("Documentos");
+        let secret = sandbox.env.home.join(".zshrc");
+        std::fs::write(&secret, "").expect("secret");
+        let notes = docs.join("notes.txt");
+        std::fs::write(&notes, "").expect("notes");
+        let granted = [ResolvedPath {
+            key: "~/Documentos".to_owned(),
+            path: docs.clone(),
+            mode: PathMode::Rw,
+        }];
+        let own = sandbox.env.profile_home("org.calisto.run.x");
+        let done = AtomicBool::new(false);
+        let (mut linked, mut plain) = (0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let spare = docs.join("spare");
+                while !done.load(Ordering::Relaxed) {
+                    let _ = std::os::unix::fs::symlink(&secret, &spare);
+                    let _ = std::fs::rename(&spare, &notes);
+                    let _ = std::fs::write(&spare, "");
+                    let _ = std::fs::rename(&spare, &notes);
+                }
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while (linked < 200 || plain < 200) && std::time::Instant::now() < deadline {
+                let (end, trusted) =
+                    follow_argument(&notes, &sandbox.env, &own, &granted).expect("leads somewhere");
+                if end == secret {
+                    linked += 1;
+                    assert!(!trusted, "a swapped link was trusted");
+                } else {
+                    plain += 1;
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert!(linked > 0 && plain > 0, "no race seen: {linked} {plain}");
+    }
+
+    #[test]
+    fn past_the_links_the_kernel_follows_a_path_leads_nowhere() {
+        let sandbox = Sandbox::new("chain");
+        let ssh = sandbox.dir(".ssh/sub");
+        let link = |i: usize| sandbox.env.home.join(format!("l{i}"));
+        std::os::unix::fs::symlink(ssh.parent().expect("ssh"), link(0)).expect("symlink");
+        for i in 1..=MAX_LINKS {
+            std::os::unix::fs::symlink(link(i - 1), link(i)).expect("symlink");
+        }
+        let key = |i: usize| format!("~/l{i}/sub");
+        let within = Sandbox::profile(&[(key(MAX_LINKS - 1).as_str(), PathMode::Ro)]);
+        assert_eq!(why(&within, &sandbox.env), Some(Why::ForbiddenPath));
+        let past = Sandbox::profile(&[(key(MAX_LINKS).as_str(), PathMode::Ro)]);
+        let resolved = validate(&past, &sandbox.env).expect("valid");
+        assert!(resolved.paths.is_empty() && resolved.skipped == [key(MAX_LINKS)]);
     }
 
     #[test]
