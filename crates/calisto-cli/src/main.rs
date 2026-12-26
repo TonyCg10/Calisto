@@ -1,5 +1,6 @@
 //! `calisto`: asks the session service and prints what it answers.
 
+mod appimage_cmd;
 mod args;
 mod aur;
 mod av;
@@ -17,7 +18,9 @@ use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use calisto_core::load_config;
 use calisto_proto::{
@@ -27,9 +30,11 @@ use calisto_proto::{
 };
 use serde_json::Value;
 
-use args::{Args, Command, NetCommand, ProfileCommand, parse_args};
+use args::{AppimageCommand, Args, Command, NetCommand, ProfileCommand, parse_args};
 use calisto_proto::ResultStatus;
-use client::{ClientError, request, request_at, request_line, subscribe, subscribe_lines};
+use client::{
+    ClientError, request, request_at, request_line, request_within, subscribe, subscribe_lines,
+};
 use profile_cmd::{Cmd, Done, Env, Flags, Stop};
 use views::{RenderOptions, StatusParts};
 
@@ -205,7 +210,8 @@ fn undo_command(target: Option<&str>, print: bool, args: &Args) -> ExitCode {
         std::path::Path::new(services_act::KILL_SWITCH),
     );
     let manager = calisto_session::DbusUnitManager::for_peer(std::process::id(), extra);
-    let portal = offline::CliPortal::new(&state);
+    let mut portal = offline::CliPortal::new(&state);
+    portal.appimages = offline::appimage_env(args.config.as_deref()).map(offline::OfflineTrees);
     let store = services_act::Store {
         units: &manager,
         portal: Some(&portal),
@@ -294,6 +300,79 @@ fn profile_command(command: Option<&ProfileCommand>, args: &Args) -> ExitCode {
         Ok(Done::Ok) => ExitCode::SUCCESS,
         Ok(Done::Refused) => ExitCode::from(EXIT_ERROR),
         Err(Stop::Client(e)) if not_running(&e) => fail(copy::profiles::NEEDS_SERVICE),
+        Err(Stop::Client(e)) => fail(&e.to_string()),
+        Err(Stop::Say(why)) => fail(&why),
+    }
+}
+
+/// How long the service may take to answer a request that reads or extracts an image.
+const APPIMAGE_REPLY: Duration = Duration::from_secs(720);
+const APPIMAGE_POLL: Duration = Duration::from_millis(300);
+
+/// The first Ctrl-C asks an offline job to stop before its switch; the second ends the process.
+fn cancel_on_interrupt() -> Arc<AtomicBool> {
+    use nix::sys::signal::{SigSet, Signal};
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut set = SigSet::empty();
+    set.add(Signal::SIGINT);
+    // Blocked before the thread starts, so it inherits the mask and the signal reaches only `wait`.
+    if set.thread_block().is_ok() {
+        let cancel = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            while set.wait().is_ok() {
+                if cancel.swap(true, Ordering::AcqRel) {
+                    std::process::exit(130);
+                }
+            }
+        });
+    }
+    cancel
+}
+
+fn appimage_command(command: &AppimageCommand, args: &Args) -> ExitCode {
+    let Some(env) = Env::from_process() else {
+        return fail(copy::NO_STATE_DIR);
+    };
+    let config = args.config.clone().or_else(calisto_session::config_path);
+    let local = load_config(config.as_deref())
+        .map_err(|e| copy::config_invalid(&e))
+        .and_then(|_| {
+            offline::appimage_env(args.config.as_deref())
+                .ok_or_else(|| copy::appimage::NEEDS_DIRS.to_owned())
+        });
+    let options = render_options(args);
+    let socket = calisto_session::socket_path().ok();
+    let mut ask = |req: &Request| match &socket {
+        Some(path) => request_within(path, req, APPIMAGE_REPLY),
+        None => Err(ClientError::NoSocket),
+    };
+    let journal = || {
+        offline::journal_roots()
+            .map(|roots| calisto_core::list_journal(&roots))
+            .unwrap_or_default()
+    };
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut out = std::io::stdout().lock();
+    let mut cmd = appimage_cmd::Cmd {
+        ask: &mut ask,
+        local: local.as_ref().map_err(String::as_str),
+        journal: &journal,
+        cancel: &cancel_on_interrupt,
+        pause: APPIMAGE_POLL,
+        input: &mut input,
+        out: &mut out,
+        env: &env,
+        flags: Flags {
+            json: args.json,
+            yes: args.yes,
+            dry_run: args.dry_run,
+        },
+        options: &options,
+    };
+    match cmd.run(command) {
+        Ok(Done::Ok) => ExitCode::SUCCESS,
+        Ok(Done::Refused) => ExitCode::from(EXIT_ERROR),
         Err(Stop::Client(e)) => fail(&e.to_string()),
         Err(Stop::Say(why)) => fail(&why),
     }
@@ -683,6 +762,7 @@ fn talk(args: &Args) -> Result<(), Failure> {
             | Command::Aur(_)
             | Command::Net(_)
             | Command::Profile(_)
+            | Command::Appimage(_)
             | Command::Panic { .. }
             | Command::Services(_)
             | Command::Undo { .. }
@@ -854,6 +934,7 @@ fn main() -> ExitCode {
         Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
         Command::Panic { on } => panic_command(on, &args),
         Command::Profile(ref command) => profile_command(Some(command), &args),
+        Command::Appimage(ref command) => appimage_command(command, &args),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(Failure::Client(e)) => fail(&e.to_string()),

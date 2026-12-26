@@ -252,6 +252,24 @@ pub fn request(socket: &Path, request: &Request) -> Result<Message, ClientError>
     decode(&request_line(socket, request)?)
 }
 
+/// [`request_at`] the newest version for a request the service answers only when its work is done:
+/// reading, downloading or extracting an image.
+///
+/// # Errors
+/// As [`request`].
+pub fn request_within(
+    socket: &Path,
+    request: &Request,
+    timeout: Duration,
+) -> Result<Message, ClientError> {
+    let mut stream = connect(socket)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(ClientError::Io)?;
+    send_at(&mut stream, request, LATEST_VERSION)?;
+    decode(&read_line(&mut BufReader::new(stream))?)
+}
+
 /// A password prompt (polkit, up to 120 s inside `calistod`) sits behind a net request.
 const NET_REPLY_TIMEOUT: Duration = Duration::from_secs(130);
 

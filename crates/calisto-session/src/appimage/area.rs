@@ -16,7 +16,7 @@ use calisto_proto::{
 };
 
 use super::jobs::{Hub, states};
-use super::{cleanup, flag, inspect};
+use super::{Env, cleanup, flag, inspect};
 use crate::profiles::{Filter, Wanted, Watcher};
 use crate::{Context, Source};
 
@@ -155,6 +155,12 @@ pub(crate) fn items(hub: &Hub) -> Vec<AppimageItem> {
             .job = Some(job.job);
     }
     items.into_values().collect()
+}
+
+/// The area as it stands, for the command line with the service stopped. Reads only.
+#[must_use]
+pub fn list(env: &Env) -> Vec<AppimageItem> {
+    items(&Hub::new(env.clone(), None))
 }
 
 fn watcher(hub: &Hub) -> (Vec<PathBuf>, Option<Watcher>) {

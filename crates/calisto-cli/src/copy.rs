@@ -29,6 +29,9 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
                          net unblock ID, net revert, net resume, net protected
   perfil                 aplicaciones que se abren aisladas
   perfil crear|ver|quitar|editar|buscar NOMBRE
+  appimage               AppImage instalados
+  appimage ver RUTA|NOMBRE | instalar RUTA | buscar [NOMBRE]
+  appimage actualizar|atras|quitar|revisar NOMBRE
   panic [--off]          quita los bloqueos de red (pide la contraseña) y abre sin perfil
                          las aplicaciones aisladas; --off vuelve a aislarlas
   scan                   antivirus: estado, carpetas vigiladas y firmas
@@ -59,8 +62,8 @@ Opciones:
   --user                 la unidad es de usuario, no del sistema (services)
   --now                  desactivar o enmascarar también la para ahora (services)
   --only                 no incluye lo que la vuelve a arrancar (services)
-  --dry-run              enseña qué cambiaría y no cambia nada (services, perfil, panic)
-  --yes                  no pregunta antes de aplicar (services, perfil)";
+  --dry-run              enseña qué cambiaría y no cambia nada (services, perfil, appimage, panic)
+  --yes                  no pregunta antes de aplicar (services, perfil, appimage)";
 
 pub const VERSION_LINE: &str = concat!("calisto ", env!("CARGO_PKG_VERSION"));
 
@@ -2122,5 +2125,357 @@ pub mod profiles {
 
     pub fn not_done(why: &str) -> String {
         format!("No se hizo: {why}.")
+    }
+}
+
+/// Words of `calisto appimage`, those of the approved preview where it has them.
+pub mod appimage {
+    use calisto_proto::{AppimageItem, OverviewAppimages, ProfileKey, Reason};
+
+    pub const HEAD_LIST: [&str; 4] = ["AppImage", "versión", "firma", "actualización"];
+    pub const EMPTY: &str =
+        "No hay AppImage instalados. Para instalar uno: calisto appimage instalar RUTA";
+    pub const UNSIGNED: &str = "sin firma";
+    pub const UP_TO_DATE: &str = "al día";
+    pub const NO_UPDATE_INFO: &str = "sin actualizaciones";
+    pub const NOT_CHECKED: &str = "sin comprobar";
+    pub const CHECK_FAILED: &str = "no se pudo comprobar";
+    pub const INSTALLING: &str = "instalando…";
+    pub const ALL_UP_TO_DATE: &str = "Todo al día.";
+    pub const NEEDS_DIRS: &str = "no hay un directorio donde leer: define HOME";
+
+    pub const PIN_NEW: &str = "  Es la primera vez: Calisto fijará esta clave.";
+    pub const PIN_SAME: &str = "  Es la clave que Calisto ya fijó.";
+    pub const PIN_CHANGED: &str =
+        "  No es la clave que Calisto fijó: quedará esperando tu revisión.";
+    pub const PIN_UNSIGNED_AFTER_SIGNED: &str =
+        "  Las anteriores venían firmadas: quedará esperando tu revisión.";
+    pub const SHEET_UNSIGNED: &str = "Sin firma. El archivo no trae firma, como la mayoría de los AppImage. Calisto no puede saber quién lo hizo: solo comprueba que cada descarga coincide con lo que publica su servidor.";
+    pub const SHEET_ELECTRON: &str = "Es una app de Electron. Arranca con --no-sandbox: el aislamiento propio de Chromium no funciona dentro de una caja de Calisto. La caja sigue siendo la barrera: no ve tus archivos, ni tus otras ventanas, ni lo que no le des aquí.";
+    pub const SHEET_NO_UPDATES: &str = "Actualizaciones: no trae información.";
+    pub const SCAN_ON_INSTALL: &str = "Antivirus: se analiza al instalar.";
+    pub const SCAN_STOPPED: &str = "Antivirus: sin análisis, el servicio está parado.";
+    pub const SCAN_CLEAN: &str = "Antivirus: limpio.";
+    pub const SCAN_NOT_DONE: &str = "Antivirus: sin análisis.";
+    pub const CREATE_TREE_HEADING: &str = "Se crea:";
+    pub const CREATE_PROFILE: &str = "sin red, sin GPU, sin sonido, sin tus archivos";
+    pub const CREATE_MENU: &str = "la entrada del menú, aislada";
+    pub const CREATE_HOME: &str = "su casa propia";
+    pub const SAME_INSTALLED: &str = "Esa misma imagen ya está instalada.";
+
+    pub const MATCHES_SIGNED: &str =
+        "Coincide con lo publicado (SHA-1 del .zsync) y con la clave fijada.";
+    pub const MATCHES_UNSIGNED: &str = "Coincide con lo publicado (SHA-1 del .zsync).";
+    pub const DONE: &str = "Hecho.";
+    pub const CANCELLED_JOB: &str = "Cancelado: no se ha cambiado nada.";
+    pub const OUTCOME_UNKNOWN: &str = "No se pudo saber cómo acabó: mira calisto appimage.";
+
+    pub const REVIEW_CHANGED: &str = "Las versiones anteriores venían firmadas con la clave que Calisto fijó. Esta viene firmada con otra. Puede ser que hayan cambiado de clave, o un archivo que no es suyo.";
+    pub const REVIEW_UNSIGNED: &str = "Las versiones anteriores venían firmadas con la clave que Calisto fijó. Esta no trae firma. Puede ser un descuido de quien la publica, o un archivo que no es suyo.";
+    pub const REVIEW_CHECK: &str = "Compruébalo en la web del proyecto antes de aceptar. Si aceptas, la clave nueva queda fijada y la vieja deja de valer. Si no, todo sigue como está y Calisto volverá a preguntarte con la siguiente versión.";
+    pub const REVIEW_TYPING: &str =
+        "Escribir el nombre evita aceptar sin querer. No para a un programa tuyo que ya actúe como tú.";
+    pub const FINGERPRINT_PINNED: &str = "fijada   ";
+    pub const FINGERPRINT_NEW: &str = "nueva    ";
+    pub const FINGERPRINT_INDENT: &str = "         ";
+    pub const FINGERPRINT_NONE: &str = "(sin firma)";
+
+    pub const VIEW_SIGNATURE: &str = "Firma";
+    pub const VIEW_UPDATES: &str = "Actualizaciones";
+    pub const VIEW_PREVIOUS: &str = "Anterior";
+    pub const VIEW_SCAN: &str = "Antivirus";
+    pub const VIEW_CONTENT: &str = "Contenido";
+    pub const VIEW_RUNNING: &str = "En marcha";
+    pub const VIEW_NONE: &str = "ninguna";
+    pub const VIEW_LABEL_WIDTH: usize = 17;
+
+    pub const LABEL: &str = "AppImage";
+
+    pub fn no_such(name: &str) -> String {
+        format!("No hay ningún AppImage llamado «{name}».")
+    }
+
+    pub fn key_short(groups: &str) -> String {
+        format!("clave … {groups}")
+    }
+
+    pub fn update_offered(version: &str) -> String {
+        format!("hay {version}")
+    }
+
+    pub fn waits_review(version: &str, unsigned: bool) -> String {
+        let why = if unsigned { "sin firma" } else { "otra clave" };
+        format!("{version} espera revisión: {why}")
+    }
+
+    pub fn not_installed(why: &str) -> String {
+        format!("no se instaló: {why}")
+    }
+
+    pub fn github(repository: &str) -> String {
+        format!("GitHub · {repository}")
+    }
+
+    pub fn sheet_header(name: &str, version: Option<&str>, size: &str) -> String {
+        match version {
+            Some(version) => format!("{name} {version} · AppImage tipo 2 · {size}"),
+            None => format!("{name} · AppImage tipo 2 · {size}"),
+        }
+    }
+
+    pub fn sheet_signed(uid: &str, fingerprint: &str) -> String {
+        format!("Firmado: «{uid}», huella {fingerprint}")
+    }
+
+    pub fn sheet_updates(line: &str, host: Option<&str>) -> String {
+        match host {
+            Some(host) => format!("Actualizaciones: {line} (desde {host})"),
+            None => format!("Actualizaciones: {line}"),
+        }
+    }
+
+    pub fn replaces(version: Option<&str>, older: bool) -> String {
+        let installed = version.map_or_else(
+            || "una versión".to_owned(),
+            |version| format!("la {version}"),
+        );
+        if older {
+            format!("Ya está instalada {installed}, más nueva: esta la sustituye.")
+        } else {
+            format!("Ya está instalada {installed}: esta la sustituye.")
+        }
+    }
+
+    pub fn extracted(size: &str) -> String {
+        format!("{size} extraídos, sin ejecutar nada")
+    }
+
+    fn grant(key: ProfileKey) -> (&'static str, &'static str) {
+        match key {
+            ProfileKey::Dri => ("GPU", "la GPU"),
+            ProfileKey::Pulseaudio => ("sonido", "el sonido"),
+            ProfileKey::Network => ("red", "la red"),
+            ProfileKey::Look => ("aspecto", "el aspecto"),
+        }
+    }
+
+    /// `trae libGL` from a proposal's `why` (`usr/lib/x: libGL.so`, `Electron: …`).
+    fn brings(why: &str) -> String {
+        if why.starts_with("Electron:") {
+            return "es de Electron".to_owned();
+        }
+        let word = why.rsplit_once(": ").map_or(why, |(_, word)| word);
+        let word = word.rsplit('/').next().unwrap_or(word);
+        let word = word.split_once(".so").map_or(word, |(stem, _)| stem);
+        format!("trae {word}")
+    }
+
+    pub fn proposed(proposals: &[(ProfileKey, &str)]) -> String {
+        let listed: Vec<String> = proposals
+            .iter()
+            .map(|(key, why)| format!("{} ({})", grant(*key).0, brings(why)))
+            .collect();
+        format!("Calisto propone (no marcado): {}.", listed.join(", "))
+    }
+
+    pub fn ask_grant(key: ProfileKey, why: &str) -> String {
+        let brings = brings(why);
+        let mut chars = brings.chars();
+        let brings: String = chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        format!("¿Darle {}? {brings} (s/N) ", grant(key).1)
+    }
+
+    pub fn installed_done(undo_id: &str) -> String {
+        format!("Hecho. Para deshacerlo: calisto undo {undo_id}")
+    }
+
+    pub fn check_offered(name: &str, version: &str) -> String {
+        format!("{name}: hay {version}.")
+    }
+
+    pub fn check_review(display: &str, version: &str, name: &str, unsigned: bool) -> String {
+        let what = if unsigned {
+            "llega sin firma"
+        } else {
+            "firmada con otra clave"
+        };
+        format!(
+            "{display}: {version} {what}, revísala en Barita o con «calisto appimage revisar {name}»."
+        )
+    }
+
+    pub fn check_failed(name: &str, why: &str) -> String {
+        format!("{name}: no se pudo comprobar ({why}).")
+    }
+
+    pub fn check_current(name: &str) -> String {
+        format!("{name}: al día.")
+    }
+
+    pub fn check_no_info(name: &str) -> String {
+        format!("{name}: no trae información de actualización.")
+    }
+
+    pub fn downloading(name: &str, version: Option<&str>, host: &str, size: &str) -> String {
+        match version {
+            Some(version) => format!("Descargando {name} {version} de {host} … {size}"),
+            None => format!("Descargando {name} de {host} … {size}"),
+        }
+    }
+
+    pub fn kept_previous(version: Option<&str>, undo_id: &str) -> String {
+        let old = version.map_or_else(
+            || "versión de antes".to_owned(),
+            |version| version.to_owned(),
+        );
+        format!(
+            "La {old} se guarda como versión anterior. Hecho. Para deshacerlo: calisto undo {undo_id}"
+        )
+    }
+
+    pub fn rolls_back(name: &str, to: &str, from: &str) -> String {
+        format!(
+            "{name} vuelve a la {to} (se extrae de nuevo, unos segundos). La {from} queda como anterior."
+        )
+    }
+
+    pub fn removes(size: &str) -> String {
+        format!("Se borran su contenido extraído ({size}), su perfil y su entrada del menú.")
+    }
+
+    pub fn removes_files(versions: &[&str], files: usize) -> String {
+        let listed = if versions.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", versions.join(" y "))
+        };
+        if files > 1 {
+            format!(
+                "Sus dos archivos .AppImage{listed} van a la papelera: deshacer los saca de ahí."
+            )
+        } else {
+            format!("Su archivo .AppImage{listed} va a la papelera: deshacer lo saca de ahí.")
+        }
+    }
+
+    pub fn keeps_home(home: &str) -> String {
+        format!("Su casa propia se queda: {home}")
+    }
+
+    pub fn nothing_to_review(name: &str) -> String {
+        format!("{name} no tiene nada que revisar.")
+    }
+
+    pub fn review_title(name: &str, version: Option<&str>, unsigned: bool) -> String {
+        let named = match version {
+            Some(version) => format!("{name} {version}"),
+            None => name.to_owned(),
+        };
+        if unsigned {
+            format!("{named} llega sin firma")
+        } else {
+            format!("{named}: otra clave")
+        }
+    }
+
+    pub fn pinned_since(date: &str) -> String {
+        format!("desde el {date}")
+    }
+
+    pub fn ask_typed(name: &str) -> String {
+        format!("Escribe «{name}» para aceptar: ")
+    }
+
+    pub fn accepted(name: &str, version: Option<&str>, unsigned: bool, undo_id: &str) -> String {
+        let what = if unsigned {
+            "aceptada sin firma"
+        } else {
+            "clave nueva aceptada"
+        };
+        let installed = version.map_or_else(String::new, |v| format!(" Instalada la {v}."));
+        format!("{name}: {what}.{installed} Para deshacerlo: calisto undo {undo_id}")
+    }
+
+    pub fn view_header(item: &AppimageItem, installed: Option<&str>) -> String {
+        let mut line = format!("{} · {}", item.name, item.key);
+        if let Some(version) = &item.version {
+            line.push_str(&format!(" · AppImage {version}"));
+        }
+        if let Some(installed) = installed {
+            line.push_str(&format!(" · instalado {installed}"));
+        }
+        line
+    }
+
+    pub fn view_content(tree: &str, file: &str) -> String {
+        format!("{tree} extraídos de su archivo de {file}")
+    }
+
+    pub fn status(counts: &OverviewAppimages) -> String {
+        let mut parts = vec![match counts.count {
+            1 => "1 instalado".to_owned(),
+            n => format!("{n} instalados"),
+        }];
+        match counts.updates {
+            0 => {}
+            1 => parts.push("1 con versión nueva".to_owned()),
+            n => parts.push(format!("{n} con versión nueva")),
+        }
+        match counts.reviews {
+            0 => {}
+            1 => parts.push("1 espera revisión".to_owned()),
+            n => parts.push(format!("{n} esperan revisión")),
+        }
+        parts.join(" · ")
+    }
+
+    pub fn refusal(reason: Option<Reason>) -> &'static str {
+        match reason {
+            Some(Reason::NotAppimage) => "el archivo no es un AppImage",
+            Some(Reason::Type1) => "es un AppImage de tipo 1, que Calisto no instala",
+            Some(Reason::WrongArch) => "no es para este procesador",
+            Some(Reason::PayloadUnsupported) => "Calisto no puede leer su contenido",
+            Some(Reason::TooLarge) => "es demasiado grande",
+            Some(Reason::BadSignature) => "su firma no es válida",
+            Some(Reason::ReviewNeeded) => {
+                "su firma no coincide con la fijada y queda esperando tu revisión"
+            }
+            Some(Reason::Detected) => "el antivirus encontró algo",
+            Some(Reason::NoUpdate) => "no hay una versión más nueva",
+            Some(Reason::DownloadFailed) => "la descarga falló",
+            Some(Reason::Mismatch) => "el archivo no coincide con lo esperado",
+            Some(Reason::X11Required) => "la aplicación necesita X11 y no se aísla",
+            Some(Reason::ShellExec) => "su orden es una línea de shell",
+            Some(Reason::FlatpakId) => "ya hay una aplicación Flatpak con ese identificador",
+            Some(Reason::Exists) => "ya está instalado o uno de sus archivos ya existe",
+            Some(Reason::TypedMismatch) => "el nombre escrito no es el de la aplicación",
+            Some(Reason::Busy) => "hay otro trabajo de AppImage en marcha",
+            Some(Reason::ChangedSince) => "un archivo cambió después; no se toca nada",
+            Some(Reason::Disabled) => "las acciones están desactivadas",
+            Some(Reason::InvalidTarget) => "no existe o no es válido",
+            Some(Reason::NotPending) => "no hay nada esperando revisión",
+            Some(Reason::Bus) => super::NO_SESSION_BUS,
+            Some(
+                Reason::Io
+                | Reason::Changed
+                | Reason::Protected
+                | Reason::ForbiddenPath
+                | Reason::NotOffered
+                | Reason::Appimage,
+            )
+            | None => "error de lectura o escritura",
+        }
+    }
+
+    pub const NO_PREVIOUS: &str = "no hay versión anterior";
+
+    pub fn not_done(why: &str, detail: Option<&str>) -> String {
+        match detail {
+            Some(detail) => format!("No se hizo: {why} ({detail})."),
+            None => format!("No se hizo: {why}."),
+        }
     }
 }

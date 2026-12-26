@@ -68,7 +68,7 @@ impl Env {
         self.data_home.join("applications")
     }
 
-    fn tilde(&self, path: &Path) -> String {
+    pub fn tilde(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
             Ok(rest) => format!("~/{}", rest.display()),

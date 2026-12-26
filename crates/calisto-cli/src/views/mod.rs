@@ -1,5 +1,6 @@
 //! Spanish views of each area: plain-text tables, relative times and optional colour.
 
+pub mod appimages;
 mod connections;
 mod drift;
 mod flatpak;
@@ -220,8 +221,8 @@ pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Opt
         | Area::Profiles
         | Area::ProfileCandidates
         | Area::NetRules
-        | Area::AurPending
-        | Area::Appimages => return None,
+        | Area::AurPending => return None,
+        Area::Appimages => appimages::render_list(&decode(values), options),
         Area::Flatpak => render_flatpak(&decode(values), options),
         Area::Journal => render_journal(&decode(values), options),
         Area::Vulnerabilities => render_vulns(&decode(values), options),

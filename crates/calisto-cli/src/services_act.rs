@@ -330,6 +330,10 @@ impl PortalStore for Store<'_> {
         self.portal.and_then(PortalStore::aur)
     }
 
+    fn appimages(&self) -> Option<&dyn calisto_core::appimage::AppimageTrees> {
+        self.portal.and_then(PortalStore::appimages)
+    }
+
     fn units(&self) -> Option<&dyn UnitManager> {
         Some(self.units)
     }

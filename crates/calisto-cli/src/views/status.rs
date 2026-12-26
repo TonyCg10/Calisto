@@ -228,6 +228,11 @@ pub fn render_status(
         let text = text.unwrap_or_else(|| copy::unavailable_status(&why(hello, area)));
         out.push(line(label, &text));
     }
+    if let Some(Some(counts)) = &overview.appimages
+        && counts.count > 0
+    {
+        out.push(line(copy::appimage::LABEL, &copy::appimage::status(counts)));
+    }
     out.push(String::new());
     out.push(copy::STATUS_FOOTER.to_owned());
     // Names and subjects come from other programs' files: no control bytes reach the terminal.
@@ -443,6 +448,28 @@ Detalle: calisto vulns | sensors | permissions | reviews | listeners | connectio
         assert!(
             out.starts_with("Calisto 0.1.0 · solo lectura · servicio parado, lectura directa\n")
         );
+    }
+
+    #[test]
+    fn appimages_get_a_line_only_when_one_is_installed() {
+        let mut o = overview();
+        o.appimages = Some(Some(calisto_proto::OverviewAppimages {
+            count: 3,
+            updates: 1,
+            reviews: 1,
+        }));
+        let out = render_status(&o, &hello(BTreeMap::new()), &parts(), &options(80));
+        assert!(
+            out.contains("3 instalados · 1 con versión nueva · 1 espera revisión"),
+            "{out}"
+        );
+        o.appimages = Some(Some(calisto_proto::OverviewAppimages {
+            count: 0,
+            updates: 0,
+            reviews: 0,
+        }));
+        let out = render_status(&o, &hello(BTreeMap::new()), &parts(), &options(80));
+        assert!(!out.contains("AppImage"), "{out}");
     }
 
     #[test]

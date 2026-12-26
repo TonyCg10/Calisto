@@ -17,7 +17,7 @@ use crate::copy;
 use crate::views::{StatusParts, decode};
 
 const MAX_DRIFT_BYTES: u64 = 4 * 1024 * 1024;
-const AREAS: [Area; 9] = [
+const AREAS: [Area; 10] = [
     Area::Vulnerabilities,
     Area::Services,
     Area::Listeners,
@@ -27,7 +27,18 @@ const AREAS: [Area; 9] = [
     Area::Reviews,
     Area::Connections,
     Area::Scans,
+    Area::Appimages,
 ];
+
+/// The AppImage surroundings of a command line: boxes run as its own children. A configuration that
+/// does not load keeps the defaults, so reading and undo still work.
+pub fn appimage_env(config: Option<&Path>) -> Option<calisto_session::appimage::Env> {
+    let path = config.map(Path::to_owned).or_else(calisto_session::config_path);
+    let config = calisto_core::load_config(path.as_deref()).unwrap_or_default();
+    let mut env = calisto_session::appimage::Env::discover(&config, &state_dir()?)?;
+    env.tools.units = false;
+    Some(env)
+}
 
 /// The user's roots with actions on: the command line reads and undoes with the service stopped.
 pub fn journal_roots() -> Option<calisto_core::Roots> {
@@ -107,6 +118,9 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
             items.extend(values(&allowed));
             Ok(items)
         }
+        Area::Appimages => appimage_env(None)
+            .map(|env| values(&calisto_session::appimage::list(&env)))
+            .ok_or_else(|| copy::appimage::NEEDS_DIRS.to_owned()),
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
         // `calisto aur pending` and `calisto perfil` read their own directories.
@@ -115,8 +129,7 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         | Area::NetRules
         | Area::AurPending
         | Area::Profiles
-        | Area::ProfileCandidates
-        | Area::Appimages => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
+        | Area::ProfileCandidates => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
     }
 }
 
@@ -168,11 +181,37 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
     (overview, hello, parts)
 }
 
+/// The AppImage trees an undo rebuilds, in this process.
+pub struct OfflineTrees(pub calisto_session::appimage::Env);
+
+impl calisto_core::appimage::AppimageTrees for OfflineTrees {
+    fn build(&self, version_dir: &Path) -> Result<(), calisto_proto::Reason> {
+        self.trees(&|name| self.running(name)).build(version_dir)
+    }
+
+    fn running(&self, name: &str) -> bool {
+        calisto_session::appimage::running_instances(&self.0, name) > 0
+    }
+}
+
+impl OfflineTrees {
+    fn trees<'a>(
+        &'a self,
+        running: &'a (dyn Fn(&str) -> bool + Sync),
+    ) -> calisto_session::appimage::Trees<'a> {
+        calisto_session::appimage::Trees {
+            env: &self.0,
+            running,
+        }
+    }
+}
+
 /// The permission store plus the AUR record: what `calisto undo` and `calisto aur approve` act
 /// through with the service stopped.
 pub struct CliPortal {
     dbus: calisto_session::DbusPortalStore,
     aur: calisto_session::sources::aur_pending::SessionAur,
+    pub appimages: Option<OfflineTrees>,
 }
 
 impl CliPortal {
@@ -180,6 +219,7 @@ impl CliPortal {
         CliPortal {
             dbus: calisto_session::DbusPortalStore::default(),
             aur: calisto_session::sources::aur_pending::SessionAur::new(state_dir),
+            appimages: None,
         }
     }
 
@@ -191,6 +231,12 @@ impl CliPortal {
 impl calisto_core::PortalStore for CliPortal {
     fn aur(&self) -> Option<&dyn calisto_core::AurStore> {
         Some(&self.aur)
+    }
+
+    fn appimages(&self) -> Option<&dyn calisto_core::appimage::AppimageTrees> {
+        self.appimages
+            .as_ref()
+            .map(|trees| trees as &dyn calisto_core::appimage::AppimageTrees)
     }
 
     fn id_state(

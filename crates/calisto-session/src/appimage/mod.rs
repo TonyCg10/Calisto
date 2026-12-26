@@ -25,6 +25,7 @@ use calisto_core::{Config, Roots};
 use calisto_proto::Reason;
 
 pub(crate) use area::AppimagesSource;
+pub use area::list;
 pub use cleanup::{running_instances, sweep};
 pub use inspect::inspect;
 pub use jobs::{Hub, Progress, Run, Trees, check, run};

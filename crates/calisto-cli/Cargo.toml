@@ -22,6 +22,12 @@ calisto-aur = { path = "../calisto-aur" }
 # serde and serde_json: the offline reader and the views decode the items of each area.
 serde.workspace = true
 serde_json.workspace = true
+# nix: blocks SIGINT and waits for it without unsafe, so Ctrl-C stops an offline AppImage job cleanly.
+nix = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+# testkit: fixture AppImages the offline tests build and never run.
+calisto-appimage = { path = "../calisto-appimage", features = ["testkit"] }
 
 [lints]
 workspace = true

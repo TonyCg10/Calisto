@@ -27,6 +27,7 @@ pub enum Command {
     Services(ServiceAct),
     Aur(AurCommand),
     Profile(ProfileCommand),
+    Appimage(AppimageCommand),
     /// `calisto panic [--off]` (`on` is false with `--off`): isolated applications start without their
     /// profile; as root, stop `calistod` and write the kill switch.
     Panic {
@@ -83,6 +84,19 @@ pub enum ProfileCommand {
     Remove(String),
     Edit(String),
     Find(String),
+}
+
+/// What `calisto appimage` was asked to do; `Install` holds the file's path, `View` a path or a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppimageCommand {
+    List,
+    View(String),
+    Install(String),
+    Check(Option<String>),
+    Update(String),
+    Rollback(String),
+    Remove(String),
+    Review(String),
 }
 
 /// What `calisto net` was asked to do.
@@ -327,12 +341,37 @@ fn with_flags(
             flags.reject(&["--dry-run", "--yes"])?;
             Command::Profile(change)
         }
+        Command::Appimage(change) => {
+            appimage_flags(&change, flags, json)?;
+            Command::Appimage(change)
+        }
         other => {
             flags.reject(&[])?;
             other
         }
     };
     Ok(command)
+}
+
+fn appimage_flags(
+    command: &AppimageCommand,
+    flags: &ActFlags,
+    json: bool,
+) -> Result<(), ArgsError> {
+    use AppimageCommand::{Install, Remove, Review, Rollback, Update};
+    match command {
+        Install(_) | Rollback(_) | Remove(_) => {
+            flags.reject(&["--dry-run", "--yes"])?;
+            if json && !(flags.yes || flags.dry_run) {
+                return Err(ArgsError::JsonNeedsYes);
+            }
+            Ok(())
+        }
+        Update(_) => flags.reject(&["--dry-run", "--yes"]),
+        // The typed name is the confirmation; `--yes` does not replace it.
+        Review(_) => flags.reject(&["--dry-run"]),
+        _ => flags.reject(&[]),
+    }
 }
 
 /// Whether a `net block` destination is an address or a CIDR rather than a name.
@@ -463,6 +502,41 @@ fn profile_of(rest: &[String]) -> Result<Command, ArgsError> {
         return Err(ArgsError::UnexpectedArgument(word.clone()));
     }
     Ok(Command::Profile(make(word.clone())))
+}
+
+fn appimage_of(rest: &[String]) -> Result<Command, ArgsError> {
+    use AppimageCommand::{Check, Install, List, Remove, Review, Rollback, Update, View};
+    let Some((sub, rest)) = rest.split_first() else {
+        return Ok(Command::Appimage(List));
+    };
+    let word = match rest {
+        [] => None,
+        [word] => Some(word.clone()),
+        [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+    };
+    let path = |word: Option<String>| word.ok_or(ArgsError::MissingValue("appimage"));
+    let name = |word: Option<String>| {
+        let word = path(word)?;
+        if is_valid_profile_name(&word) {
+            Ok(word)
+        } else {
+            Err(ArgsError::UnexpectedArgument(word))
+        }
+    };
+    let command = match sub.as_str() {
+        "ver" => View(path(word)?),
+        "instalar" => Install(path(word)?),
+        "buscar" => Check(match word {
+            Some(word) => Some(name(Some(word))?),
+            None => None,
+        }),
+        "actualizar" => Update(name(word)?),
+        "atras" => Rollback(name(word)?),
+        "quitar" => Remove(name(word)?),
+        "revisar" => Review(name(word)?),
+        other => return Err(ArgsError::UnknownCommand(format!("appimage {other}"))),
+    };
+    Ok(Command::Appimage(command))
 }
 
 fn net_of(rest: &[String]) -> Result<Command, ArgsError> {
@@ -615,6 +689,9 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
     }
     if first == "perfil" {
         return profile_of(rest);
+    }
+    if first == "appimage" {
+        return appimage_of(rest);
     }
     if first == "net" {
         return net_of(rest);
@@ -1097,6 +1174,40 @@ mod tests {
             parse("drift extra"),
             Err(ArgsError::UnexpectedArgument("extra".to_owned()))
         );
+    }
+
+    #[test]
+    fn appimage_commands() {
+        use AppimageCommand::{Check, Install, List, Review, View};
+        let command = |line| parse(line).unwrap().command;
+        assert_eq!(command("appimage"), Command::Appimage(List));
+        assert_eq!(
+            command("appimage instalar ./Krita.AppImage --dry-run"),
+            Command::Appimage(Install("./Krita.AppImage".to_owned()))
+        );
+        assert_eq!(command("appimage buscar"), Command::Appimage(Check(None)));
+        assert_eq!(
+            command("appimage ver krita"),
+            Command::Appimage(View("krita".to_owned()))
+        );
+        assert_eq!(
+            command("appimage revisar krita"),
+            Command::Appimage(Review("krita".to_owned()))
+        );
+        assert!(parse("appimage quitar obsidian --yes").unwrap().yes);
+        assert_eq!(
+            parse("appimage instalar a.AppImage --json"),
+            Err(ArgsError::JsonNeedsYes)
+        );
+        for line in [
+            "appimage instalar",
+            "appimage quitar ../x",
+            "appimage revisar krita --yes",
+            "appimage buscar a b",
+            "appimage saltar krita",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
     }
 
     #[test]

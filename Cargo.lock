@@ -271,10 +271,12 @@ dependencies = [
 name = "calisto-cli"
 version = "0.9.0"
 dependencies = [
+ "calisto-appimage",
  "calisto-aur",
  "calisto-core",
  "calisto-proto",
  "calisto-session",
+ "nix",
  "serde",
  "serde_json",
 ]
