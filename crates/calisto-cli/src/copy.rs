@@ -172,7 +172,18 @@ pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
             | Reason::FlatpakId
             | Reason::ForbiddenPath
             | Reason::NotOffered
-            | Reason::Exists,
+            | Reason::Exists
+            | Reason::NotAppimage
+            | Reason::Type1
+            | Reason::WrongArch
+            | Reason::PayloadUnsupported
+            | Reason::BadSignature
+            | Reason::ReviewNeeded
+            | Reason::Detected
+            | Reason::NoUpdate
+            | Reason::DownloadFailed
+            | Reason::Mismatch
+            | Reason::Appimage,
         ) => "el destino no admite este cambio",
     };
     format!("No se pudo deshacer {id}: {why}.")
@@ -939,6 +950,14 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::ProfileBus => "Bus de perfil",
         ActionKind::ProfileRemove => "Quitar perfil",
         ActionKind::Panic => "Pánico",
+        ActionKind::AppimageInstall => "Instalar AppImage",
+        ActionKind::AppimageUpdate => "Actualizar AppImage",
+        ActionKind::AppimageRollback => "Volver a la versión anterior",
+        ActionKind::AppimageRemove => "Quitar AppImage",
+        ActionKind::AppimageKeyAccept => "Aceptar firma",
+        ActionKind::AppimageKeyReject => "Rechazar firma",
+        ActionKind::AppimageCancel => "Cancelar AppImage",
+        ActionKind::AppimageDismiss => "Descartar fallo",
     }
 }
 
@@ -1367,7 +1386,18 @@ pub fn refusal(reason: Option<calisto_proto::Reason>, unit: &str, by: &[String])
             | Reason::FlatpakId
             | Reason::ForbiddenPath
             | Reason::NotOffered
-            | Reason::Exists,
+            | Reason::Exists
+            | Reason::NotAppimage
+            | Reason::Type1
+            | Reason::WrongArch
+            | Reason::PayloadUnsupported
+            | Reason::BadSignature
+            | Reason::ReviewNeeded
+            | Reason::Detected
+            | Reason::NoUpdate
+            | Reason::DownloadFailed
+            | Reason::Mismatch
+            | Reason::Appimage,
         )
         | None => "No: error de lectura o escritura en el diario.".to_owned(),
     }
@@ -1757,7 +1787,18 @@ No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Q
                 | Reason::FlatpakId
                 | Reason::ForbiddenPath
                 | Reason::NotOffered
-                | Reason::Exists,
+                | Reason::Exists
+                | Reason::NotAppimage
+                | Reason::Type1
+                | Reason::WrongArch
+                | Reason::PayloadUnsupported
+                | Reason::BadSignature
+                | Reason::ReviewNeeded
+                | Reason::Detected
+                | Reason::NoUpdate
+                | Reason::DownloadFailed
+                | Reason::Mismatch
+                | Reason::Appimage,
             )
             | None => "error de lectura o escritura",
         }
@@ -2062,7 +2103,18 @@ pub mod profiles {
                 | Reason::TypedMismatch
                 | Reason::NotPending
                 | Reason::Protected
-                | Reason::Busy,
+                | Reason::Busy
+                | Reason::NotAppimage
+                | Reason::Type1
+                | Reason::WrongArch
+                | Reason::PayloadUnsupported
+                | Reason::BadSignature
+                | Reason::ReviewNeeded
+                | Reason::Detected
+                | Reason::NoUpdate
+                | Reason::DownloadFailed
+                | Reason::Mismatch
+                | Reason::Appimage,
             )
             | None => "error de lectura o escritura",
         }

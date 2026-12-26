@@ -1,0 +1,10 @@
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_install","path":"/home/u/Descargas/krita.AppImage","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","replace":false,"grants":{"network":false,"dri":true,"pulseaudio":true}}]}}
+{"version":9,"request":{"type":"act","dry_run":true,"actions":[{"kind":"appimage_install","path":"/home/u/Descargas/krita.AppImage","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","replace":true,"grants":{"network":true,"dri":false,"pulseaudio":false}}]}}
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_update","name":"krita"}]}}
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_rollback","name":"krita"}]}}
+{"version":9,"request":{"type":"act","dry_run":true,"actions":[{"kind":"appimage_remove","name":"krita"}]}}
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_key_accept","name":"krita","fingerprint":"7A1D0C3E9B5F4A2D8E6C1B0F3A5D7C9E2B4FA9B4","typed":"krita"}]}}
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_key_accept","name":"krita","fingerprint":null,"typed":"krita"}]}}
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_key_reject","name":"krita"}]}}
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_cancel","name":"krita"}]}}
+{"version":9,"request":{"type":"act","dry_run":false,"actions":[{"kind":"appimage_dismiss","name":"krita"}]}}

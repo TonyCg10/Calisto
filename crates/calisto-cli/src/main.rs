@@ -422,6 +422,7 @@ fn empty_overview() -> OverviewItem {
     OverviewItem {
         connections: None,
         profiles: None,
+        appimages: None,
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: None,
@@ -542,7 +543,9 @@ fn watch_print(
         Message::Hello(_)
         | Message::Result(_)
         | Message::NetResult { .. }
-        | Message::FoundFolders { .. } => return,
+        | Message::FoundFolders { .. }
+        | Message::Inspected(_)
+        | Message::Checked { .. } => return,
     };
     let items: Vec<Value> = held
         .get(&area)

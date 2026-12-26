@@ -1002,6 +1002,7 @@ fn already(dry_run: bool) -> ActionResult {
         warnings: Vec::new(),
         effects: Vec::new(),
         protected_by: Vec::new(),
+        job: None,
     }
 }
 
@@ -1027,6 +1028,7 @@ fn conclude(
                 warnings,
                 effects,
                 protected_by: Vec::new(),
+                job: None,
             }
         }
         Some((status, reason)) => ActionResult {
@@ -1037,6 +1039,7 @@ fn conclude(
             warnings: Vec::new(),
             effects,
             protected_by: Vec::new(),
+            job: None,
         },
     }
 }
@@ -1073,6 +1076,7 @@ pub(crate) fn run(
             warnings: Vec::new(),
             effects: first.wire,
             protected_by: Vec::new(),
+            job: None,
         };
     }
     // The batch is planned again under the lock: a unit may have changed since the dry run.

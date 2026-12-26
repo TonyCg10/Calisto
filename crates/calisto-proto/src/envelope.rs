@@ -65,6 +65,14 @@ pub enum Request {
     ProfileFind {
         name: String,
     },
+    /// Protocol v9: what installing the file at `path` would do; changes nothing.
+    AppimageInspect {
+        path: String,
+    },
+    /// Protocol v9: fetch update information for one AppImage, or all (`name` null).
+    AppimageCheck {
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,6 +131,12 @@ enum RawRequest {
     ScanStop {},
     ProfileFind {
         name: String,
+    },
+    AppimageInspect {
+        path: String,
+    },
+    AppimageCheck {
+        name: Option<String>,
     },
 }
 
@@ -205,6 +219,51 @@ fn check_v7_action(action: &Action) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+const BAD_APPIMAGE_NAME: &str = "appimage name must match [a-z0-9][a-z0-9-]{0,62}";
+
+/// An AppImage name has the pattern of a profile name.
+fn check_appimage_name(name: &str) -> Result<(), ProtocolError> {
+    if !is_valid_profile_name(name) {
+        return Err(invalid(BAD_APPIMAGE_NAME));
+    }
+    Ok(())
+}
+
+fn check_absolute_path(path: &str) -> Result<(), ProtocolError> {
+    check_path(path)?;
+    if !path.starts_with('/') {
+        return Err(invalid("path must be absolute"));
+    }
+    Ok(())
+}
+
+fn check_v9_action(action: &Action) -> Result<(), ProtocolError> {
+    if let Some(name) = action.appimage_name() {
+        check_appimage_name(name)?;
+    }
+    match action {
+        Action::AppimageInstall { path, sha256, .. } => {
+            check_absolute_path(path)?;
+            if !is_sha256_hex(sha256) {
+                return Err(invalid("sha256 is 64 lowercase hex digits"));
+            }
+        }
+        Action::AppimageKeyAccept {
+            fingerprint, typed, ..
+        } => {
+            if fingerprint
+                .as_ref()
+                .is_some_and(|f| f.is_empty() || f.len() > crate::MAX_TEXT_UNITS)
+                || typed.len() > crate::MAX_TEXT_UNITS
+            {
+                return Err(invalid("fingerprint or typed name is empty or too long"));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> {
     for action in actions {
         if action.kind().min_version() > version {
@@ -228,6 +287,7 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
             return Err(invalid("not a valid unit name"));
         }
         check_v7_action(action)?;
+        check_v9_action(action)?;
         if let Some(name) = action.profile_name()
             && !is_valid_profile_name(name)
         {
@@ -290,6 +350,7 @@ fn check_profile_find(version: u32, name: &str) -> Result<(), ProtocolError> {
 ///
 /// # Errors
 /// `invalid_request`, `incompatible_version` or `unknown_area`.
+#[allow(clippy::too_many_lines)] // one arm per request type
 pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     if line.len() > MAX_REQUEST_BYTES {
@@ -363,6 +424,22 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
                 return Err(invalid("scan_stop needs protocol version 7"));
             }
             Request::ScanStop
+        }
+        RawRequest::AppimageInspect { path } => {
+            if version < 9 {
+                return Err(invalid("appimage_inspect needs protocol version 9"));
+            }
+            check_absolute_path(&path)?;
+            Request::AppimageInspect { path }
+        }
+        RawRequest::AppimageCheck { name } => {
+            if version < 9 {
+                return Err(invalid("appimage_check needs protocol version 9"));
+            }
+            if let Some(name) = &name {
+                check_appimage_name(name)?;
+            }
+            Request::AppimageCheck { name }
         }
         net => {
             if version < 6 {

@@ -592,6 +592,7 @@ mod tests {
             warnings: Vec::new(),
             effects: Vec::new(),
             protected_by: Vec::new(),
+            job: None,
         }
     }
 

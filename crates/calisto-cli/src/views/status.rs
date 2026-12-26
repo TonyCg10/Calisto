@@ -266,6 +266,7 @@ mod tests {
         OverviewItem {
             connections: None,
             profiles: None,
+            appimages: None,
             key: "overview".to_owned(),
             vulnerabilities: OverviewVulnerabilities {
                 total: Some(22),

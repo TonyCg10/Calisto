@@ -1,4 +1,4 @@
-//! The areas of protocols v1 to v8 and their wire names.
+//! The areas of protocols v1 to v9 and their wire names.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,10 +33,12 @@ pub enum Area {
     Profiles,
     /// Protocol v8.
     ProfileCandidates,
+    /// Protocol v9.
+    Appimages,
 }
 
 impl Area {
-    pub const ALL: [Area; 18] = [
+    pub const ALL: [Area; 19] = [
         Area::Overview,
         Area::Vulnerabilities,
         Area::Services,
@@ -55,6 +57,7 @@ impl Area {
         Area::Quarantine,
         Area::Profiles,
         Area::ProfileCandidates,
+        Area::Appimages,
     ];
 
     #[must_use]
@@ -78,6 +81,7 @@ impl Area {
             Area::Quarantine => "quarantine",
             Area::Profiles => "profiles",
             Area::ProfileCandidates => "profile_candidates",
+            Area::Appimages => "appimages",
         }
     }
 
@@ -89,6 +93,7 @@ impl Area {
             Area::AurPending => 4,
             Area::NetRules => 6,
             Area::Profiles | Area::ProfileCandidates => 8,
+            Area::Appimages => 9,
             Area::Connections | Area::Destinations => 3,
             Area::Flatpak | Area::Journal => 2,
             _ => 1,
@@ -134,6 +139,7 @@ mod tests {
         assert_eq!(Area::Quarantine.min_version(), 7);
         assert_eq!(Area::Profiles.min_version(), 8);
         assert_eq!(Area::ProfileCandidates.min_version(), 8);
+        assert_eq!(Area::Appimages.min_version(), 9);
         assert_eq!(Area::Reviews.min_version(), 1);
     }
 }

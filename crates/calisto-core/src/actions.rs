@@ -992,6 +992,15 @@ fn validate(action: &Action) -> Result<(), Reason> {
             is_valid_profile_name(name) && bounded_text(bus_name, MAX_BUS_NAME)
         }
         Action::Panic { .. } => true,
+        // Served by the AppImage code, never by this engine.
+        Action::AppimageInstall { .. }
+        | Action::AppimageUpdate { .. }
+        | Action::AppimageRollback { .. }
+        | Action::AppimageRemove { .. }
+        | Action::AppimageKeyAccept { .. }
+        | Action::AppimageKeyReject { .. }
+        | Action::AppimageCancel { .. }
+        | Action::AppimageDismiss { .. } => false,
     };
     if ok {
         Ok(())
@@ -1967,6 +1976,15 @@ impl<'a> Planner<'a> {
             Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. } => {
                 return Err(refused(Reason::InvalidTarget));
             }
+            // Served by the AppImage code; `validate` refused them already.
+            Action::AppimageInstall { .. }
+            | Action::AppimageUpdate { .. }
+            | Action::AppimageRollback { .. }
+            | Action::AppimageRemove { .. }
+            | Action::AppimageKeyAccept { .. }
+            | Action::AppimageKeyReject { .. }
+            | Action::AppimageCancel { .. }
+            | Action::AppimageDismiss { .. } => return Err(refused(Reason::InvalidTarget).into()),
         }
         Ok(())
     }
@@ -2264,6 +2282,7 @@ pub fn run(
             warnings: Vec::new(),
             effects: Vec::new(),
             protected_by: Vec::new(),
+            job: None,
         };
     }
     let wire: Vec<Effect> = effects.iter().flat_map(JEffect::wire).collect();
@@ -2280,6 +2299,7 @@ pub fn run(
             warnings,
             effects: wire,
             protected_by: Vec::new(),
+            job: None,
         };
     }
     if let Err((status, reason)) = journal::commit(roots, portal, &mut record) {
@@ -2294,6 +2314,7 @@ pub fn run(
         warnings,
         effects: wire,
         protected_by: Vec::new(),
+        job: None,
     }
 }
 

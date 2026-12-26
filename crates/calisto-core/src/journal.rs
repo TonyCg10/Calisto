@@ -225,6 +225,13 @@ fn summary(action: &Action) -> JournalSummary {
         | Action::ProfileBus { name, .. }
         | Action::ProfileRemove { name } => Some(name.clone()),
         Action::ProfileCreate { entry } => Some(entry.clone()),
+        Action::AppimageUpdate { name }
+        | Action::AppimageRollback { name }
+        | Action::AppimageRemove { name }
+        | Action::AppimageKeyAccept { name, .. }
+        | Action::AppimageKeyReject { name }
+        | Action::AppimageCancel { name }
+        | Action::AppimageDismiss { name } => Some(name.clone()),
         Action::DriftAck { .. }
         | Action::Panic { .. }
         | Action::UnitDisable { .. }
@@ -234,7 +241,8 @@ fn summary(action: &Action) -> JournalSummary {
         | Action::QuarantineMove { .. }
         | Action::ScanAllowRevoke { .. }
         | Action::ScanPathAdd { .. }
-        | Action::ScanPathRemove { .. } => None,
+        | Action::ScanPathRemove { .. }
+        | Action::AppimageInstall { .. } => None,
     };
     let unit = match action {
         Action::UnitDisable { scope, unit }
@@ -397,6 +405,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
         warnings: Vec::new(),
         effects: record.effects.iter().flat_map(JEffect::wire).collect(),
         protected_by: Vec::new(),
+        job: None,
     }
 }
 

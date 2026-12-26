@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use calisto_proto::{
-    Area, AreaState, ConnectionItem, DriftItem, Exposure, ListenerItem, OverviewAntivirus,
-    OverviewConnections, OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions,
-    OverviewProfiles, OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities,
-    PermSource, PermissionItem, ProfileItem, QuarantineItem, QuarantineState, ReviewItem,
-    ReviewState, ScanEngineItem, Scope, SensorItem, SensorKind, ServiceItem, VulnerabilityItem,
+    AppimageItem, Area, AreaState, ConnectionItem, DriftItem, Exposure, ListenerItem,
+    OverviewAntivirus, OverviewAppimages, OverviewConnections, OverviewDrift, OverviewItem,
+    OverviewListeners, OverviewPermissions, OverviewProfiles, OverviewReviews, OverviewSensors,
+    OverviewServices, OverviewVulnerabilities, PermSource, PermissionItem, ProfileItem,
+    QuarantineItem, QuarantineState, ReviewItem, ReviewState, ScanEngineItem, Scope, SensorItem,
+    SensorKind, ServiceItem, VulnerabilityItem,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -90,6 +91,12 @@ pub fn overview(
         errors: count(&items, |item| item.error.is_some()),
     });
 
+    let appimages = ready::<AppimageItem>(states, Area::Appimages).map(|items| OverviewAppimages {
+        count: u32::try_from(items.len()).unwrap_or(u32::MAX),
+        updates: count(&items, |item| item.update.available.is_some()),
+        reviews: count(&items, |item| item.review.is_some()),
+    });
+
     let sensor_count = |kind: SensorKind| {
         sensors
             .as_deref()
@@ -123,6 +130,7 @@ pub fn overview(
         antivirus: Some(antivirus),
         connections: Some(connections),
         profiles: Some(profiles),
+        appimages: Some(appimages),
         key: OverviewItem::KEY.to_owned(),
         vulnerabilities: OverviewVulnerabilities {
             total: vulnerabilities
