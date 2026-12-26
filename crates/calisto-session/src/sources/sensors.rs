@@ -82,10 +82,10 @@ fn app_of_use(sensor: &SensorUse, proc_root: &Path) -> (AppRef, Option<u32>) {
     let mut app = sensor
         .pid
         .map_or_else(AppRef::unknown, |pid| app_of_pid(proc_root, pid));
-    if app.kind == AppKind::Unknown {
-        if let Some(name) = sensor.name.as_deref().or(sensor.binary.as_deref()) {
-            app.name = bound_text(name);
-        }
+    if app.kind == AppKind::Unknown
+        && let Some(name) = sensor.name.as_deref().or(sensor.binary.as_deref())
+    {
+        app.name = bound_text(name);
     }
     (app, sensor.pid)
 }

@@ -1,4 +1,4 @@
-//! `calisto appimage` views: the list, the block of one installed AppImage and the signature fingerprints.
+//! `calisto appimage` views: the list, the block of one installed `AppImage` and the signature fingerprints.
 
 use calisto_core::parse_rfc3339;
 use calisto_proto::{AppimageItem, ReviewKind, ScanState, SignatureState, UpdateKind};
@@ -120,10 +120,7 @@ pub fn render_list(items: &[AppimageItem], _options: &RenderOptions) -> String {
         .map(|item| {
             let (last, tail) = update(item);
             let version = item.version.clone().unwrap_or_else(|| "-".to_owned());
-            (
-                [item.name.clone(), version, signature(item), last],
-                tail,
-            )
+            ([item.name.clone(), version, signature(item), last], tail)
         })
         .collect();
     let head = words::HEAD_LIST.map(str::to_owned);
@@ -155,7 +152,7 @@ fn line(label: &str, value: &str) -> String {
     )
 }
 
-/// One installed AppImage.
+/// One installed `AppImage`.
 pub fn render_view(item: &AppimageItem, options: &RenderOptions, utc_offset: i64) -> String {
     let installed = item
         .installed_at

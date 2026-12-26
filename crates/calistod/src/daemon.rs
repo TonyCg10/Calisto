@@ -218,10 +218,10 @@ pub fn run(options: &Options) -> i32 {
     } else {
         load_kernel()
     };
-    if let Err(reason) = &kernel {
-        if !disabled {
-            log::warn(&format!("kernel programs not loaded: {reason}"));
-        }
+    if let Err(reason) = &kernel
+        && !disabled
+    {
+        log::warn(&format!("kernel programs not loaded: {reason}"));
     }
     let paths = Paths {
         cgroup_root: PathBuf::from("/sys/fs/cgroup"),

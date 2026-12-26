@@ -69,7 +69,7 @@ pub enum Request {
     AppimageInspect {
         path: String,
     },
-    /// Protocol v9: fetch update information for one AppImage, or all (`name` null).
+    /// Protocol v9: fetch update information for one `AppImage`, or all (`name` null).
     AppimageCheck {
         name: Option<String>,
     },
@@ -221,7 +221,7 @@ fn check_v7_action(action: &Action) -> Result<(), ProtocolError> {
 
 const BAD_APPIMAGE_NAME: &str = "appimage name must match [a-z0-9][a-z0-9-]{0,62}";
 
-/// An AppImage name has the pattern of a profile name.
+/// An `AppImage` name has the pattern of a profile name.
 fn check_appimage_name(name: &str) -> Result<(), ProtocolError> {
     if !is_valid_profile_name(name) {
         return Err(invalid(BAD_APPIMAGE_NAME));
@@ -250,14 +250,12 @@ fn check_v9_action(action: &Action) -> Result<(), ProtocolError> {
         }
         Action::AppimageKeyAccept {
             fingerprint, typed, ..
-        } => {
-            if fingerprint
-                .as_ref()
-                .is_some_and(|f| f.is_empty() || f.len() > crate::MAX_TEXT_UNITS)
-                || typed.len() > crate::MAX_TEXT_UNITS
-            {
-                return Err(invalid("fingerprint or typed name is empty or too long"));
-            }
+        } if (fingerprint
+            .as_ref()
+            .is_some_and(|f| f.is_empty() || f.len() > crate::MAX_TEXT_UNITS)
+            || typed.len() > crate::MAX_TEXT_UNITS) =>
+        {
+            return Err(invalid("fingerprint or typed name is empty or too long"));
         }
         _ => {}
     }

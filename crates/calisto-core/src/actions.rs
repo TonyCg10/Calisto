@@ -169,7 +169,7 @@ pub trait PortalStore {
         None
     }
 
-    /// The AppImage extractor and process check; without it an undo that moves an AppImage is refused.
+    /// The `AppImage` extractor and process check; without it an undo that moves an `AppImage` is refused.
     fn appimages(&self) -> Option<&dyn AppimageTrees> {
         None
     }
@@ -347,7 +347,7 @@ pub(crate) enum JEffect {
         before: bool,
         after: bool,
     },
-    /// The `current` and `previous` links of one AppImage (`app` is its store directory).
+    /// The `current` and `previous` links of one `AppImage` (`app` is its store directory).
     AppimageSwitch {
         app: PathBuf,
         before: Links,
@@ -814,7 +814,9 @@ impl JEffect {
     /// Drops the bytes a record no longer keeps.
     pub(crate) fn strip(&mut self) {
         match self {
-            JEffect::Override { before, after, .. } | JEffect::File { before, after, .. } => {
+            JEffect::Override { before, after, .. }
+            | JEffect::File { before, after, .. }
+            | JEffect::AppimageFile { before, after, .. } => {
                 *before = None;
                 *after = None;
             }
@@ -823,10 +825,6 @@ impl JEffect {
                 *after = None;
             }
             JEffect::PortalId { before, after, .. } => {
-                *before = None;
-                *after = None;
-            }
-            JEffect::AppimageFile { before, after, .. } => {
                 *before = None;
                 *after = None;
             }
@@ -2051,10 +2049,10 @@ impl<'a> Planner<'a> {
                 self.scan_ready(Some(id))?;
                 let (effect, entry) = qstore::plan_restore(self.roots, id, *allow, self.now)?;
                 self.quarantine_effects.push(effect);
-                if let Some(entry) = entry {
-                    if !self.allow_sim()?.now.add(entry) {
-                        return Err(refused(Reason::TooLarge));
-                    }
+                if let Some(entry) = entry
+                    && !self.allow_sim()?.now.add(entry)
+                {
+                    return Err(refused(Reason::TooLarge));
                 }
             }
             Action::QuarantineMove { id } => {
@@ -2164,18 +2162,20 @@ impl<'a> Planner<'a> {
                 }
             }
             // `run` sends unit batches to `unit_actions`; a mixed batch never gets here.
-            Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. } => {
-                return Err(refused(Reason::InvalidTarget));
-            }
-            // Served by the AppImage code; `validate` refused them already.
-            Action::AppimageInstall { .. }
+            // The AppImage actions are served by the AppImage code; `validate` refused them already.
+            Action::UnitDisable { .. }
+            | Action::UnitMask { .. }
+            | Action::UnitStop { .. }
+            | Action::AppimageInstall { .. }
             | Action::AppimageUpdate { .. }
             | Action::AppimageRollback { .. }
             | Action::AppimageRemove { .. }
             | Action::AppimageKeyAccept { .. }
             | Action::AppimageKeyReject { .. }
             | Action::AppimageCancel { .. }
-            | Action::AppimageDismiss { .. } => return Err(refused(Reason::InvalidTarget).into()),
+            | Action::AppimageDismiss { .. } => {
+                return Err(refused(Reason::InvalidTarget));
+            }
         }
         Ok(())
     }

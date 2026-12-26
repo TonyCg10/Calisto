@@ -100,7 +100,7 @@ pub fn run(argv: &[OsString], host: &mut dyn Host) -> Outcome {
 }
 
 /// The panic path and «Abrir sin perfil esta vez»: the command as written, on the host. A program in
-/// Calisto's AppImage store gets `APPDIR` from its path alone (F5-B 7.2); no profile is read.
+/// Calisto's `AppImage` store gets `APPDIR` from its path alone (F5-B 7.2); no profile is read.
 fn exec_unprofiled(host: &mut dyn Host, command: &[OsString]) -> Outcome {
     let data_home = &host.env().profile.data_home;
     let set: Vec<(OsString, OsString)> =
@@ -266,7 +266,7 @@ fn require_program(
         .ok_or_else(|| Refusal::new(copy::missing_program(&exec[0])))
 }
 
-/// Q1 (F5-B 13b): the antivirus found something in this AppImage's current tree.
+/// Q1 (F5-B 13b): the antivirus found something in this `AppImage`'s current tree.
 fn detected(env: &RunEnv, profile: &Profile) -> Result<(), Refusal> {
     let Some(table) = &profile.appimage else {
         return Ok(());

@@ -1,4 +1,4 @@
-//! What an extracted AppImage tree says about the application (spec 5.3-5.6). Every path is resolved by hand
+//! What an extracted `AppImage` tree says about the application (spec 5.3-5.6). Every path is resolved by hand
 //! inside the tree's root, so no link of the image reaches outside it. Reads files, never runs one.
 
 use std::collections::VecDeque;

@@ -1,4 +1,4 @@
-//! Reads a type 2 AppImage as data (ELF sections, squashfs payload) and extracts it within bounds. It never runs
+//! Reads a type 2 `AppImage` as data (ELF sections, squashfs payload) and extracts it within bounds. It never runs
 //! the file.
 
 mod electron;
@@ -23,7 +23,7 @@ pub use tree::{TreeFacts, inspect_tree};
 
 use std::fmt;
 
-/// Largest AppImage file.
+/// Largest `AppImage` file.
 pub const MAX_FILE: u64 = 2 << 30;
 /// Largest ELF section the reader loads.
 pub const MAX_SECTION: u64 = 64 << 10;

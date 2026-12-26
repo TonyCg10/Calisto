@@ -70,7 +70,7 @@ pub fn chromium_failed(sign: &str, name: &str) -> String {
     )
 }
 
-/// Q1: an AppImage the antivirus found something in opens only without its profile, chosen on the notice.
+/// Q1: an `AppImage` the antivirus found something in opens only without its profile, chosen on the notice.
 #[must_use]
 pub fn detected(signature: Option<&str>) -> String {
     match signature {

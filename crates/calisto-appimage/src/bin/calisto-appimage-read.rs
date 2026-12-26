@@ -1,4 +1,4 @@
-//! `calisto-appimage-read --report [--stdin] [--out <dir>]`: reads the AppImage on fd 3 (or stdin), extracts it into
+//! `calisto-appimage-read --report [--stdin] [--out <dir>]`: reads the `AppImage` on fd 3 (or stdin), extracts it into
 //! `/out` and prints one JSON line. The session runs it inside bubblewrap, with `/proc` mounted.
 
 use std::fs::File;

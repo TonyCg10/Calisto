@@ -1,4 +1,4 @@
-//! AppImage store, signature pin and install/update/rollback/remove plans (F5-B 6); nothing here runs a program.
+//! `AppImage` store, signature pin and install/update/rollback/remove plans (F5-B 6); nothing here runs a program.
 
 use std::path::Path;
 
@@ -17,6 +17,6 @@ pub trait AppimageTrees {
     /// # Errors
     /// The image cannot be extracted.
     fn build(&self, version_dir: &Path) -> Result<(), Reason>;
-    /// Does an instance of this AppImage run? Its trees then stay (N16).
+    /// Does an instance of this `AppImage` run? Its trees then stay (N16).
     fn running(&self, name: &str) -> bool;
 }

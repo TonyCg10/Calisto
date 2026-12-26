@@ -94,7 +94,7 @@ pub struct ActionsBackend {
     /// Where the v8 profile actions and `profile_find` work; without it they are refused.
     profiles: Option<ProfileEnv>,
     units: Option<DbusUnitManager>,
-    /// The AppImage jobs: `appimage_*` actions, and the trees an undo rebuilds. Set by the service.
+    /// The `AppImage` jobs: `appimage_*` actions, and the trees an undo rebuilds. Set by the service.
     pub(crate) appimages: Option<Arc<Hub>>,
 }
 

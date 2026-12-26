@@ -156,7 +156,7 @@ pub fn default_profile(entry: &str, name: &str, exec: Vec<String>, offered: &Off
     }
 }
 
-/// `$XDG_DATA_HOME/calisto/appimages`: Calisto's AppImage store (F5-B 6.4).
+/// `$XDG_DATA_HOME/calisto/appimages`: Calisto's `AppImage` store (F5-B 6.4).
 #[must_use]
 pub fn appimage_store(data_home: &std::path::Path) -> std::path::PathBuf {
     data_home.join("calisto/appimages")

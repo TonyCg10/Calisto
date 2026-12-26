@@ -68,7 +68,7 @@ pub trait Source {
     fn scan_jobs(&self) -> Option<scan::jobs::Jobs> {
         None
     }
-    /// The AppImage jobs the actions and requests go to; only the `appimages` source has them.
+    /// The `AppImage` jobs the actions and requests go to; only the `appimages` source has them.
     fn appimages(&self) -> Option<Arc<appimage::Hub>> {
         None
     }

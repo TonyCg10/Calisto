@@ -390,7 +390,7 @@ impl Action {
         }
     }
 
-    /// The AppImage an action addresses, when it addresses one by name.
+    /// The `AppImage` an action addresses, when it addresses one by name.
     #[must_use]
     pub fn appimage_name(&self) -> Option<&str> {
         match self {
@@ -463,7 +463,7 @@ pub enum Reason {
     NotOffered,
     /// Protocol v8: the profile or its launcher file already exists.
     Exists,
-    /// Protocol v9: the file is not an AppImage.
+    /// Protocol v9: the file is not an `AppImage`.
     NotAppimage,
     /// Protocol v9: a type 1 image.
     Type1,
@@ -483,7 +483,7 @@ pub enum Reason {
     DownloadFailed,
     /// Protocol v9: the download or the new image is not what was announced.
     Mismatch,
-    /// Protocol v9: an AppImage profile is removed as an AppImage.
+    /// Protocol v9: an `AppImage` profile is removed as an `AppImage`.
     Appimage,
 }
 
@@ -607,7 +607,7 @@ pub enum Effect {
         before: bool,
         after: bool,
     },
-    /// Protocol v9: the versions an AppImage holds (`null` = not installed).
+    /// Protocol v9: the versions an `AppImage` holds (`null` = not installed).
     Appimage {
         name: String,
         before: Option<AppimageVersions>,
@@ -620,7 +620,7 @@ pub enum Effect {
     },
 }
 
-/// The current and previous version of an installed AppImage.
+/// The current and previous version of an installed `AppImage`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppimageVersions {
     pub current: Option<String>,
@@ -640,7 +640,7 @@ pub struct ActionResult {
     /// Protocol v5, with reason `protected`: the protected entries the rule reaches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_by: Vec<String>,
-    /// Protocol v9, with status `accepted`: the name of the AppImage job.
+    /// Protocol v9, with status `accepted`: the name of the `AppImage` job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
 }

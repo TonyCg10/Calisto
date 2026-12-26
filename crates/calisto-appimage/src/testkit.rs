@@ -1,4 +1,4 @@
-//! Fixture AppImages for tests: a stub ELF with the `AppImage` magic and sections, then a squashfs written by
+//! Fixture `AppImage`s for tests: a stub ELF with the `AppImage` magic and sections, then a squashfs written by
 //! backhand, plus byte surgery for the hostile shapes its writer refuses to produce.
 //!
 //! The stub has no program headers, so the kernel refuses to run it. Its bytes hold a shell line that writes
@@ -210,6 +210,9 @@ fn runtime(spec: &FixtureSpec) -> Vec<u8> {
 }
 
 /// Where the payload of a built image starts.
+///
+/// # Panics
+/// The image is too short to hold an ELF header.
 #[must_use]
 pub fn payload_offset(image: &[u8]) -> usize {
     let entries = usize::from(u16::from_le_bytes([image[60], image[61]]));

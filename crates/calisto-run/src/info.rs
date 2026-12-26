@@ -24,7 +24,7 @@ pub fn memfd(text: &str) -> io::Result<OwnedFd> {
     Ok(OwnedFd::from(file))
 }
 
-/// An AppImage's tree, through the `current` link as it is now: the box keeps that version while it runs.
+/// An `AppImage`'s tree, through the `current` link as it is now: the box keeps that version while it runs.
 ///
 /// # Errors
 /// The tree is missing or not a directory.

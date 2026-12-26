@@ -1,4 +1,4 @@
-//! Area `appimages`: one item per installed AppImage and per first install under way or failed, re-read when the
+//! Area `appimages`: one item per installed `AppImage` and per first install under way or failed, re-read when the
 //! store's files or a job move.
 
 use std::collections::BTreeMap;
@@ -267,7 +267,7 @@ impl Source for AppimagesSource {
     fn spawn(self: Box<Self>, ctx: Context) -> JoinHandle<()> {
         thread::spawn(move || {
             serve(&self.hub, &ctx.shutdown, |items| {
-                ctx.publisher.publish(items)
+                ctx.publisher.publish(items);
             });
         })
     }

@@ -126,26 +126,25 @@ pub(crate) fn recheck(env: &Env, roots: &Roots) {
                     },
                 )
         });
-        match another {
-            Some(item) => write_flag(
+        if let Some(item) = another {
+            write_flag(
                 &app,
                 &Flag {
                     at: item.at,
                     signature: item.signature,
                     path: item.from,
                 },
-            ),
-            None => {
-                let _ = std::fs::remove_file(app.detected_json());
-                set_scan(
-                    &app,
-                    Scan {
-                        state: ScanState::Clean,
-                        at: Some(rfc3339(SystemTime::now())),
-                        detail: None,
-                    },
-                );
-            }
+            );
+        } else {
+            let _ = std::fs::remove_file(app.detected_json());
+            set_scan(
+                &app,
+                Scan {
+                    state: ScanState::Clean,
+                    at: Some(rfc3339(SystemTime::now())),
+                    detail: None,
+                },
+            );
         }
     }
 }

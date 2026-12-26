@@ -248,7 +248,11 @@ fn run(env: &Env, fake: &Fake, input: &str, command: &AppimageCommand) -> (bool,
 #[test]
 fn the_list_matches_the_preview() {
     let tmp = Tmp::new("list");
-    let fake = Fake::new(vec![vec![obsidian(), krita("5.2.9", Some("5.2.10")), kdenlive()]]);
+    let fake = Fake::new(vec![vec![
+        obsidian(),
+        krita("5.2.9", Some("5.2.10")),
+        kdenlive(),
+    ]]);
     let (ok, out) = run(&tmp.env(), &fake, "", &AppimageCommand::List);
     assert!(ok);
     assert_eq!(
@@ -259,7 +263,12 @@ Krita       5.2.9     clave … 55E7 A9B4     hay 5.2.10        (download.kde.or
 Kdenlive    25.08.3   clave … 91AE 3C27     25.12.0 espera revisión: otra clave
 "
     );
-    let (ok, out) = run(&tmp.env(), &Fake::new(vec![Vec::new()]), "", &AppimageCommand::List);
+    let (ok, out) = run(
+        &tmp.env(),
+        &Fake::new(vec![Vec::new()]),
+        "",
+        &AppimageCommand::List,
+    );
     assert!(ok);
     assert_eq!(
         out,
@@ -346,7 +355,10 @@ fn yes_grants_nothing_and_refusals_change_nothing() {
     let fake = Fake::new(vec![Vec::new()]);
     let (done, out) = run_with(&env, Some(&fake), None, Flags::default(), "", &command);
     assert!(matches!(done, Ok(Done::Refused)));
-    assert_eq!(out, "No se hizo: es un AppImage de tipo 1, que Calisto no instala.\n");
+    assert_eq!(
+        out,
+        "No se hizo: es un AppImage de tipo 1, que Calisto no instala.\n"
+    );
 
     let mut fake = Fake::new(vec![Vec::new()]);
     fake.inspected = Some(inspected());
@@ -606,11 +618,17 @@ fn with_the_service_stopped_it_installs_here_and_undo_takes_it_back() {
     };
     let (done, out) = run_with(&env, None, Some(&here), dry, "", &command);
     assert!(matches!(done, Ok(Done::Ok)), "{out}");
-    assert!(out.ends_with("Prueba hecha: no se ha cambiado nada.\n"), "{out}");
+    assert!(
+        out.ends_with("Prueba hecha: no se ha cambiado nada.\n"),
+        "{out}"
+    );
 
     let (done, out) = run_with(&env, None, Some(&here), yes, "", &command);
     assert!(matches!(done, Ok(Done::Ok)), "{out}");
-    assert!(out.contains("Antivirus: sin análisis, el servicio está parado."), "{out}");
+    assert!(
+        out.contains("Antivirus: sin análisis, el servicio está parado."),
+        "{out}"
+    );
     let id = out
         .trim_end()
         .rsplit_once("calisto undo ")
@@ -621,7 +639,14 @@ fn with_the_service_stopped_it_installs_here_and_undo_takes_it_back() {
     assert_eq!(installed.len(), 1);
     let name = installed[0].key.clone();
     assert!(store.join(&name).join("current/tree/AppRun").is_file());
-    let (done, out) = run_with(&env, None, Some(&here), Flags::default(), "", &AppimageCommand::List);
+    let (done, out) = run_with(
+        &env,
+        None,
+        Some(&here),
+        Flags::default(),
+        "",
+        &AppimageCommand::List,
+    );
     assert!(matches!(done, Ok(Done::Ok)));
     assert!(out.contains("App         1.0       sin firma"), "{out}");
 

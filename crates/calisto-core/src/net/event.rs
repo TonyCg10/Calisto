@@ -162,7 +162,9 @@ pub fn decode_event(bytes: &[u8]) -> Option<RawEvent> {
 #[must_use]
 pub fn decode_tasks(bytes: &[u8]) -> Vec<TaskRecord> {
     bytes
-        .chunks_exact(TASK_SIZE)
+        .as_chunks::<TASK_SIZE>()
+        .0
+        .iter()
         .filter_map(|rec| {
             let path = cstr(rec.get(16..16 + TASK_PATH_LEN)?);
             (!path.is_empty()).then_some(TaskRecord {
@@ -178,7 +180,9 @@ pub fn decode_tasks(bytes: &[u8]) -> Vec<TaskRecord> {
 #[must_use]
 pub fn decode_socks(bytes: &[u8]) -> Vec<SockRecord> {
     bytes
-        .chunks_exact(SOCK_SIZE)
+        .as_chunks::<SOCK_SIZE>()
+        .0
+        .iter()
         .filter_map(|rec| {
             Some(SockRecord {
                 tgid: u32_at(rec, 0)?,

@@ -33,11 +33,11 @@ pub struct Profile {
     pub own: Vec<String>,
     /// `[bus] talk`.
     pub talk: Vec<String>,
-    /// `[appimage]`: the program lives in Calisto's AppImage store (F5-B 7.1).
+    /// `[appimage]`: the program lives in Calisto's `AppImage` store (F5-B 7.1).
     pub appimage: Option<AppimageTable>,
 }
 
-/// `[appimage]` of a profile Calisto made for an AppImage.
+/// `[appimage]` of a profile Calisto made for an `AppImage`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppimageTable {
     /// The store directory `$XDG_DATA_HOME/calisto/appimages/<name>`.

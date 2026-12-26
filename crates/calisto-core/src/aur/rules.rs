@@ -559,12 +559,11 @@ fn writes_outside_line(line: &str) -> bool {
                 segment.push(w);
             }
             Tok::Op(op @ (">" | ">>" | ">&")) => {
-                if *op != ">&" {
-                    if let Some(Tok::Word(target)) = toks.get(i + 1) {
-                        if outside(target) {
-                            return true;
-                        }
-                    }
+                if *op != ">&"
+                    && let Some(Tok::Word(target)) = toks.get(i + 1)
+                    && outside(target)
+                {
+                    return true;
                 }
                 i += 1;
             }

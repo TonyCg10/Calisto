@@ -42,10 +42,11 @@ fn main_group(text: &str) -> BTreeMap<&str, &str> {
         let line = line.trim();
         if line.starts_with('[') {
             inside = line == GROUP;
-        } else if inside && !line.starts_with('#') {
-            if let Some((key, value)) = line.split_once('=') {
-                out.entry(key.trim()).or_insert_with(|| value.trim());
-            }
+        } else if inside
+            && !line.starts_with('#')
+            && let Some((key, value)) = line.split_once('=')
+        {
+            out.entry(key.trim()).or_insert_with(|| value.trim());
         }
     }
     out
@@ -147,7 +148,7 @@ pub fn menu_entry(
     Ok(out)
 }
 
-/// The menu entry of an AppImage's profile (F5-B 7.1): [`menu_entry`] from the image's own entry, plus its
+/// The menu entry of an `AppImage`'s profile (F5-B 7.1): [`menu_entry`] from the image's own entry, plus its
 /// `Comment`, `Icon=` the absolute path of the stored icon (none without one) and
 /// `X-Calisto-AppImage=<store name>`. There is no system entry, so nothing is hidden.
 ///

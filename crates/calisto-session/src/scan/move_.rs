@@ -94,7 +94,7 @@ pub struct Quarantiner {
     burst_told: Option<Instant>,
     /// Bumped after every filed detection; the `quarantine` area re-reads when it moves.
     changed: Arc<AtomicU64>,
-    /// The AppImage store: a detection held in an app's current version is flagged there (Q1).
+    /// The `AppImage` store: a detection held in an app's current version is flagged there (Q1).
     store: Option<std::path::PathBuf>,
 }
 

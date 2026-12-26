@@ -161,10 +161,10 @@ pub fn collect_permissions_once() -> Result<Vec<PermissionItem>, super::SourceEr
         .flat_map(|inst| app_ids(&inst.join("app")))
         .collect();
     let mut items = collect_flatpak(&layout.installations, &layout.overrides);
-    if let Some(connection) = &connection {
-        if let Ok(portal) = collect_portal(connection, &|id| installed_ids.contains(id)) {
-            items.extend(name_portal_apps(portal, &layout));
-        }
+    if let Some(connection) = &connection
+        && let Ok(portal) = collect_portal(connection, &|id| installed_ids.contains(id))
+    {
+        items.extend(name_portal_apps(portal, &layout));
     }
     Ok(items)
 }

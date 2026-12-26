@@ -1,4 +1,4 @@
-//! AppImage install, update, rollback, remove and key plans: facts in, journalled file operations out, and
+//! `AppImage` install, update, rollback, remove and key plans: facts in, journalled file operations out, and
 //! their commit and the journal's undo checks.
 
 use std::collections::BTreeSet;
@@ -100,7 +100,7 @@ impl From<Reason> for Stop {
 /// Who holds a profile name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Taken {
-    /// A profile that is not an AppImage's.
+    /// A profile that is not an `AppImage`'s.
     Other,
     Appimage,
 }
@@ -126,7 +126,7 @@ pub fn taken(places: &Places, name: &str) -> Option<Taken> {
     installed.then_some(Taken::Appimage)
 }
 
-/// The name of a new AppImage (5.4, N8): from its entry file, with `-appimage` when another kind of
+/// The name of a new `AppImage` (5.4, N8): from its entry file, with `-appimage` when another kind of
 /// profile has it.
 ///
 /// # Errors
@@ -223,7 +223,7 @@ impl Image {
     }
 }
 
-/// An installed AppImage as its files stand.
+/// An installed `AppImage` as its files stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     pub state: State,

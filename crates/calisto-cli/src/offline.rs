@@ -30,10 +30,12 @@ const AREAS: [Area; 10] = [
     Area::Appimages,
 ];
 
-/// The AppImage surroundings of a command line: boxes run as its own children. A configuration that
+/// The `AppImage` surroundings of a command line: boxes run as its own children. A configuration that
 /// does not load keeps the defaults, so reading and undo still work.
 pub fn appimage_env(config: Option<&Path>) -> Option<calisto_session::appimage::Env> {
-    let path = config.map(Path::to_owned).or_else(calisto_session::config_path);
+    let path = config
+        .map(Path::to_owned)
+        .or_else(calisto_session::config_path);
     let config = calisto_core::load_config(path.as_deref()).unwrap_or_default();
     let mut env = calisto_session::appimage::Env::discover(&config, &state_dir()?)?;
     env.tools.units = false;
@@ -181,7 +183,7 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
     (overview, hello, parts)
 }
 
-/// The AppImage trees an undo rebuilds, in this process.
+/// The `AppImage` trees an undo rebuilds, in this process.
 pub struct OfflineTrees(pub calisto_session::appimage::Env);
 
 impl calisto_core::appimage::AppimageTrees for OfflineTrees {

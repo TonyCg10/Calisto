@@ -20,6 +20,8 @@ fn main() {
     }
 }
 
+// one arm per probe mode
+#[allow(clippy::too_many_lines)]
 fn report() -> Vec<String> {
     let mut out = Vec::new();
     // Options the launcher puts before the words (an Electron's flags) are not the mode.
@@ -62,7 +64,10 @@ fn report() -> Vec<String> {
                 "write {}",
                 written.map_or_else(|e| format!("denied {}", e.kind()), |()| "ok".to_owned())
             ));
-            out.push(format!("argv {}", std::env::args().collect::<Vec<_>>().join(" ")));
+            out.push(format!(
+                "argv {}",
+                std::env::args().collect::<Vec<_>>().join(" ")
+            ));
         }
         "tcp" => {
             for addr in rest {
@@ -104,14 +109,14 @@ fn report() -> Vec<String> {
                 .flatten()
                 .flatten()
             {
-                if let Ok(target) = fs::read_link(entry.path()) {
-                    if !target.starts_with("/proc") {
-                        out.push(format!(
-                            "fd {} {}",
-                            entry.file_name().to_string_lossy(),
-                            target.display()
-                        ));
-                    }
+                if let Ok(target) = fs::read_link(entry.path())
+                    && !target.starts_with("/proc")
+                {
+                    out.push(format!(
+                        "fd {} {}",
+                        entry.file_name().to_string_lossy(),
+                        target.display()
+                    ));
                 }
             }
         }

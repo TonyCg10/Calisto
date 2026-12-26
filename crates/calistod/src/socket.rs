@@ -164,10 +164,10 @@ pub struct BoundSocket {
 impl BoundSocket {
     /// Removes the socket file, but only the one this service made.
     pub fn remove(&self) {
-        if let Ok(meta) = fs::symlink_metadata(&self.path) {
-            if (meta.dev(), meta.ino()) == self.ino {
-                let _ = fs::remove_file(&self.path);
-            }
+        if let Ok(meta) = fs::symlink_metadata(&self.path)
+            && (meta.dev(), meta.ino()) == self.ino
+        {
+            let _ = fs::remove_file(&self.path);
         }
     }
 }

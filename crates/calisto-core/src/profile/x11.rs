@@ -209,7 +209,7 @@ fn probe_headers<R: Read + Seek>(reader: &mut R) -> io::Result<ElfProbe> {
     };
     let dynamic = read_at(reader, dyn_offset, dyn_size, MAX_DYNAMIC_BYTES)?;
     let (mut needed, mut strtab, mut strsz) = (Vec::new(), None, 0);
-    for entry in dynamic.chunks_exact(16) {
+    for entry in dynamic.as_chunks::<16>().0 {
         let (Some(tag), Some(value)) = (u64_at(entry, 0), u64_at(entry, 8)) else {
             break;
         };
@@ -255,10 +255,9 @@ fn flush_word(word: &mut Vec<u8>, overlong: &mut bool, found: &mut BTreeSet<Stri
         && word.starts_with(b"lib")
         && word.windows(3).any(|w| w == b".so")
         && found.len() < MAX_LISTED
+        && let Ok(text) = String::from_utf8(word.clone())
     {
-        if let Ok(text) = String::from_utf8(word.clone()) {
-            found.insert(text);
-        }
+        found.insert(text);
     }
     word.clear();
     *overlong = false;

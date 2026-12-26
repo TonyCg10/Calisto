@@ -1,6 +1,7 @@
 //! The tree rules (desktop entry, icon, version, Electron, X11, proposals) and the update parsers, on fixture trees.
 //! The "ELF" files are a magic number and words; nothing is ever run.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -455,8 +456,10 @@ fn sha1_fips_vectors() {
         sha1::digest(bytes)
             .unwrap()
             .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
+            .fold(String::new(), |mut out, b| {
+                let _ = write!(out, "{b:02x}");
+                out
+            })
     };
     assert_eq!(hex(b""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
     assert_eq!(hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");

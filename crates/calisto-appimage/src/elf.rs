@@ -1,4 +1,4 @@
-//! The ELF end of a type 2 AppImage (spec 5.1): magic, architecture, payload offset and the update and signature
+//! The ELF end of a type 2 `AppImage` (spec 5.1): magic, architecture, payload offset and the update and signature
 //! sections.
 
 use std::fs::File;
@@ -7,8 +7,10 @@ use std::os::unix::fs::FileExt;
 
 use crate::{MAX_FILE, MAX_SECTION, MAX_UPD_INFO, ReadError, too_large, unsupported};
 
-const HEADER: u64 = 64;
-const SECTION_HEADER: u64 = 64;
+const HEADER_BYTES: usize = 64;
+const HEADER: u64 = HEADER_BYTES as u64;
+const SECTION_HEADER_BYTES: usize = 64;
+const SECTION_HEADER: u64 = SECTION_HEADER_BYTES as u64;
 /// A real runtime has about thirty sections.
 const MAX_SECTIONS: u16 = 1024;
 const SHT_NOBITS: u32 = 8;
@@ -33,6 +35,9 @@ pub struct Probe {
     pub sig_ranges: [Range<u64>; 2],
 }
 
+/// A section's place in the file and its bytes.
+type Loaded = (Range<u64>, Vec<u8>);
+
 struct Section {
     name: u32,
     kind: u32,
@@ -46,7 +51,7 @@ struct Section {
 /// The refusal of spec 5.1 that applies first.
 pub fn probe(file: &File) -> Result<Probe, ReadError> {
     let len = file.metadata().map_err(io)?.len();
-    let mut header = [0u8; HEADER as usize];
+    let mut header = [0u8; HEADER_BYTES];
     if len < HEADER {
         return Err(ReadError::NotAppimage);
     }
@@ -88,7 +93,9 @@ pub fn probe(file: &File) -> Result<Probe, ReadError> {
         vec![0u8; usize::try_from(table_len).map_err(|_| too_large("section header table"))?];
     file.read_exact_at(&mut raw, table).map_err(io)?;
     let sections: Vec<Section> = raw
-        .chunks_exact(SECTION_HEADER as usize)
+        .as_chunks::<SECTION_HEADER_BYTES>()
+        .0
+        .iter()
         .map(|s| Section {
             name: u32_at(s, 0),
             kind: u32_at(s, 4),
@@ -117,7 +124,7 @@ pub fn probe(file: &File) -> Result<Probe, ReadError> {
         }
         None => None,
     };
-    let split = |found: Option<(Range<u64>, Vec<u8>)>| match found {
+    let split = |found: Option<Loaded>| match found {
         Some((range, bytes)) => {
             let content = bytes
                 .iter()
@@ -146,7 +153,7 @@ fn named(
     strings: &[u8],
     table: u64,
     wanted: &str,
-) -> Result<Option<(Range<u64>, Vec<u8>)>, ReadError> {
+) -> Result<Option<Loaded>, ReadError> {
     let mut matching = sections.iter().filter(|s| {
         let name = usize::try_from(s.name)
             .ok()
@@ -164,12 +171,7 @@ fn named(
 
 /// Loads a section that lies wholly between the ELF header and the section header table: a zero-filled
 /// signature section must never cover the header, the table or the payload.
-fn load(
-    file: &File,
-    section: &Section,
-    table: u64,
-    what: &str,
-) -> Result<(Range<u64>, Vec<u8>), ReadError> {
+fn load(file: &File, section: &Section, table: u64, what: &str) -> Result<Loaded, ReadError> {
     if section.size > MAX_SECTION {
         return Err(too_large(format!("{what} over 64 KiB")));
     }
@@ -187,6 +189,8 @@ fn until_nul(bytes: &[u8]) -> &[u8] {
     bytes.split(|b| *b == 0).next().unwrap_or_default()
 }
 
+// by value so it can be passed to `map_err` as it is
+#[allow(clippy::needless_pass_by_value)]
 fn io(error: std::io::Error) -> ReadError {
     ReadError::Io(format!("reading the image: {error}"))
 }

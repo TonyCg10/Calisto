@@ -1,4 +1,4 @@
-//! The `appimages` area (protocol v9): installed AppImages, `appimage_inspect` and `appimage_check` answers.
+//! The `appimages` area (protocol v9): installed `AppImages`, `appimage_inspect` and `appimage_check` answers.
 
 use serde::{Deserialize, Serialize};
 
@@ -120,7 +120,7 @@ pub struct JobFailure {
     pub detail: Option<String>,
 }
 
-/// One installed AppImage, key = name. During a first install `version` and `installed_at` are
+/// One installed `AppImage`, key = name. During a first install `version` and `installed_at` are
 /// `null` and `job` is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppimageItem {
@@ -186,7 +186,7 @@ pub enum VersionRelation {
     Same,
 }
 
-/// The installed AppImage of the same name; `relation` is that of the inspected file to it.
+/// The installed `AppImage` of the same name; `relation` is that of the inspected file to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installed {
     pub version: Option<String>,

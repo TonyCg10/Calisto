@@ -54,31 +54,29 @@ pub fn scan_pkgbuild(text: &str) -> Scan {
             continue;
         }
         let clean = lex.quote.is_none() && lex.heredoc.is_none() && lex.depth == 0;
-        if clean {
-            if let Some((name, rest_at, paren)) = function_header(line) {
-                lex = Lex::default();
-                let seen = lex.feed(&line[rest_at..]);
-                let open = Open {
-                    function: Function {
-                        name,
-                        first_line: number,
-                        lines: vec![(number, line.to_string())],
-                    },
-                    seen,
-                    paren,
-                };
-                let idle = lex.quote.is_none() && lex.heredoc.is_none();
-                let depth = if paren { lex.parens } else { lex.depth };
-                if open.seen && depth == 0 && idle {
-                    if scan.functions.len() < MAX_FUNCTIONS {
-                        scan.functions.push(open.function);
-                    }
-                    lex = Lex::default();
-                } else {
-                    current = Some(open);
+        if clean && let Some((name, rest_at, paren)) = function_header(line) {
+            lex = Lex::default();
+            let seen = lex.feed(&line[rest_at..]);
+            let open = Open {
+                function: Function {
+                    name,
+                    first_line: number,
+                    lines: vec![(number, line.to_string())],
+                },
+                seen,
+                paren,
+            };
+            let idle = lex.quote.is_none() && lex.heredoc.is_none();
+            let depth = if paren { lex.parens } else { lex.depth };
+            if open.seen && depth == 0 && idle {
+                if scan.functions.len() < MAX_FUNCTIONS {
+                    scan.functions.push(open.function);
                 }
-                continue;
+                lex = Lex::default();
+            } else {
+                current = Some(open);
             }
+            continue;
         }
         lex.feed(line);
         if lex.depth > 0 && lex.quote.is_none() && lex.heredoc.is_none() {

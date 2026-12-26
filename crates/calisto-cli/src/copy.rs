@@ -1560,7 +1560,7 @@ No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Q
         let digits = n.to_string();
         let mut out = String::new();
         for (i, c) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
                 out.push(' ');
             }
             out.push(c);
@@ -2131,6 +2131,7 @@ pub mod profiles {
 /// Words of `calisto appimage`, those of the approved preview where it has them.
 pub mod appimage {
     use calisto_proto::{AppimageItem, OverviewAppimages, ProfileKey, Reason};
+    use std::fmt::Write as _;
 
     pub const HEAD_LIST: [&str; 4] = ["AppImage", "versión", "firma", "actualización"];
     pub const EMPTY: &str =
@@ -2173,8 +2174,7 @@ pub mod appimage {
     pub const REVIEW_CHANGED: &str = "Las versiones anteriores venían firmadas con la clave que Calisto fijó. Esta viene firmada con otra. Puede ser que hayan cambiado de clave, o un archivo que no es suyo.";
     pub const REVIEW_UNSIGNED: &str = "Las versiones anteriores venían firmadas con la clave que Calisto fijó. Esta no trae firma. Puede ser un descuido de quien la publica, o un archivo que no es suyo.";
     pub const REVIEW_CHECK: &str = "Compruébalo en la web del proyecto antes de aceptar. Si aceptas, la clave nueva queda fijada y la vieja deja de valer. Si no, todo sigue como está y Calisto volverá a preguntarte con la siguiente versión.";
-    pub const REVIEW_TYPING: &str =
-        "Escribir el nombre evita aceptar sin querer. No para a un programa tuyo que ya actúe como tú.";
+    pub const REVIEW_TYPING: &str = "Escribir el nombre evita aceptar sin querer. No para a un programa tuyo que ya actúe como tú.";
     pub const FINGERPRINT_PINNED: &str = "fijada   ";
     pub const FINGERPRINT_NEW: &str = "nueva    ";
     pub const FINGERPRINT_INDENT: &str = "         ";
@@ -2329,7 +2329,7 @@ pub mod appimage {
     pub fn kept_previous(version: Option<&str>, undo_id: &str) -> String {
         let old = version.map_or_else(
             || "versión de antes".to_owned(),
-            |version| version.to_owned(),
+            std::borrow::ToOwned::to_owned,
         );
         format!(
             "La {old} se guarda como versión anterior. Hecho. Para deshacerlo: calisto undo {undo_id}"
@@ -2402,10 +2402,10 @@ pub mod appimage {
     pub fn view_header(item: &AppimageItem, installed: Option<&str>) -> String {
         let mut line = format!("{} · {}", item.name, item.key);
         if let Some(version) = &item.version {
-            line.push_str(&format!(" · AppImage {version}"));
+            let _ = write!(line, " · AppImage {version}");
         }
         if let Some(installed) = installed {
-            line.push_str(&format!(" · instalado {installed}"));
+            let _ = write!(line, " · instalado {installed}");
         }
         line
     }

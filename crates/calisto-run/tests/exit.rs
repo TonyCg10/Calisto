@@ -458,7 +458,12 @@ fn an_appimage_tree_runs_in_the_box_read_only_at_app() {
     fs::write(profiles.join("probe.toml"), render(&profile)).unwrap();
 
     let report = s.probe_home.join("report.txt");
-    let argv: Vec<OsString> = vec!["probe".into(), "--".into(), program.clone().into_os_string(), "app".into()];
+    let argv: Vec<OsString> = vec![
+        "probe".into(),
+        "--".into(),
+        program.clone().into_os_string(),
+        "app".into(),
+    ];
     let outcome = run(&argv, &mut s.host);
     assert_eq!(outcome, Outcome::Exited(0), "refused: {:?}", s.host.refused);
     let report = fs::read_to_string(report).unwrap_or_default();

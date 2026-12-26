@@ -1,4 +1,4 @@
-//! AppImage signature: the digest a `.sha256_sig` signs, and the pin table that decides on a new version (6.2).
+//! `AppImage` signature: the digest a `.sha256_sig` signs, and the pin table that decides on a new version (6.2).
 
 use std::fs::File;
 use std::io;
@@ -178,7 +178,10 @@ mod tests {
             hex(&digest_input(&file, &[0..0, 0..0]).expect("digest")),
             crate::sha256::hex(&data)
         );
-        for bad in [[0..200_001, 0..0], [0..0, 9..3]] {
+        // the backwards range is the input under test: it must be refused
+        #[allow(clippy::reversed_empty_ranges)]
+        let refused = [[0..200_001, 0..0], [0..0, 9..3]];
+        for bad in refused {
             assert!(digest_input(&file, &bad).is_err());
         }
         let _ = std::fs::remove_file(path);

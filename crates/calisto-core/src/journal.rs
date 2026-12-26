@@ -1,5 +1,5 @@
 //! The change journal: one record per applied batch or undo, with the whole values needed to undo it
-//! (AppImage store switches included).
+//! (`AppImage` store switches included).
 
 use std::path::PathBuf;
 
@@ -224,15 +224,15 @@ fn summary(action: &Action) -> JournalSummary {
         | Action::ProfilePath { name, .. }
         | Action::ProfilePortal { name, .. }
         | Action::ProfileBus { name, .. }
-        | Action::ProfileRemove { name } => Some(name.clone()),
-        Action::ProfileCreate { entry } => Some(entry.clone()),
-        Action::AppimageUpdate { name }
+        | Action::ProfileRemove { name }
+        | Action::AppimageUpdate { name }
         | Action::AppimageRollback { name }
         | Action::AppimageRemove { name }
         | Action::AppimageKeyAccept { name, .. }
         | Action::AppimageKeyReject { name }
         | Action::AppimageCancel { name }
         | Action::AppimageDismiss { name } => Some(name.clone()),
+        Action::ProfileCreate { entry } => Some(entry.clone()),
         Action::DriftAck { .. }
         | Action::Panic { .. }
         | Action::UnitDisable { .. }

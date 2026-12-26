@@ -1,4 +1,4 @@
-//! AppImage in the session (F5-B): inspect, update check, the install/update/rollback jobs and the remove and key
+//! `AppImage` in the session (F5-B): inspect, update check, the install/update/rollback jobs and the remove and key
 //! actions. [`inspect`], [`check`] and [`run`] need no socket, so the command line calls them with the service stopped.
 
 mod area;
@@ -50,7 +50,7 @@ pub struct Tools {
     pub github_api: String,
 }
 
-/// Everything AppImage work needs from the system.
+/// Everything `AppImage` work needs from the system.
 #[derive(Debug, Clone)]
 pub struct Env {
     pub places: Places,
@@ -145,7 +145,12 @@ impl Failure {
 
     pub(crate) fn with(reason: Reason, detail: impl Into<String>) -> Failure {
         let mut detail: String = detail.into();
-        detail.truncate(detail.floor_char_boundary(512));
+        // `floor_char_boundary` is newer than our minimum Rust version.
+        let mut end = detail.len().min(512);
+        while !detail.is_char_boundary(end) {
+            end -= 1;
+        }
+        detail.truncate(end);
         Failure {
             reason,
             detail: Some(detail),
@@ -182,7 +187,7 @@ pub(crate) fn store_lock() -> MutexGuard<'static, ()> {
     STORE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One AppImage job at a time, in this process or another; released when dropped.
+/// One `AppImage` job at a time, in this process or another; released when dropped.
 pub(crate) struct JobLock(File);
 
 impl Drop for JobLock {

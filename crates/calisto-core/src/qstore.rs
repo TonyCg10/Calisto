@@ -910,10 +910,10 @@ fn keep_held(root: &Path, id: String, record: QRecord, kind: HeldKind, fresh: bo
             })
     };
     let fresh = write.is_some();
-    if let Some(record) = write {
-        if let Err(e) = write_record(root, &id, &record) {
-            return fail(format!("cannot write the record: {e}"));
-        }
+    if let Some(record) = write
+        && let Err(e) = write_record(root, &id, &record)
+    {
+        return fail(format!("cannot write the record: {e}"));
     }
     Intake::Held { id, kind, fresh }
 }

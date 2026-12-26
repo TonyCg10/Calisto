@@ -640,7 +640,7 @@ pub fn validate_with(
     resolve_paths(profile, env)
 }
 
-/// A program in Calisto's AppImage store runs only from a profile whose `[appimage]` names that store
+/// A program in Calisto's `AppImage` store runs only from a profile whose `[appimage]` names that store
 /// directory, and an `[appimage]` profile runs only a program of its own current tree (F5-B 7.1).
 fn check_appimage(profile: &Profile, env: &Env) -> Result<(), ProfileError> {
     let program = Path::new(&profile.exec[0]);

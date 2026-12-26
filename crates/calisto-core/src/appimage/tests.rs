@@ -1,4 +1,4 @@
-//! AppImage plans committed and undone through the journal, over temporary directories only.
+//! `AppImage` plans committed and undone through the journal, over temporary directories only.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -115,10 +115,10 @@ impl Fixture {
         std::fs::create_dir_all(&dir).expect("dir");
         std::fs::write(dir.join("file.AppImage"), content).expect("file");
         self.store.0.build(&dir).expect("tree");
-        self.facts(slot, content, signature)
+        Self::facts(slot, content, signature)
     }
 
-    fn facts(&self, slot: Version, content: &str, signature: SigFacts) -> Image {
+    fn facts(slot: Version, content: &str, signature: SigFacts) -> Image {
         let key = matches!(signature, SigFacts::Signed { .. })
             .then(|| format!("key of {content}").into_bytes());
         Image {
@@ -459,7 +459,7 @@ fn rollback_swaps_and_a_running_instance_keeps_its_tree() {
     assert!(app.tree(Version(1)).is_dir());
     assert_eq!(f.installed().state.cleanup_pending, [Version(1)]);
     f.store.0.running.set(false);
-    let image = f.facts(Version(1), "1.0", SigFacts::Unsigned);
+    let image = Fixture::facts(Version(1), "1.0", SigFacts::Unsigned);
     let plan = rollback(&f.ctx(), &f.installed(), &image).expect("plan");
     let done = f.commit(&plan, Action::AppimageRollback { name: NAME.into() });
     assert_eq!(app.links().expect("links"), links(1, 2));

@@ -9,9 +9,9 @@ use std::thread;
 use std::time::Duration;
 
 use calisto_proto::{
-    Action, ActionKind, ActionResult, AppimageItem, Area, CheckResult, Grants, Inspected,
-    JobPhase, JournalItem, Message, PinRelation, ProfileKey, Reason, Request, ResultStatus,
-    ReviewKind, ScanState, SignatureState, UpdateKind, VersionRelation,
+    Action, ActionKind, ActionResult, AppimageItem, Area, CheckResult, Grants, Inspected, JobPhase,
+    JournalItem, Message, PinRelation, ProfileKey, Reason, Request, ResultStatus, ReviewKind,
+    ScanState, SignatureState, UpdateKind, VersionRelation,
 };
 use calisto_session::appimage::{self as local, Failure, Run};
 use serde::Serialize;
@@ -86,11 +86,7 @@ fn unexpected() -> Stop {
 }
 
 fn refused_result(reason: Option<Reason>, dry_run: bool) -> ActionResult {
-    ActionResult::failure(
-        ResultStatus::Refused,
-        reason.unwrap_or(Reason::Io),
-        dry_run,
-    )
+    ActionResult::failure(ResultStatus::Refused, reason.unwrap_or(Reason::Io), dry_run)
 }
 
 impl Cmd<'_> {
@@ -123,9 +119,7 @@ impl Cmd<'_> {
     }
 
     fn here(&self) -> Result<local::Env, Stop> {
-        self.local
-            .cloned()
-            .map_err(|why| Stop::Say(why.to_owned()))
+        self.local.cloned().map_err(|why| Stop::Say(why.to_owned()))
     }
 
     /// The area, and whether the service answered.
@@ -238,32 +232,29 @@ impl Cmd<'_> {
             &size(found.file_bytes),
         )];
         let signature = &found.signature;
-        match (&signature.state, &signature.fingerprint) {
-            (SignatureState::Signed, Some(value)) => {
-                lines.push(words::sheet_signed(
-                    &one_line(signature.uid.as_deref().unwrap_or("-")),
-                    &view::fingerprint(value),
-                ));
-                let pin = match signature.pin {
-                    PinRelation::New => Some(words::PIN_NEW),
-                    PinRelation::Same => Some(words::PIN_SAME),
-                    PinRelation::Changed => Some(words::PIN_CHANGED),
-                    PinRelation::None => None,
-                };
-                lines.extend(pin.map(str::to_owned));
-            }
-            _ => {
-                lines.push(words::SHEET_UNSIGNED.to_owned());
-                if signature.pin == PinRelation::Changed {
-                    lines.push(words::PIN_UNSIGNED_AFTER_SIGNED.to_owned());
-                }
+        if let (SignatureState::Signed, Some(value)) = (&signature.state, &signature.fingerprint) {
+            lines.push(words::sheet_signed(
+                &one_line(signature.uid.as_deref().unwrap_or("-")),
+                &view::fingerprint(value),
+            ));
+            let pin = match signature.pin {
+                PinRelation::New => Some(words::PIN_NEW),
+                PinRelation::Same => Some(words::PIN_SAME),
+                PinRelation::Changed => Some(words::PIN_CHANGED),
+                PinRelation::None => None,
+            };
+            lines.extend(pin.map(str::to_owned));
+        } else {
+            lines.push(words::SHEET_UNSIGNED.to_owned());
+            if signature.pin == PinRelation::Changed {
+                lines.push(words::PIN_UNSIGNED_AFTER_SIGNED.to_owned());
             }
         }
         lines.push(match &found.update.line {
-            Some(line) if found.update.kind != UpdateKind::None => {
+            Some(update) if found.update.kind != UpdateKind::None => {
                 let host = found.update.r#where.as_deref();
-                let host = host.filter(|host| !line.contains(host));
-                words::sheet_updates(&one_line(line), host)
+                let host = host.filter(|host| !update.contains(host));
+                words::sheet_updates(&one_line(update), host)
             }
             _ => words::SHEET_NO_UPDATES.to_owned(),
         });
@@ -316,7 +307,11 @@ impl Cmd<'_> {
                 words::CREATE_HOME.to_owned(),
             ),
         ];
-        let width = rows.iter().map(|(p, _)| p.chars().count()).max().unwrap_or(0);
+        let width = rows
+            .iter()
+            .map(|(p, _)| p.chars().count())
+            .max()
+            .unwrap_or(0);
         let mut lines = vec![String::new(), words::CREATE_TREE_HEADING.to_owned()];
         lines.extend(
             rows.iter()
@@ -576,12 +571,7 @@ impl Cmd<'_> {
         bytes: u64,
     ) -> Result<(), Stop> {
         let host = item.update.r#where.as_deref().unwrap_or("-");
-        self.tell(&words::downloading(
-            &item.name,
-            version,
-            host,
-            &size(bytes),
-        ))
+        self.tell(&words::downloading(&item.name, version, host, &size(bytes)))
     }
 
     fn check(&mut self, name: Option<&str>) -> Result<Done, Stop> {
@@ -664,8 +654,7 @@ impl Cmd<'_> {
             {
                 self.downloading(after, after.version.as_deref(), after.file_bytes)?;
             }
-            let signed = after
-                .is_some_and(|after| after.signature.state == SignatureState::Signed);
+            let signed = after.is_some_and(|after| after.signature.state == SignatureState::Signed);
             self.say(if signed {
                 words::MATCHES_SIGNED
             } else {

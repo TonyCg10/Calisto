@@ -99,11 +99,11 @@ pub struct BoxSpec {
     pub app_tree: Option<PathBuf>,
     /// The tree opened by the caller at launch: the version cannot change under a running box.
     pub app_tree_fd: Option<u32>,
-    /// `ARGV0` for an AppImage: the profile's name.
+    /// `ARGV0` for an `AppImage`: the profile's name.
     pub argv0: Option<String>,
 }
 
-/// Where an AppImage's tree is inside the box.
+/// Where an `AppImage`'s tree is inside the box.
 pub const APP_DIR: &str = "/app";
 /// Chromium's own sandbox cannot start in the box; Wayland when the Electron knows the hint (F5-B B3).
 pub const ELECTRON_ARGS: [&str; 2] = ["--no-sandbox", "--ozone-platform-hint=auto"];

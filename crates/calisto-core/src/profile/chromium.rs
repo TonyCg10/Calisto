@@ -89,10 +89,10 @@ fn named_programs(script: &str, search_path: &str) -> Vec<PathBuf> {
             } else {
                 None
             };
-            if let Some(path) = path {
-                if !found.contains(&path) {
-                    found.push(path);
-                }
+            if let Some(path) = path
+                && !found.contains(&path)
+            {
+                found.push(path);
             }
         }
     }

@@ -1,6 +1,7 @@
-//! AppImage session tests: the real reader in bwrap over fixture images, `openssl s_server` as the TLS server,
+//! `AppImage` session tests: the real reader in bwrap over fixture images, `openssl s_server` as the TLS server,
 //! throwaway gpg keys and a temporary home. Nothing of the person's is touched and nothing leaves 127.0.0.1.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::net::{TcpListener, TcpStream};
@@ -360,7 +361,10 @@ fn sha1_hex(bytes: &[u8]) -> String {
     let file = dir.path().join("f");
     fs::write(&file, bytes).expect("write");
     let digest = fetch::sha1_of(&file).expect("sha1");
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    digest.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 struct Rig {
@@ -1384,7 +1388,8 @@ fn install_inspect_update_rollback_never_execute_the_file() {
     };
     let (path, _) = rig.download("App-1.AppImage", &image("1.0"));
     assert!(super::inspect(&rig.env, &path).is_ok());
-    rig.run(&rig.install_action(&image("1.0"))).expect("install");
+    rig.run(&rig.install_action(&image("1.0")))
+        .expect("install");
     let (path, sha256) = rig.download("App-2.AppImage", &image("2.0"));
     let update = Action::AppimageInstall {
         path,
@@ -1444,7 +1449,10 @@ fn the_reader_runs_as_a_transient_unit() {
     rig.env.tools.units = true;
     let (path, sha256) = rig.download("App-x86_64.AppImage", &Fixture::default().bytes());
     let inspected = super::inspect(&rig.env, &path).expect("inspects through systemd-run");
-    assert_eq!((inspected.name.as_str(), inspected.sha256.as_str()), ("app", sha256.as_str()));
+    assert_eq!(
+        (inspected.name.as_str(), inspected.sha256.as_str()),
+        ("app", sha256.as_str())
+    );
     rig.install(&Fixture::default());
     assert!(rig.app().tree(rig.current()).join("AppRun").is_file());
 }

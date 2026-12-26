@@ -488,10 +488,10 @@ fn run(
                 outgoing.extend(noticer.observe(area, *state, items, now));
             }
         }
-        if let Some(stored) = noticer.take_dirty() {
-            if let Err(error) = write_state(&path, &stored) {
-                warn(&format!("{} not written: {error}", path.display()));
-            }
+        if let Some(stored) = noticer.take_dirty()
+            && let Err(error) = write_state(&path, &stored)
+        {
+            warn(&format!("{} not written: {error}", path.display()));
         }
         for notice in &outgoing {
             let _ = bus.send(notice);

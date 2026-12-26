@@ -101,10 +101,10 @@ fn scan_autostart(dirs: &[PathBuf]) -> BTreeSet<String> {
             continue;
         };
         for entry in entries.take(MAX_AUTOSTART).flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.ends_with(".desktop") {
-                    names.insert(bound_text(name));
-                }
+            if let Some(name) = entry.file_name().to_str()
+                && name.ends_with(".desktop")
+            {
+                names.insert(bound_text(name));
             }
         }
     }
@@ -248,10 +248,8 @@ fn run(ctx: &Context) {
         let merged = expire(merge_acked(on_disk, fresh, &acks), now);
         let changed = merged != drift;
         drift = merged;
-        if changed {
-            if let Err(error) = write_state(&drift_path, &drift) {
-                warn(&format!("{} not written: {error}", drift_path.display()));
-            }
+        if changed && let Err(error) = write_state(&drift_path, &drift) {
+            warn(&format!("{} not written: {error}", drift_path.display()));
         }
         ctx.publisher.publish(&drift);
     }

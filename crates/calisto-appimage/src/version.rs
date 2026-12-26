@@ -1,4 +1,4 @@
-//! The application's version (spec 5.3): the newest AppStream release, or the file name's pattern.
+//! The application's version (spec 5.3): the newest `AppStream` release, or the file name's pattern.
 
 use std::path::{Path, PathBuf};
 

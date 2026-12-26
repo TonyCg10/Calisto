@@ -516,10 +516,10 @@ impl Broker {
 
     fn tap(&mut self, queue: SyncSender<TapMessage>) {
         for area in Area::ALL {
-            if let Some(message) = self.tap_message(area) {
-                if !deliver(&queue, message) {
-                    return;
-                }
+            if let Some(message) = self.tap_message(area)
+                && !deliver(&queue, message)
+            {
+                return;
             }
         }
         self.taps.push(queue);

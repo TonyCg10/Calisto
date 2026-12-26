@@ -17,10 +17,10 @@ use super::engine::open_target;
 /// Files one pass may scan, and the depth below a root it may descend (spec 5.2).
 pub const MAX_FILES: usize = 200_000;
 pub const MAX_DEPTH: usize = 32;
-/// Deeper in the AppImage store: a tree may nest 64 levels, below `<name>/v<k>/tree`.
+/// Deeper in the `AppImage` store: a tree may nest 64 levels, below `<name>/v<k>/tree`.
 const STORE_DEPTH: usize = 72;
 
-/// Where `path` enters the AppImage store, as the components below `…/calisto/appimages`.
+/// Where `path` enters the `AppImage` store, as the components below `…/calisto/appimages`.
 fn below_store(path: &Path) -> Option<std::path::Components<'_>> {
     let mut components = path.components();
     let mut calisto = false;
@@ -295,7 +295,7 @@ pub fn count_files(
     let mut count = 0_u64;
     for _ in Walk::new(root, resume_after, max, keep_out) {
         count += 1;
-        if count % 256 == 0 && Instant::now() >= deadline {
+        if count.is_multiple_of(256) && Instant::now() >= deadline {
             break;
         }
     }

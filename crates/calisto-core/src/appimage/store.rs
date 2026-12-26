@@ -1,4 +1,4 @@
-//! The AppImage store (F5-B 6.4): paths, `state.json`, the `current`/`previous` symlink switch and the
+//! The `AppImage` store (F5-B 6.4): paths, `state.json`, the `current`/`previous` symlink switch and the
 //! journal-side moves of store files and of images to and from the trash.
 
 use std::io::{self, Write as _};
@@ -64,7 +64,7 @@ impl Layout {
         &self.store
     }
 
-    /// The paths of one AppImage; `None` when `name` is not a profile name.
+    /// The paths of one `AppImage`; `None` when `name` is not a profile name.
     #[must_use]
     pub fn app(&self, name: &str) -> Option<App> {
         is_valid_profile_name(name).then(|| App {
@@ -477,7 +477,7 @@ fn hex_of(bytes: &[u8]) -> String {
 }
 
 fn bytes_of(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 || !hex.is_ascii() {
+    if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
         return None;
     }
     (0..hex.len())
@@ -625,10 +625,10 @@ pub(crate) fn apply_trash(
     path: &Path,
     trashed_as: &Path,
     info: &str,
-    into: bool,
+    to_trash: bool,
 ) -> Result<(), Reason> {
     let info_file = info_of(trashed_as).ok_or(Reason::InvalidTarget)?;
-    if !into {
+    if !to_trash {
         if exists(path) {
             return Ok(());
         }

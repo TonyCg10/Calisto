@@ -109,10 +109,10 @@ fn find_key(lines: &[String], section: &str, key: &str) -> Option<(usize, String
         if current != section || trimmed.starts_with(['#', ';']) {
             continue;
         }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim() == key {
-                return Some((i, v.trim().to_owned()));
-            }
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == key
+        {
+            return Some((i, v.trim().to_owned()));
         }
     }
     None
@@ -162,10 +162,10 @@ pub fn apply_write(text: &str, makepkg: &Path) -> Result<(String, Vec<String>), 
     let entries = entries(makepkg);
     let mut lines = split_lines(text);
     for entry in entries.iter().filter(|e| e.section == "bin") {
-        if let Some((_, value)) = find_key(&lines, entry.section, entry.key) {
-            if !ours(entry.key, &value) {
-                return Err(copy::aur::setup_foreign(entry.key, &value));
-            }
+        if let Some((_, value)) = find_key(&lines, entry.section, entry.key)
+            && !ours(entry.key, &value)
+        {
+            return Err(copy::aur::setup_foreign(entry.key, &value));
         }
     }
     let mut diff = Vec::new();
@@ -203,21 +203,20 @@ pub fn apply_remove(text: &str, makepkg: &Path) -> (String, Vec<String>) {
     let mut lines = split_lines(text);
     let mut diff = Vec::new();
     for entry in entries(makepkg).iter().filter(|e| e.section == "bin") {
-        if let Some((i, value)) = find_key(&lines, entry.section, entry.key) {
-            if ours(entry.key, &value) {
-                diff.push(entry.tag('-', &lines[i]));
-                lines.remove(i);
-            }
+        if let Some((i, value)) = find_key(&lines, entry.section, entry.key)
+            && ours(entry.key, &value)
+        {
+            diff.push(entry.tag('-', &lines[i]));
+            lines.remove(i);
         }
     }
-    if !diff.is_empty() {
-        if let Some(start) = lines.iter().position(|l| header(l) == Some("bin")) {
-            if section_end(&lines, "bin") == Some(start + 1) {
-                lines.remove(start);
-                if start > 0 && lines[start - 1].trim().is_empty() {
-                    lines.remove(start - 1);
-                }
-            }
+    if !diff.is_empty()
+        && let Some(start) = lines.iter().position(|l| header(l) == Some("bin"))
+        && section_end(&lines, "bin") == Some(start + 1)
+    {
+        lines.remove(start);
+        if start > 0 && lines[start - 1].trim().is_empty() {
+            lines.remove(start - 1);
         }
     }
     (join_lines(&lines), diff)

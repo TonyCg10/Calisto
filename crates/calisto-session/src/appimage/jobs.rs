@@ -1,4 +1,4 @@
-//! The AppImage jobs, one at a time: from the image to the journalled switch (install, update, rollback), the remove
+//! The `AppImage` jobs, one at a time: from the image to the journalled switch (install, update, rollback), the remove
 //! and key actions, the update check, and the hub the service asks.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -55,7 +55,7 @@ pub struct Run<'a> {
     pub cancel: Arc<AtomicBool>,
     /// The antivirus queue; without it (the command line) a new tree is `not_scanned`.
     pub scans: Option<Scans>,
-    /// Does an instance of the AppImage of this name run?
+    /// Does an instance of the `AppImage` of this name run?
     pub running: &'a (dyn Fn(&str) -> bool + Sync),
     pub progress: &'a (dyn Fn(Progress) + Sync),
 }
@@ -851,7 +851,7 @@ fn execute(
     }
 }
 
-/// Does one AppImage action to its end in this process: the command line's path with the service stopped. A
+/// Does one `AppImage` action to its end in this process: the command line's path with the service stopped. A
 /// running job elsewhere makes it `busy`; leftovers of one that was cut are deleted first.
 ///
 /// # Errors
@@ -865,7 +865,7 @@ pub fn run(run: &Run<'_>, action: &Action, dry_run: bool) -> Result<ActionResult
     execute(run, action, None, false)
 }
 
-/// Asks the server of one AppImage, or of every one that names one, for its version.
+/// Asks the server of one `AppImage`, or of every one that names one, for its version.
 ///
 /// # Errors
 /// `disabled` with `[appimage] updates = false`, `invalid_target` for a name that is not installed.
@@ -873,7 +873,7 @@ pub fn check(env: &Env, name: Option<&str>) -> Result<Vec<CheckResult>, Failure>
     if !env.updates {
         return Err(Failure::new(Reason::Disabled));
     }
-    let named = name.is_some();
+    let one_asked = name.is_some();
     let names = match name {
         Some(name) => {
             installed(env, name)?;
@@ -887,7 +887,7 @@ pub fn check(env: &Env, name: Option<&str>) -> Result<Vec<CheckResult>, Failure>
             continue;
         };
         if matches!(source_of(&installed), UpdateSource::None { .. }) {
-            if named {
+            if one_asked {
                 // Named and without update information: an answer, not a silence.
                 results.push(CheckResult {
                     name,
@@ -1186,12 +1186,11 @@ impl Hub {
                     let found = shared.inspected.iter().find(|(sha, _)| sha == sha256);
                     found.map(|(_, named)| named.clone())
                 };
-                let named = match known() {
-                    Some(named) => named,
-                    None => {
-                        self.inspect(path)?;
-                        known().ok_or_else(|| Failure::new(Reason::ChangedSince))?
-                    }
+                let named = if let Some(named) = known() {
+                    named
+                } else {
+                    self.inspect(path)?;
+                    known().ok_or_else(|| Failure::new(Reason::ChangedSince))?
                 };
                 if named.x11 {
                     return Err(Failure::new(Reason::X11Required));
@@ -1243,7 +1242,7 @@ impl Hub {
         })
     }
 
-    /// One AppImage action from the protocol: a long one is started, the others are done here.
+    /// One `AppImage` action from the protocol: a long one is started, the others are done here.
     pub(crate) fn act(self: &Arc<Self>, action: &Action, dry_run: bool) -> ActionResult {
         let result = match action {
             Action::AppimageCancel { name } => return self.cancel(name, dry_run),

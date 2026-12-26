@@ -575,7 +575,7 @@ fn a_program_missing_from_the_box_is_refused() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// An AppImage profile `obs` whose tree holds `AppRun` (an empty file: the fake host never runs it).
+/// An `AppImage` profile `obs` whose tree holds `AppRun` (an empty file: the fake host never runs it).
 fn appimage(fake: &Fake, electron: bool, with_program: bool) -> (PathBuf, Vec<OsString>) {
     use std::os::unix::fs::PermissionsExt;
     let store = fake.env.profile.data_home.join("calisto/appimages/obs");

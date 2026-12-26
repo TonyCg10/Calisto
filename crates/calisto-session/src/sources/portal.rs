@@ -198,7 +198,7 @@ pub(crate) fn set_whole(
     let value = if data.is_empty() {
         OwnedValue::from(0u8)
     } else {
-        if !data.is_ascii() || data.len() % 2 != 0 {
+        if !data.is_ascii() || !data.len().is_multiple_of(2) {
             return Err(bad());
         }
         let bytes = (0..data.len())

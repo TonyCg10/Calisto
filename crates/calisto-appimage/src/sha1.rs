@@ -26,7 +26,7 @@ pub fn digest(mut reader: impl Read) -> io::Result<[u8; 20]> {
         length += read as u64;
         held += read;
         let whole = held - held % 64;
-        for block in buffer[..whole].chunks_exact(64) {
+        for block in buffer[..whole].as_chunks::<64>().0 {
             compress(&mut state, block);
         }
         buffer.copy_within(whole..held, 0);
@@ -37,20 +37,22 @@ pub fn digest(mut reader: impl Read) -> io::Result<[u8; 20]> {
     tail.push(0x80);
     tail.resize((tail.len() + 8).next_multiple_of(64) - 8, 0);
     tail.extend_from_slice(&length.wrapping_mul(8).to_be_bytes());
-    for block in tail.chunks_exact(64) {
+    for block in tail.as_chunks::<64>().0 {
         compress(&mut state, block);
     }
     let mut out = [0u8; 20];
-    for (bytes, word) in out.chunks_exact_mut(4).zip(state) {
-        bytes.copy_from_slice(&word.to_be_bytes());
+    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+        *bytes = word.to_be_bytes();
     }
     Ok(out)
 }
 
-fn compress(state: &mut [u32; 5], block: &[u8]) {
+// names of FIPS 180-4
+#[allow(clippy::many_single_char_names)]
+fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
     let mut words = [0u32; 80];
-    for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
-        *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    for (word, bytes) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*bytes);
     }
     for t in 16..80 {
         words[t] = (words[t - 3] ^ words[t - 8] ^ words[t - 14] ^ words[t - 16]).rotate_left(1);
