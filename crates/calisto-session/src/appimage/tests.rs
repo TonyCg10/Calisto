@@ -793,7 +793,7 @@ fn an_update_for_another_app_is_refused() {
     };
     server.release("App-2.0-x86_64.AppImage", &other.bytes());
     let failure = rig.update().expect_err("another application");
-    assert!(failure.reason != Reason::Io, "{failure:?}");
+    assert_eq!(failure.reason, Reason::Mismatch, "{failure:?}");
     assert_eq!(rig.current(), first);
     assert_eq!(rig.app().versions_on_disk().expect("versions"), [first]);
     assert_eq!(
