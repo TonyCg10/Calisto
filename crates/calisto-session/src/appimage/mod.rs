@@ -27,8 +27,7 @@ use calisto_proto::Reason;
 pub(crate) use area::AppimagesSource;
 pub use cleanup::{running_instances, sweep};
 pub use inspect::inspect;
-pub(crate) use jobs::Trees;
-pub use jobs::{Hub, Progress, Run, check, run};
+pub use jobs::{Hub, Progress, Run, Trees, check, run};
 
 /// The reader binary, installed beside the service and the command line.
 const READER: &str = "calisto-appimage-read";

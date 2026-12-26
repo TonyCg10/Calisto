@@ -153,10 +153,11 @@ fn current_label(installed: &Installed) -> Option<String> {
         .and_then(|v| v.version.clone())
 }
 
-/// The core's view of this system: how it extracts a tree it needs and whether an app runs.
-pub(crate) struct Trees<'a> {
-    pub(crate) env: &'a Env,
-    pub(crate) running: &'a (dyn Fn(&str) -> bool + Sync),
+/// The core's view of this system: how it extracts a tree it needs and whether an app runs. The command line
+/// hands it to the portal store an undo goes through.
+pub struct Trees<'a> {
+    pub env: &'a Env,
+    pub running: &'a (dyn Fn(&str) -> bool + Sync),
 }
 
 impl AppimageTrees for Trees<'_> {
