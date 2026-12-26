@@ -822,6 +822,33 @@ mod tests {
         }
     }
 
+    // F5-B 7.2: `.local/share/calisto` already covers the store, wherever `XDG_DATA_HOME` is.
+    #[test]
+    fn appimages_dir_is_forbidden_in_filesystems() {
+        let mut sandbox = Sandbox::new("appimages");
+        let moved = sandbox.root.join("datos");
+        for data_home in [sandbox.env.data_home.clone(), moved] {
+            sandbox.env.data_home = data_home.clone();
+            let store = crate::profile::appimage_store(&data_home);
+            std::fs::create_dir_all(store.join("krita/v1/tree")).expect("store");
+            for path in [
+                store.join("krita/v1/tree"),
+                store.clone(),
+                data_home.join("calisto"),
+            ] {
+                for mode in [PathMode::Ro, PathMode::Rw] {
+                    let key = path.to_str().expect("utf8");
+                    let profile = Sandbox::profile(&[(key, mode)]);
+                    assert_eq!(
+                        why(&profile, &sandbox.env),
+                        Some(Why::ForbiddenPath),
+                        "{key}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn ordinary_paths_pass_and_missing_ones_are_skipped() {
         let sandbox = Sandbox::new("ok");

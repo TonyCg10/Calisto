@@ -1,4 +1,5 @@
-//! The change journal: one record per applied batch or undo, with the whole values needed to undo it.
+//! The change journal: one record per applied batch or undo, with the whole values needed to undo it
+//! (AppImage store switches included).
 
 use std::path::PathBuf;
 
@@ -363,6 +364,14 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     {
         return fail(refused(Reason::InvalidTarget));
     }
+    // An AppImage's links need its extractor: without one nothing is written.
+    let moves_appimage = original
+        .effects
+        .iter()
+        .any(|e| matches!(e, JEffect::AppimageSwitch { .. }));
+    if moves_appimage && portal.appimages().is_none() {
+        return fail(refused(Reason::InvalidTarget));
+    }
     // A target already at `before` is fine: a batch that stopped half way and could not put
     // everything back leaves its record behind, and undoing it must finish the job.
     for effect in original.effects.iter().rev() {
@@ -376,6 +385,9 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
             Ok(false) => return fail(refused(Reason::ChangedSince)),
             Err(reason) => return fail(failed(reason)),
         }
+    }
+    if !crate::appimage::plan::restorable(&original.effects) {
+        return fail(refused(Reason::ChangedSince));
     }
     let effects: Vec<JEffect> = original
         .effects
@@ -397,6 +409,9 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     }
     mark_undone(roots, &original);
     prune(roots);
+    if let Some(trees) = portal.appimages() {
+        crate::appimage::plan::tidy(&record.effects, trees);
+    }
     ActionResult {
         status: ResultStatus::Applied,
         dry_run: false,

@@ -137,7 +137,16 @@ impl Sha256 {
 
     /// The 64 lowercase hex digits.
     #[must_use]
-    pub fn finish_hex(mut self) -> String {
+    pub fn finish_hex(self) -> String {
+        self.finish().iter().fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+    }
+
+    /// The 32 bytes of the digest.
+    #[must_use]
+    pub fn finish(mut self) -> [u8; 32] {
         let bits = self.length.wrapping_mul(8);
         let filled = self.filled;
         self.block[filled] = 0x80;
@@ -150,10 +159,11 @@ impl Sha256 {
         self.block[56..].copy_from_slice(&bits.to_be_bytes());
         let block = self.block;
         self.compress(&block);
-        self.state.iter().fold(String::new(), |mut out, word| {
-            let _ = write!(out, "{word:08x}");
-            out
-        })
+        let mut out = [0_u8; 32];
+        for (slot, word) in out.chunks_exact_mut(4).zip(self.state) {
+            slot.copy_from_slice(&word.to_be_bytes());
+        }
+        out
     }
 
     // names of FIPS 180-4
