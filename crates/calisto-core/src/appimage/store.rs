@@ -468,14 +468,6 @@ pub fn write_state(app: &App, state: &State) -> io::Result<()> {
     write_atomic_mode(&app.state_json(), text.as_bytes(), PRIVATE_FILE)
 }
 
-fn hex_of(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
-
 fn bytes_of(hex: &str) -> Option<Vec<u8>> {
     if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
         return None;
@@ -495,7 +487,7 @@ pub(crate) fn read_store_file(path: &Path, hex: bool) -> io::Result<Option<Strin
     }
     let bytes = read_capped(path, MAX_STORE_FILE_BYTES)?;
     if hex {
-        Ok(Some(hex_of(&bytes)))
+        Ok(Some(crate::sha256::encode_hex(&bytes)))
     } else {
         String::from_utf8(bytes)
             .map(Some)
@@ -504,7 +496,7 @@ pub(crate) fn read_store_file(path: &Path, hex: bool) -> io::Result<Option<Strin
 }
 
 pub(crate) fn encode_key(bytes: &[u8]) -> String {
-    hex_of(bytes)
+    crate::sha256::encode_hex(bytes)
 }
 
 /// Does the file still stand where the record left it? Keys are compared byte for byte. `state.json` is

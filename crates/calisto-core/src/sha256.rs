@@ -135,10 +135,7 @@ impl Sha256 {
     /// The 64 lowercase hex digits.
     #[must_use]
     pub fn finish_hex(self) -> String {
-        self.finish().iter().fold(String::new(), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
+        encode_hex(&self.finish())
     }
 
     /// The 32 bytes of the digest.
@@ -203,6 +200,15 @@ impl Sha256 {
             *word = word.wrapping_add(add);
         }
     }
+}
+
+/// Lowercase hex of any bytes (a digest, a key file kept in a JSON record).
+#[must_use]
+pub fn encode_hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
 }
 
 /// Lowercase hex digest of `bytes`.

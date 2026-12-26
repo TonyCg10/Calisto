@@ -10,9 +10,8 @@ use calisto_core::child::{run_child_output, run_child_reading};
 use calisto_core::{ChildError, ChildSpec, Output};
 
 use super::Tools;
-use crate::scan::engine::own_unit;
+use crate::scan::engine::{own_unit, transient_unit};
 
-const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
 /// What the box sees besides `/usr`, and what it runs.
@@ -82,37 +81,13 @@ fn unit_argv(
     deadline: Duration,
     boxed: Vec<OsString>,
 ) -> Vec<OsString> {
-    let mut out: Vec<OsString> = [
-        SYSTEMD_RUN,
-        "--user",
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        "--unit",
+    transient_unit(
+        "Calisto AppImage reader",
         unit,
-    ]
-    .map(OsString::from)
-    .to_vec();
-    let mut set = |property: String| out.extend(["-p".into(), OsString::from(property)]);
-    for property in [
-        "Description=Calisto AppImage reader",
-        "NoNewPrivileges=yes",
-        "LockPersonality=yes",
-        "RestrictRealtime=yes",
-        "SystemCallArchitectures=native",
-    ] {
-        set(property.to_owned());
-    }
-    set(format!("RuntimeMaxSec={}", deadline.as_secs().max(1)));
-    if let Some(owner) = owner {
-        set(format!("StopPropagatedFrom={owner}"));
-        set(format!("After={owner}"));
-    }
-    // The user manager's environment ends here.
-    out.extend(["--", "/usr/bin/env", "-i"].map(OsString::from));
-    out.extend(boxed);
-    out
+        owner,
+        &format!("RuntimeMaxSec={}", deadline.as_secs().max(1)),
+        boxed,
+    )
 }
 
 /// Runs the box to its end with `stdin` as its standard input.

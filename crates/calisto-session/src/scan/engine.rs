@@ -158,6 +158,25 @@ pub(crate) fn own_unit(cgroup: &str) -> Option<&str> {
 /// The engine stops when `owner` stops, restarts or crashes. Not `BindsTo=`: a restart of the service
 /// would start the old engine again, under a pid the new process does not know.
 fn unit_argv(spec: &EngineSpec, unit: &str, owner: Option<&str>) -> Vec<OsString> {
+    transient_unit(
+        "Calisto antivirus engine (clamd)",
+        unit,
+        owner,
+        &format!("TimeoutStopSec={}", TERM_GRACE.as_secs()),
+        bwrap_argv(spec),
+    )
+}
+
+/// `systemd-run --user --pipe --wait` of `command` as the transient unit `unit`: hardened, stopped with
+/// `owner`, `limit` (one more property) set, and the user manager's environment cut off with `env -i`, so
+/// no `LD_PRELOAD` reaches the box.
+pub(crate) fn transient_unit(
+    description: &str,
+    unit: &str,
+    owner: Option<&str>,
+    limit: &str,
+    command: Vec<OsString>,
+) -> Vec<OsString> {
     let mut out: Vec<OsString> = [
         SYSTEMD_RUN,
         "--user",
@@ -171,8 +190,8 @@ fn unit_argv(spec: &EngineSpec, unit: &str, owner: Option<&str>) -> Vec<OsString
     .map(OsString::from)
     .to_vec();
     let mut set = |property: String| out.extend(["-p".into(), OsString::from(property)]);
+    set(format!("Description={description}"));
     for property in [
-        "Description=Calisto antivirus engine (clamd)",
         "NoNewPrivileges=yes",
         "LockPersonality=yes",
         "RestrictRealtime=yes",
@@ -180,14 +199,13 @@ fn unit_argv(spec: &EngineSpec, unit: &str, owner: Option<&str>) -> Vec<OsString
     ] {
         set(property.to_owned());
     }
-    set(format!("TimeoutStopSec={}", TERM_GRACE.as_secs()));
+    set(limit.to_owned());
     if let Some(owner) = owner {
         set(format!("StopPropagatedFrom={owner}"));
         set(format!("After={owner}"));
     }
-    // The user manager's environment ends here: no `LD_PRELOAD` reaches `nice`, `ionice` or `bwrap`.
     out.extend(["--", ENV, "-i"].map(OsString::from));
-    out.extend(bwrap_argv(spec));
+    out.extend(command);
     out
 }
 

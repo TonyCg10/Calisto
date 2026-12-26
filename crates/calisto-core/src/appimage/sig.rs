@@ -106,11 +106,7 @@ pub fn digest_input(file: &File, sig_ranges: &[Range<u64>; 2]) -> io::Result<[u8
 /// Lowercase hex: the 64 bytes `gpgv` verifies.
 #[must_use]
 pub fn hex(digest: &[u8; 32]) -> String {
-    use std::fmt::Write as _;
-    digest.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
+    crate::sha256::encode_hex(digest)
 }
 
 #[cfg(test)]
