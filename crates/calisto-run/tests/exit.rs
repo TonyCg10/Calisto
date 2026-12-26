@@ -75,8 +75,8 @@ impl Host for Exit {
     fn env(&self) -> &RunEnv {
         self.real.env()
     }
-    fn exec(&mut self, argv: &[OsString]) -> io::Error {
-        self.real.exec(argv)
+    fn exec(&mut self, argv: &[OsString], set: &[(OsString, OsString)]) -> io::Error {
+        self.real.exec(argv, set)
     }
     fn start_scope(&mut self, _: &str) -> Result<(), String> {
         Err("no scope in tests".into())

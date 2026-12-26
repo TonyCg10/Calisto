@@ -147,6 +147,56 @@ pub fn menu_entry(
     Ok(out)
 }
 
+/// The menu entry of an AppImage's profile (F5-B 7.1): [`menu_entry`] from the image's own entry, plus its
+/// `Comment`, `Icon=` the absolute path of the stored icon (none without one) and
+/// `X-Calisto-AppImage=<store name>`. There is no system entry, so nothing is hidden.
+///
+/// # Errors
+/// As [`menu_entry`]; `InvalidName` for a profile without `[appimage]` or an icon path that is not plain text.
+pub fn appimage_entry(
+    image_entry: &str,
+    profile: &super::Profile,
+    icon: Option<&std::path::Path>,
+) -> Result<String, EntryError> {
+    let table = profile.appimage.as_ref().ok_or(EntryError::InvalidName)?;
+    let icon = match icon {
+        Some(path) => Some(
+            path.to_str()
+                .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
+                .ok_or(EntryError::InvalidName)?,
+        ),
+        None => None,
+    };
+    let base = menu_entry(
+        image_entry,
+        &profile.name,
+        &profile.id,
+        &profile.exec,
+        false,
+    )?;
+    let comment = main_group(image_entry)
+        .get("Comment")
+        .filter(|c| c.len() <= MAX_VALUE_BYTES && !c.chars().any(char::is_control))
+        .map(|c| (*c).to_owned());
+    let mut out = String::new();
+    for line in base.lines() {
+        if line.starts_with("Icon=") {
+            continue;
+        }
+        if line.starts_with("Exec=") {
+            if let Some(comment) = &comment {
+                let _ = writeln!(out, "Comment={comment}");
+            }
+            if let Some(icon) = icon {
+                let _ = writeln!(out, "Icon={icon}");
+            }
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = writeln!(out, "X-Calisto-AppImage={}", table.name);
+    Ok(out)
+}
+
 /// The entry that takes the original's place in `~/.local/share/applications` and hides it.
 #[must_use]
 pub fn hider(id: &str) -> String {
@@ -181,6 +231,41 @@ Categories=AudioVideo;Video;Player;\nActions=Pause;\nNoDisplay=false\nTerminal=f
             "--player-operation-mode=pseudo-gui".into(),
             "--".into(),
         ]
+    }
+
+    #[test]
+    fn appimage_entry_golden() {
+        let image = "[Desktop Entry]\nName=Obsidian\nExec=AppRun --no-sandbox %U\nIcon=obsidian\n\
+Comment=Knowledge base\nMimeType=x-scheme-handler/obsidian;\nCategories=Office;\nActions=New;\n";
+        let tree = "/home/u/.local/share/calisto/appimages/obsidian/current/tree";
+        let mut profile = crate::profile::default_profile(
+            "md.obsidian.Obsidian.desktop",
+            "obsidian",
+            vec![format!("{tree}/AppRun")],
+            &crate::profile::Offered::default(),
+        );
+        profile.appimage = Some(crate::profile::AppimageTable {
+            name: "obsidian".into(),
+            electron: true,
+        });
+        let icon = std::path::Path::new("/home/u/.local/share/calisto/appimages/obsidian/icon.png");
+        let text = appimage_entry(image, &profile, Some(icon)).expect("entry");
+        assert_eq!(
+            text,
+            format!(
+                "[Desktop Entry]\n# Calisto profile org.calisto.run.obsidian\nType=Application\n\
+Categories=Office;\nMimeType=x-scheme-handler/obsidian;\nName=Obsidian\nComment=Knowledge base\n\
+Icon={}\nExec=calisto-run obsidian -- {tree}/AppRun %U\nX-Calisto-Profile=obsidian\n\
+X-Calisto-AppImage=obsidian\n",
+                icon.display()
+            )
+        );
+        assert!(!text.contains("sandbox") && !text.contains("Actions"));
+        profile.appimage = None;
+        assert_eq!(
+            appimage_entry(image, &profile, None),
+            Err(EntryError::InvalidName)
+        );
     }
 
     #[test]

@@ -15,9 +15,9 @@ use calisto_proto::{PortalKey, ProfileValues};
 
 pub use boxspec::{BoxSpec, box_spec, flatpak_info, proxy_rules};
 pub use chromium::chromium_sign;
-pub use entry::{EntryError, hider, is_hider, menu_entry};
+pub use entry::{EntryError, appimage_entry, hider, is_hider, menu_entry};
 pub use exec::{ExecArg, ExecError, FieldCode, env_items, expand, parse_exec, starts_with};
-pub use file::{Profile, load, parse, render};
+pub use file::{AppimageTable, Profile, load, parse, render};
 pub use find::folders;
 pub use validate::{
     Env, ResolvedPath, ResolvedPaths, matches_file_name, parse_user_dirs, validate, validate_with,
@@ -152,12 +152,72 @@ pub fn default_profile(entry: &str, name: &str, exec: Vec<String>, offered: &Off
             .collect(),
         own: validate::own_name_of(entry).into_iter().collect(),
         talk: Vec::new(),
+        appimage: None,
     }
+}
+
+/// `$XDG_DATA_HOME/calisto/appimages`: Calisto's AppImage store (F5-B 6.4).
+#[must_use]
+pub fn appimage_store(data_home: &std::path::Path) -> std::path::PathBuf {
+    data_home.join("calisto/appimages")
+}
+
+/// The extracted tree of the store's current version: `<store>/<name>/current/tree`.
+#[must_use]
+pub fn appimage_tree(data_home: &std::path::Path, name: &str) -> std::path::PathBuf {
+    appimage_store(data_home).join(name).join("current/tree")
+}
+
+/// The store name and tree of a program in `<store>/<name>/current/tree/…`. A pure path test (nothing is
+/// read): the panic path uses it without a profile. `.`, `..` and an empty rest give `None`.
+#[must_use]
+pub fn appimage_of_program(
+    data_home: &std::path::Path,
+    program: &std::path::Path,
+) -> Option<(String, std::path::PathBuf)> {
+    use std::path::Component;
+    let rest = program.strip_prefix(appimage_store(data_home)).ok()?;
+    let mut parts = rest.components();
+    let name = match parts.next()? {
+        Component::Normal(name) => name.to_str()?.to_owned(),
+        _ => return None,
+    };
+    let ok = calisto_proto::is_valid_profile_name(&name)
+        && parts.next()? == Component::Normal("current".as_ref())
+        && parts.next()? == Component::Normal("tree".as_ref());
+    let inside: Vec<Component<'_>> = parts.collect();
+    (ok && !inside.is_empty() && inside.iter().all(|c| matches!(c, Component::Normal(_)))).then(
+        || {
+            let tree = appimage_tree(data_home, &name);
+            (name, tree)
+        },
+    )
 }
 
 #[cfg(test)]
 mod default_tests {
     use super::*;
+
+    #[test]
+    fn appimage_program_paths() {
+        let data = std::path::Path::new("/home/u/.local/share");
+        let tree = data.join("calisto/appimages/obsidian/current/tree");
+        assert_eq!(
+            appimage_of_program(data, &tree.join("AppRun")),
+            Some(("obsidian".into(), tree.clone()))
+        );
+        assert!(appimage_of_program(data, &tree.join("usr/bin/x")).is_some());
+        for bad in [
+            "calisto/appimages/obsidian/current/tree",
+            "calisto/appimages/obsidian/current/tree/../../x",
+            "calisto/appimages/obsidian/v1/tree/AppRun",
+            "calisto/appimages/Obsidian/current/tree/AppRun",
+            "calisto/appimages/obsidian/pending.AppImage",
+            "calisto/other/obsidian/current/tree/AppRun",
+        ] {
+            assert_eq!(appimage_of_program(data, &data.join(bad)), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_new_profile_owns_the_name_its_entry_carries() {

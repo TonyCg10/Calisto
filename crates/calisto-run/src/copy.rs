@@ -70,6 +70,15 @@ pub fn chromium_failed(sign: &str, name: &str) -> String {
     )
 }
 
+/// Q1: an AppImage the antivirus found something in opens only without its profile, chosen on the notice.
+#[must_use]
+pub fn detected(signature: Option<&str>) -> String {
+    match signature {
+        Some(signature) => format!("El antivirus encontró {signature} en sus archivos."),
+        None => "El antivirus encontró algo en sus archivos.".to_owned(),
+    }
+}
+
 #[must_use]
 pub fn host_failed(detail: &str) -> String {
     format!("No se pudo preparar la caja: {detail}.")
