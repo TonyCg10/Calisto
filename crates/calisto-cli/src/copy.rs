@@ -1182,8 +1182,7 @@ pub const PANIC_NO_CALISTOD: &str =
     "calistod no está instalado: no hay bloqueos de red que quitar.";
 pub const PANIC_STOPPED: &str =
     "calistod parado: la tabla de bloqueos murió con él y no queda ningún bloqueo.";
-pub const PANIC_MARKED: &str =
-    "Escrito /etc/calisto/disabled: calistod no aplicará reglas al arrancar.";
+pub const PANIC_MARKED: &str = "Escrito /etc/calisto/disabled: calistod no aplicará reglas al arrancar y Calisto no hará cambios (tampoco en los perfiles) hasta que lo quites.";
 pub const PANIC_UNDO: &str =
     "Para volver: sudo rm /etc/calisto/disabled && sudo systemctl enable --now calistod";
 
@@ -1196,18 +1195,20 @@ pub fn panic_stop_failed(why: &str) -> String {
 }
 pub const PANIC_ROOT_DRY: &str = "Prueba hecha: se escribiría /etc/calisto/disabled y se pararía calistod. No se ha cambiado nada.";
 pub const PANIC_NETWORK_STILL_OFF: &str =
-    "La red sigue sin los bloqueos de Calisto: /etc/calisto/disabled está puesto.";
-pub const PANIC_NO_PERSON: &str = "No está claro qué usuario pidió esto (falta SUDO_UID): sus aplicaciones aisladas no se han tocado. Corre como ese usuario calisto panic, sin sudo.";
+    "La red sigue sin los bloqueos y Calisto no hace cambios: /etc/calisto/disabled está puesto.";
+pub const PANIC_NO_PERSON: &str = "No está claro qué usuario pidió esto (SUDO_UID falta o no vale): sus aplicaciones aisladas no se han tocado. Corre como ese usuario calisto panic, sin sudo.";
 pub const PANIC_PARTIAL: &str = "panic no terminó: queda por hacer lo que se dice arriba";
 
-/// `home` names the flag's default place: `sudo` hides an `XDG_STATE_HOME` of the person's own.
+/// `home` names the flag's default place, where it goes without the service: `sudo` hides an `XDG_STATE_HOME` of the person's own.
 pub fn panic_apps_done(on: bool, name: &str, home: &str) -> String {
     if on {
         format!(
             "Las aplicaciones aisladas de {name} arrancan ahora sin perfil (marca en {home}/.local/state/calisto/panic). Para volver: calisto panic --off"
         )
     } else {
-        format!("Las aplicaciones de {name} con perfil vuelven a arrancar aisladas.")
+        format!(
+            "Las aplicaciones de {name} con perfil vuelven a arrancar aisladas (quitada la marca {home}/.local/state/calisto/panic)."
+        )
     }
 }
 

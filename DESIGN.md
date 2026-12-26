@@ -625,9 +625,13 @@ and its state. `calisto undo <id>` and `calisto undo --all` replay inverses.
 application without its profile, and it ends the network blocks: it writes
 `/etc/calisto/disabled` and stops `calistod`, which takes its table with it.
 Run by the person, it raises the flag and asks for the password through `sudo`
-on a terminal, or prints the two commands. Run with `sudo`, it does the network
-first and then runs itself as the user in `SUDO_UID`, so root never writes in a
-home; without a clear user it does the network only. It says what it did and
+on a terminal, or prints the two commands. Run with `sudo`, it first runs itself as
+the user in `SUDO_UID`, so root never writes in a home, and then does the
+network; without a clear user it does the network only. Prefer it without
+`sudo`: root then runs `install` and `systemctl` alone, not a program in the
+person's home. `--json` as the person asks for nothing and answers `needs_root`.
+`/etc/calisto/disabled` also stops every change through `calisto-session`,
+profiles included, until it is removed; the messages say so. It says what it did and
 what it did not, and exits with 1 when a half is missing. `--off` removes the
 flag and prints how to bring the blocks back. `calisto-run` reads the flag and nothing else, so
 panic and undo work with the services stopped. The manual equivalents (`nft

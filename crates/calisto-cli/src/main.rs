@@ -285,7 +285,9 @@ fn profile_command(command: Option<&ProfileCommand>, args: &Args) -> ExitCode {
                 profile_edit::run_editor(&command)
             })
         }
-        (None, Command::Panic { on }) => cmd.panic(*on),
+        (None, Command::Panic { on }) => {
+            cmd.panic(*on, panic::for_json(*on, args.dry_run, &mut panic::System))
+        }
         (None, _) => return ExitCode::SUCCESS,
     };
     match result {
@@ -776,7 +778,7 @@ fn net_command(command: &NetCommand, args: &Args) -> ExitCode {
 }
 
 /// Both halves of `calisto panic`. As the person: their applications first, then the network with the
-/// password. As root: the network, then the applications as whoever ran `sudo`.
+/// password. As root: the applications as whoever ran `sudo`, then the network.
 fn panic_command(on: bool, args: &Args) -> ExitCode {
     let json = args.json;
     let mut say = |line: &str| {
@@ -794,14 +796,21 @@ fn panic_command(on: bool, args: &Args) -> ExitCode {
         }
         return if report.complete() {
             ExitCode::SUCCESS
+        } else if args.dry_run {
+            ExitCode::from(EXIT_ERROR)
         } else {
             fail(copy::PANIC_PARTIAL)
         };
     }
     let apps = profile_command(None, args);
     if json {
-        // The person's half only; root's half reads this answer when it runs this very command.
-        return apps;
+        // Nobody asks for a password here: the answer says `needs_root`.
+        let network = panic::for_json(on, args.dry_run, &mut panic::System);
+        return if network == "needs_root" {
+            ExitCode::from(EXIT_ERROR)
+        } else {
+            apps
+        };
     }
     let ask = panic::can_ask();
     let network = panic::network_as_person(on, args.dry_run, ask, &mut panic::System, &mut say);

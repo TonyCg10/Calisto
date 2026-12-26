@@ -60,8 +60,8 @@ pub struct Output {
     pub stdout: Vec<u8>,
 }
 
-/// Who a child of a root process runs as: the ids, no supplementary group, and nothing of root's environment
-/// but `env`.
+/// Who a child of a root process runs as: the ids, no supplementary group, nothing of root's environment
+/// but `env`, and its own session: it cannot open root's terminal.
 pub struct RunAs<'a> {
     pub uid: u32,
     pub gid: u32,
@@ -79,8 +79,11 @@ fn spawn_child(
             "empty argv",
         )));
     };
-    let mut command = Command::new(program);
+    let mut command;
     if let Some(who) = run_as {
+        // Not a group leader yet, so `setsid` keeps the pid and leads the new session and group.
+        command = Command::new("/usr/bin/setsid");
+        command.arg(program);
         // With a uid and no group list, the standard library drops root's supplementary groups.
         command
             .env_clear()
@@ -88,6 +91,9 @@ fn spawn_child(
             .current_dir("/")
             .gid(who.gid)
             .uid(who.uid);
+    } else {
+        command = Command::new(program);
+        command.process_group(0);
     }
     let mut child = command
         .args(rest)
@@ -99,7 +105,6 @@ fn spawn_child(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
         .spawn()
         .map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => ChildError::Missing,
@@ -340,7 +345,11 @@ mod tests {
     #[test]
     fn a_child_takes_the_ids_of_another_user_or_does_not_run() {
         let spec = ChildSpec {
-            argv: &["/usr/bin/sh", "-c", "id -u; id -G; pwd; env"],
+            argv: &[
+                "/usr/bin/sh",
+                "-c",
+                "id -u; id -G; pwd; ps -o sid= -p $$ | grep -qw $$ && echo own; env",
+            ],
             stdout_cap: 4096,
             deadline: Duration::from_secs(5),
         };
@@ -360,6 +369,7 @@ mod tests {
         assert_eq!(lines.next(), Some("7"));
         assert_eq!(lines.next(), Some("9"));
         assert_eq!(lines.next(), Some("/"));
+        assert_eq!(lines.next(), Some("own"));
         assert!(
             text.contains("HOME=/h") && !text.contains("USER="),
             "{text}"

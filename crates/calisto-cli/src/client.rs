@@ -5,6 +5,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,8 +40,20 @@ impl std::error::Error for ClientError {}
 /// How long a service that systemd already calls active may take to open its socket.
 const START_WAIT: Duration = Duration::from_secs(5);
 
+/// A service that accepts nobody blocks `connect` for ever once its queue is full.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
 fn connect_once(socket: &Path) -> Result<UnixStream, ClientError> {
-    UnixStream::connect(socket).map_err(|e| match e.kind() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let path = socket.to_owned();
+    // The thread of a connect that never ends goes with the process.
+    thread::spawn(move || {
+        let _ = tx.send(UnixStream::connect(path));
+    });
+    let connected = rx
+        .recv_timeout(CONNECT_TIMEOUT)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+    connected.map_err(|e| match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
         _ => ClientError::Io(e),
     })
@@ -354,6 +367,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_service_that_accepts_nobody_does_not_hold_the_command() {
+        let path = std::env::temp_dir().join(format!("calisto-full-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // Nobody accepts: connections pile up until the queue is full.
+        let mut held = Vec::new();
+        let refused = loop {
+            assert!(held.len() < 10_000, "the queue never filled");
+            let (tx, rx) = mpsc::sync_channel(1);
+            let to = path.clone();
+            thread::spawn(move || {
+                let _ = tx.send(UnixStream::connect(to));
+            });
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(stream) => held.push(stream.unwrap()),
+                Err(_) => break connect_once(&path),
+            }
+        };
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            matches!(&refused, Err(ClientError::Io(e)) if e.kind() == io::ErrorKind::TimedOut),
+            "{refused:?}"
+        );
     }
 
     #[test]

@@ -261,6 +261,9 @@ fn lexical(path: &Path) -> Option<PathBuf> {
 struct Walk {
     /// Where each link on the way sits, canonical. Whoever writes the folder of one decides where it leads.
     links: Vec<PathBuf>,
+    /// The folders a `..` left. Whoever writes the folder of one can turn it into a link, and `..` then
+    /// leads elsewhere.
+    left: Vec<PathBuf>,
     /// The canonical end, which need not exist; `None` past the links the kernel follows.
     end: Option<PathBuf>,
 }
@@ -268,6 +271,7 @@ struct Walk {
 impl Walk {
     fn of(path: &Path) -> Walk {
         let mut links = Vec::new();
+        let mut left_by_parent = Vec::new();
         let mut at = PathBuf::from("/");
         let mut todo: Vec<PathBuf> = vec![path.to_owned()];
         while let Some(rest) = todo.pop() {
@@ -280,6 +284,7 @@ impl Walk {
             match part {
                 Component::RootDir => at = PathBuf::from("/"),
                 Component::ParentDir => {
+                    left_by_parent.push(at.clone());
                     at.pop();
                 }
                 Component::Normal(name) => {
@@ -287,7 +292,11 @@ impl Walk {
                     if let Ok(target) = std::fs::read_link(&next) {
                         links.push(next);
                         if links.len() > MAX_LINKS {
-                            return Walk { links, end: None };
+                            return Walk {
+                                links,
+                                left: left_by_parent,
+                                end: None,
+                            };
                         }
                         todo.push(target);
                     } else {
@@ -299,6 +308,7 @@ impl Walk {
         }
         Walk {
             links,
+            left: left_by_parent,
             end: Some(at),
         }
     }
@@ -307,6 +317,7 @@ impl Walk {
     fn controlled(&self, writable: &[PathBuf]) -> bool {
         self.links
             .iter()
+            .chain(&self.left)
             .chain(&self.end)
             .any(|site| writable.iter().any(|dir| inside(site, dir)))
     }
@@ -847,6 +858,11 @@ mod tests {
         let mut program = Sandbox::profile(&[("~/Descargas", PathMode::Rw)]);
         program.exec = vec![games.join("start").display().to_string()];
         assert_eq!(why(&program, &sandbox.env), Some(Why::ForbiddenPath));
+        // `juegos` may become a link, and `..` then leaves another folder.
+        program.exec = vec![games.join("../../bin/run").display().to_string()];
+        assert_eq!(why(&program, &sandbox.env), Some(Why::ForbiddenPath));
+        program.exec = vec![photos.join("../bin/run").display().to_string()];
+        assert_eq!(why(&program, &sandbox.env), None);
         program.exec = vec!["/usr/bin/mpv".to_owned()];
         assert_eq!(why(&program, &sandbox.env), None);
     }

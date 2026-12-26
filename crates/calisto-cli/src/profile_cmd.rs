@@ -461,8 +461,9 @@ impl Cmd<'_> {
         }
     }
 
-    /// Through the service when it answers (journalled), else straight on the flag file.
-    pub fn panic(&mut self, on: bool) -> Result<Done, Stop> {
+    /// Through the service when it answers (journalled), else straight on the flag file. `network` is how
+    /// the other half stands, for `--json`.
+    pub fn panic(&mut self, on: bool, network: &str) -> Result<Done, Stop> {
         let dry_run = self.flags.dry_run;
         let request = Request::Act {
             dry_run,
@@ -482,7 +483,8 @@ impl Cmd<'_> {
         if self.flags.json {
             let via = if by_service { "service" } else { "direct" };
             let status = if dry_run { "dry_run" } else { "applied" };
-            let value = serde_json::json!({"status": status, "panic": on, "via": via, "network": "untouched"});
+            let value =
+                serde_json::json!({"status": status, "panic": on, "via": via, "network": network});
             self.print_json(&value)?;
             return Ok(Done::Ok);
         }
@@ -950,7 +952,7 @@ Calisto no mueve ni borra estas carpetas.
         let tmp = Tmp::new("panic");
         let env = tmp.env();
         let flag = env.state_dir.join("panic");
-        let (done, out) = run(&env, None, Flags::default(), "", |c| c.panic(true));
+        let (done, out) = run(&env, None, Flags::default(), "", |c| c.panic(true, ""));
         assert!(matches!(done, Ok(Done::Ok)));
         assert_eq!(
             out,
@@ -960,7 +962,7 @@ Los perfiles siguen guardados. Para volver: calisto panic --off
         );
         assert!(flag.exists());
         assert!(panic_since(&env).is_some());
-        let (_, out) = run(&env, None, Flags::default(), "", |c| c.panic(false));
+        let (_, out) = run(&env, None, Flags::default(), "", |c| c.panic(false, ""));
         assert_eq!(
             out,
             "Modo pánico quitado. Las aplicaciones con perfil vuelven a arrancar aisladas.\n"
@@ -978,7 +980,9 @@ Los perfiles siguen guardados. Para volver: calisto panic --off
             Vec::new(),
             result(ResultStatus::Applied, false, Some("j-7")),
         );
-        let (_, out) = run(&env, Some(&fake), Flags::default(), "", |c| c.panic(true));
+        let (_, out) = run(&env, Some(&fake), Flags::default(), "", |c| {
+            c.panic(true, "")
+        });
         assert!(out.starts_with("Modo pánico puesto."));
         assert_eq!(fake.acts(), [(false, Action::Panic { on: true })]);
         assert!(!env.state_dir.join("panic").exists());
@@ -987,13 +991,15 @@ Los perfiles siguen guardados. Para volver: calisto panic --off
         let mut refused = result(ResultStatus::Refused, false, None);
         refused.reason = Some(Reason::Disabled);
         let fake = Fake::new(Vec::new(), Vec::new(), refused);
-        let (_, _) = run(&env, Some(&fake), Flags::default(), "", |c| c.panic(true));
+        let (_, _) = run(&env, Some(&fake), Flags::default(), "", |c| {
+            c.panic(true, "")
+        });
         assert!(env.state_dir.join("panic").exists());
         let dry = Flags {
             dry_run: true,
             ..Flags::default()
         };
-        let (_, out) = run(&env, None, dry, "", |c| c.panic(false));
+        let (_, out) = run(&env, None, dry, "", |c| c.panic(false, ""));
         assert_eq!(
             out,
             "Prueba hecha: el modo pánico se quitaría. No se ha cambiado nada.\n"

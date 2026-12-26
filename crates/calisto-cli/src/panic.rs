@@ -1,21 +1,20 @@
 //! `calisto panic`: network blocks off (root) and isolated applications opened without their profile (the person).
 //! It says what it did and what it did not, and needs no Calisto service.
 
-use std::fs::OpenOptions;
 use std::io::IsTerminal;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use calisto_core::{ChildSpec, RunAs, run_child_as, run_child_output};
+use calisto_core::{ChildError, ChildSpec, RunAs, run_child_as, run_child_output};
 
 use crate::copy;
 
 const DISABLED_PATH: &str = "/etc/calisto/disabled";
 const STOP_ARGV: [&str; 3] = ["/usr/bin/systemctl", "stop", "calistod"];
-/// Also creates `/etc/calisto`.
+/// Also creates `/etc/calisto`; `install` sets the modes whatever the umask, so the person can see the file.
 const MARK_ARGV: [&str; 6] = [
     "/usr/bin/install",
     "-D",
@@ -29,9 +28,14 @@ const UNIT_FILES: [&str; 2] = [
     "/etc/systemd/system/calistod.service",
     "/usr/lib/systemd/system/calistod.service",
 ];
-const STOP_DEADLINE: Duration = Duration::from_secs(30);
-/// More than the 10 s the person's half waits for a service that does not answer.
-const APPS_DEADLINE: Duration = Duration::from_secs(20);
+/// systemd kills a service that does not stop after 90 s.
+const STOP_DEADLINE: Duration = Duration::from_secs(100);
+const MARK_DEADLINE: Duration = Duration::from_secs(5);
+/// More than the 20 s the person's half may wait for a service that hangs: 7 for its start, 3 to connect
+/// and 10 for the answer.
+const APPS_DEADLINE: Duration = Duration::from_secs(30);
+/// Set for the person's half when root runs it: root does the network and reads the exit code.
+const APPS_ONLY: &str = "CALISTO_PANIC_APPS_ONLY";
 const GETENT_DEADLINE: Duration = Duration::from_secs(5);
 const OUTPUT_CAP: usize = 4096;
 
@@ -66,28 +70,11 @@ pub struct System;
 
 impl Runner for System {
     fn mark_disabled(&mut self) -> Result<(), String> {
-        if let Some(parent) = Path::new(DISABLED_PATH).parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o644)
-            .open(DISABLED_PATH)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        run_as_root(&MARK_ARGV, MARK_DEADLINE)
     }
 
     fn stop_calistod(&mut self) -> Result<(), String> {
-        let spec = ChildSpec {
-            argv: &STOP_ARGV,
-            stdout_cap: OUTPUT_CAP,
-            deadline: STOP_DEADLINE,
-        };
-        match run_child_output(&spec, &AtomicBool::new(false)) {
-            Ok(output) => ended(output.code),
-            Err(e) => Err(e.to_string()),
-        }
+        run_as_root(&STOP_ARGV, STOP_DEADLINE)
     }
 
     fn calistod_installed(&self) -> bool {
@@ -97,7 +84,7 @@ impl Runner for System {
     }
 
     fn is_disabled(&self) -> bool {
-        std::fs::symlink_metadata(DISABLED_PATH).is_ok()
+        calisto_session::kill_switch_present(Path::new(DISABLED_PATH))
     }
 
     fn person(&mut self) -> Option<Person> {
@@ -123,6 +110,7 @@ impl Runner for System {
             ("USER", &person.name),
             ("LOGNAME", &person.name),
             ("PATH", "/usr/bin"),
+            (APPS_ONLY, "1"),
         ];
         if std::fs::metadata(&runtime).is_ok_and(|m| m.uid() == person.uid) {
             env.push(("XDG_RUNTIME_DIR", &runtime));
@@ -143,7 +131,7 @@ impl Runner for System {
         };
         match run_child_as(&spec, &who, &AtomicBool::new(false)) {
             Ok(output) => ended(output.code),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(child_failed(&e)),
         }
     }
 
@@ -153,6 +141,26 @@ impl Runner for System {
 
     fn sudo(&mut self, argv: &[&str]) -> Result<(), String> {
         on_terminal(&[&[SUDO], argv].concat())
+    }
+}
+
+fn run_as_root(argv: &[&str], deadline: Duration) -> Result<(), String> {
+    let spec = ChildSpec {
+        argv,
+        stdout_cap: OUTPUT_CAP,
+        deadline,
+    };
+    match run_child_output(&spec, &AtomicBool::new(false)) {
+        Ok(output) => ended(output.code),
+        Err(e) => Err(child_failed(&e)),
+    }
+}
+
+fn child_failed(error: &ChildError) -> String {
+    match error {
+        ChildError::Missing => "falta el programa".to_owned(),
+        ChildError::TimedOut => "no terminó a tiempo".to_owned(),
+        other => other.to_string(),
     }
 }
 
@@ -231,7 +239,8 @@ impl Report {
     }
 }
 
-/// Both halves with root's rights: the network first, then the applications as the person who ran `sudo`.
+/// Both halves with root's rights. The applications first, as the person who ran `sudo`: the network's file
+/// also stops Calisto's own changes, and the service would no longer put the flag in its journal.
 pub fn as_root(
     on: bool,
     dry_run: bool,
@@ -255,11 +264,6 @@ pub fn as_root(
             network: "dry_run",
         };
     }
-    let network = if on {
-        network_as_root(runner, say)
-    } else {
-        "unchanged"
-    };
     let apps = match &person {
         None => {
             say(copy::PANIC_NO_PERSON);
@@ -276,20 +280,25 @@ pub fn as_root(
             }
         },
     };
+    let network = if on {
+        network_as_root(runner, say)
+    } else {
+        "unchanged"
+    };
     tell_way_back(on, network, runner, say);
     Report { apps, network }
 }
 
 /// Root writes the switch first, so a failed stop still keeps the rules off at the next start.
 fn network_as_root(runner: &mut dyn Runner, say: &mut dyn FnMut(&str)) -> &'static str {
+    if !runner.calistod_installed() {
+        say(copy::PANIC_NO_CALISTOD);
+        return "absent";
+    }
     let marked = runner.mark_disabled();
     match &marked {
         Ok(()) => say(copy::PANIC_MARKED),
         Err(why) => say(&copy::panic_mark_failed(why)),
-    }
-    if !runner.calistod_installed() {
-        say(copy::PANIC_NO_CALISTOD);
-        return if marked.is_ok() { "absent" } else { "failed" };
     }
     let stopped = runner.stop_calistod();
     tell_stopped(&stopped, say);
@@ -311,9 +320,17 @@ fn tell_way_back(on: bool, network: &str, runner: &dyn Runner, say: &mut dyn FnM
     if !on && runner.is_disabled() {
         say(copy::PANIC_NETWORK_STILL_OFF);
         say(copy::PANIC_UNDO);
-    } else if on && network == "applied" {
+    } else if matches!(network, "applied" | "failed") && runner.is_disabled() {
         say(copy::PANIC_UNDO);
     }
+}
+
+/// How the network half stands, for the person's `--json`: it asks for nothing and changes nothing.
+pub fn for_json(on: bool, dry_run: bool, runner: &mut dyn Runner) -> &'static str {
+    if std::env::var_os(APPS_ONLY).is_some() {
+        return "untouched";
+    }
+    network_as_person(on, dry_run, false, runner, &mut |_| {})
 }
 
 /// The network half after the person's own: asks for the password on a terminal (`ask`), or prints the orders.
@@ -346,11 +363,13 @@ pub fn network_as_person(
             }
             let stopped = runner.sudo(&STOP_ARGV);
             tell_stopped(&stopped, say);
-            if marked.is_ok() && stopped.is_ok() {
-                say(copy::PANIC_UNDO);
-                return "applied";
-            }
-            return "failed";
+            let network = if marked.is_ok() && stopped.is_ok() {
+                "applied"
+            } else {
+                "failed"
+            };
+            tell_way_back(true, network, runner, say);
+            return network;
         }
     }
     say(copy::PANIC_NEEDS_ROOT);
@@ -423,6 +442,7 @@ mod tests {
             if argv == STOP_ARGV {
                 self.stop()
             } else {
+                self.disabled = true;
                 Ok(())
             }
         }
@@ -451,14 +471,15 @@ mod tests {
     }
 
     #[test]
-    fn with_sudo_one_order_does_both_the_network_first() {
+    fn with_sudo_one_order_does_both_the_applications_first() {
         let mut fake = Fake {
             person: ana(),
             ..Fake::default()
         };
         let (said, report) = root(true, false, &mut fake);
-        assert_eq!(fake.calls, ["mark", "stop", "apps 1000 true"]);
+        assert_eq!(fake.calls, ["apps 1000 true", "mark", "stop"]);
         assert!(report.complete());
+        assert!(said.contains(copy::PANIC_UNDO));
         assert!(said.contains("no queda ningún bloqueo"));
         assert!(said.contains("Las aplicaciones aisladas de ana arrancan ahora sin perfil"));
         assert!(said.contains("/home/ana/.local/state/calisto/panic"));
@@ -482,9 +503,9 @@ mod tests {
             ..Fake::default()
         };
         let (said, report) = root(true, false, &mut fake);
-        assert_eq!(fake.calls, ["mark", "stop", "apps 1000 true"]);
+        assert_eq!(fake.calls, ["apps 1000 true", "mark", "stop"]);
         assert_eq!((report.apps, report.network), ("applied", "failed"));
-        assert!(said.contains(copy::PANIC_CMD_STOP));
+        assert!(said.contains(copy::PANIC_CMD_STOP) && said.contains(copy::PANIC_UNDO));
         let mut fake = Fake {
             person: ana(),
             fail_apps: true,
@@ -558,6 +579,11 @@ mod tests {
         assert_eq!(network, "absent");
         assert!(fake.calls.is_empty());
         assert!(said.contains(copy::PANIC_NO_CALISTOD));
+        // Root neither: the file would only stop Calisto's own changes.
+        fake.person = ana();
+        let (_, report) = root(true, false, &mut fake);
+        assert!(report.complete());
+        assert_eq!(fake.calls, ["apps 1000 true"]);
     }
 
     #[test]
