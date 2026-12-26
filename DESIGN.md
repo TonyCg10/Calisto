@@ -355,7 +355,11 @@ change never reaches a running instance.
   it includes the microphone.
 - **Identity and bus.** A `/.flatpak-info` naming the profile's id and a
   `bwrapinfo.json` under `$XDG_RUNTIME_DIR/.flatpak/<instance>/` make the
-  portals accept the box as an application (D7, option B). The box sees only
+  portals accept the box as an application (D7, option B). GTK's image loader
+  (glycin) takes that file for a real Flatpak and calls `flatpak-spawn`, which
+  a host rarely has and which needs a portal the box does not get, so every box sets
+  `GLYCIN_DISABLE_SANDBOX=i-know-the-risks` and the loaders run in the box
+  itself (0.10.4; THREAT_MODEL.md 6). The box sees only
   an xdg-dbus-proxy socket, which filters per portal interface; the profile's
   `portals` list is what the proxy lets through.
 - **Portals offered:** file chooser, camera, screenshot, screen cast,

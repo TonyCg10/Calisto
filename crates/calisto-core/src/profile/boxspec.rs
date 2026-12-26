@@ -312,6 +312,9 @@ impl BoxSpec {
         out.push(("WAYLAND_DISPLAY".into(), "wayland-0".into()));
         // The box has no X server: toolkits that ask the session type pick Wayland.
         out.push(("XDG_SESSION_TYPE".into(), "wayland".into()));
+        // glycin (every GTK icon) sees `/.flatpak-info`, calls `flatpak-spawn`, which a host has no use
+        // for, and GTK aborts. Its loaders run in this box instead; a nested one is not possible here.
+        out.push(("GLYCIN_DISABLE_SANDBOX".into(), "i-know-the-risks".into()));
         out.push((
             "DBUS_SESSION_BUS_ADDRESS".into(),
             format!("unix:path={rt}/bus"),
@@ -628,7 +631,7 @@ mod tests {
 --ro-bind-data 3 /.flatpak-info --chdir /home/me \
 --setenv HOME /home/me --setenv USER me --setenv LANG es_ES.UTF-8 --setenv LC_TIME C \
 --setenv TERM xterm --setenv PATH /usr/local/bin:/usr/bin --setenv XDG_RUNTIME_DIR /run/user/1000 \
---setenv WAYLAND_DISPLAY wayland-0 --setenv XDG_SESSION_TYPE wayland --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/run/user/1000/bus \
+--setenv WAYLAND_DISPLAY wayland-0 --setenv XDG_SESSION_TYPE wayland --setenv GLYCIN_DISABLE_SANDBOX i-know-the-risks --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/run/user/1000/bus \
 --setenv XDG_CONFIG_HOME /home/me/.config --setenv XDG_CURRENT_DESKTOP niri -- /usr/bin/x --";
         assert_eq!(text, want);
         assert!(

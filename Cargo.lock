@@ -245,7 +245,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "calisto-appimage"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "backhand",
  "calisto-appimage",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-aur"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "calisto-core",
  "calisto-proto",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-cli"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "calisto-appimage",
  "calisto-aur",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-core"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "calisto-proto",
  "rustix",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-proto"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-run"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "calisto-core",
  "calisto-proto",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "calisto-session"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "calisto-appimage",
  "calisto-aur",
@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "calistod"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "aya",
  "calisto-core",
