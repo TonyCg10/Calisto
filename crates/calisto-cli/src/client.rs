@@ -41,6 +41,9 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
     })
 }
 
+/// The version that added the net requests.
+const NET_VERSION: u32 = 6;
+
 /// Version 1 unless an area needs more. `hello` asks at the newest version: a version-1
 /// answer always says `observe`, whatever the service does.
 fn version_of(request: &Request) -> u32 {
@@ -51,12 +54,13 @@ fn version_of(request: &Request) -> u32 {
         | Request::Get {
             area: Area::Services | Area::Connections | Area::Destinations,
             ..
-        }
-        | Request::NetRuleAdd { .. }
+        } => return LATEST_VERSION,
+        // Never retried at an older version, so asked at the one that added them.
+        Request::NetRuleAdd { .. }
         | Request::NetRuleRemove { .. }
         | Request::NetKeep { .. }
         | Request::NetRevert { .. }
-        | Request::NetResume => return LATEST_VERSION,
+        | Request::NetResume => return NET_VERSION,
         Request::Get { area, .. } => std::slice::from_ref(area),
         Request::Subscribe { areas, .. } => {
             // These items gained fields in versions 4 to 6.
@@ -508,6 +512,7 @@ mod tests {
     #[test]
     fn items_with_later_fields_are_asked_at_the_latest_version() {
         let get = |area| Request::Get { area, app: None };
+        assert_eq!(version_of(&Request::NetResume), NET_VERSION);
         assert_eq!(version_of(&get(Area::Services)), LATEST_VERSION);
         assert_eq!(version_of(&get(Area::Connections)), LATEST_VERSION);
         assert_eq!(version_of(&get(Area::Destinations)), LATEST_VERSION);

@@ -159,7 +159,7 @@ impl OnFound for Quarantiner {
     fn found(&mut self, detection: Detection) -> FoundOutcome {
         let mut roots = self.roots.clone();
         // The only automatic change Calisto makes obeys both switches.
-        roots.enabled &= std::fs::symlink_metadata(&self.kill_switch).is_err();
+        roots.enabled &= !crate::actions::kill_switch_present(&self.kill_switch);
         let now = rfc3339(SystemTime::now());
         let filed = quarantine_file(&roots, &detection, &now);
         self.changed.fetch_add(1, Ordering::Release);
@@ -374,6 +374,10 @@ mod tests {
         assert_eq!(q.found(detection(&path, false)), FoundOutcome::Held);
         assert!(path.exists());
         assert!(told.all()[0].body.contains("apagados"));
+        // A switch that cannot be read counts as set.
+        let (mut q, _, _) = quarantiner(&off, &kill.join("disabled"), true);
+        assert_eq!(q.found(detection(&path, false)), FoundOutcome::Held);
+        assert!(path.exists());
         std::fs::remove_file(&kill).expect("remove");
         off.enabled = false;
         let (mut q, _, _) = quarantiner(&off, &kill, true);

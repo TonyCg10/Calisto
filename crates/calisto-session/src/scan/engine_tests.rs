@@ -124,14 +124,21 @@ fn the_engine_runs_in_a_unit_bound_to_the_service() {
     let argv = text(Some("calisto-session.service"));
     let split = argv.iter().position(|a| a == "--").expect("separator");
     assert_eq!(argv[0], "/usr/bin/systemd-run");
-    assert!(argv[..split].contains(&"BindsTo=calisto-session.service".to_owned()));
+    assert!(argv[..split].contains(&"StopPropagatedFrom=calisto-session.service".to_owned()));
     assert!(argv[..split].contains(&"NoNewPrivileges=yes".to_owned()));
     let sandbox: Vec<String> = bwrap_argv(&spec)
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    assert_eq!(argv[split + 1..], sandbox);
-    assert!(!text(None).iter().any(|a| a.starts_with("BindsTo=")));
+    assert_eq!(argv[split + 1..split + 3], ["/usr/bin/env", "-i"]);
+    assert_eq!(argv[split + 3..], sandbox);
+    // `BindsTo=` would start the old engine again when the service restarts.
+    assert!(!argv.iter().any(|a| a.starts_with("BindsTo=")));
+    assert!(
+        !text(None)
+            .iter()
+            .any(|a| a.starts_with("StopPropagatedFrom="))
+    );
 }
 
 #[test]
@@ -143,6 +150,7 @@ fn the_own_unit_comes_from_the_cgroup() {
     );
     assert_eq!(own_unit(&format!("{base}/app-term.scope\n")), None);
     assert_eq!(own_unit("0::/a b.service\n"), None);
+    assert_eq!(own_unit("0::/app-a\\x2db.service\n"), None);
     assert_eq!(own_unit(""), None);
 }
 
@@ -341,6 +349,12 @@ fn the_real_engine_finds_eicar_and_leaves_nothing_behind() {
     .concat();
     engine.begin_job();
     let file = file(&tmp, "eicar.com", &eicar);
+    assert_eq!(
+        engine.scan(&file),
+        Ok(Verdict::Found("Eicar-Test-Signature".to_owned()))
+    );
+    // A unit whose launcher was lost does not block the next start.
+    std::mem::forget(engine.running.take());
     assert_eq!(
         engine.scan(&file),
         Ok(Verdict::Found("Eicar-Test-Signature".to_owned()))

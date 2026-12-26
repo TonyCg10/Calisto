@@ -459,8 +459,10 @@ F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
   area `unavailable`. `calisto-session` starts it with `systemd-run --user` as
   the transient unit `calisto-clamd-<pid>.service`: the service's own
   `RestrictNamespaces=yes` stops bubblewrap, and its `MemoryHigh=64M` would
-  cover the engine's 1 GB. The unit is bound to the service (`BindsTo=`), so it
-  ends with it, a crash included. New signatures from the system's `freshclam` restart
+  cover the engine's 1 GB. The unit stops when the service stops,
+  restarts or crashes (`StopPropagatedFrom=`). Outside its service (a terminal,
+  a test) a killed `calisto-session` leaves the engine running until
+  `systemctl --user stop 'calisto-clamd-*'`. New signatures from the system's `freshclam` restart
   it at the next job. A resident system `clamd` would hold about 1 GB, and
   on-access scanning with fanotify can block file opens; Calisto uses neither.
 - **On arrival.** inotify on the downloads, documents and AppImage directories
@@ -687,7 +689,7 @@ Approved by the author on 2026-12-24.
 | D35 | Scans the person starts | A quick scan and a scan of a chosen path | None |
 | D36 | Quiet hours | Once a day, the first time on mains and idle for 10 min; stop when that ends | A time window; manual only |
 | D37 | False positives | Restore offers «No volver a avisar», on by default: an exemption by SHA-256 and signature | No exemption; exemption by path |
-| D38 | Where the work runs | Inside `calisto-session`; `clamd` in bubblewrap with no home, in a transient user unit bound to the service, scanning descriptors Calisto passes | Namespaces allowed in the service's unit: loosens the whole service for one child; systemd timer and user unit: no idle condition; `clamscan` per batch |
+| D38 | Where the work runs | Inside `calisto-session`; `clamd` in bubblewrap with no home, in a transient user unit that stops with the service, scanning descriptors Calisto passes | Namespaces allowed in the service's unit: loosens the whole service for one child; systemd timer and user unit: no idle condition; `clamscan` per batch |
 | D39 | Sidebar in Barita | One entry «Antivirus», tabs Análisis and Cuarentena, the quarantine count on the entry | Two entries |
 | D40 | Notices | On a detection, and once when the daily pass is 3 days late | One per scan |
 | D41 | Restore from a notice | Never; the notice opens Barita | A button on the notice |

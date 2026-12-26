@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use calisto_core::fsutil::{create_dir_mode, write_atomic_mode};
 use calisto_core::scan::{Verdict, parse_reply};
-use calisto_core::{ChildSpec, run_child};
+use calisto_core::{ChildError, ChildSpec, run_child};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 
 use super::clamd_conf::clamd_conf;
@@ -40,6 +40,9 @@ const READY_DEADLINE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(100);
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const ENV: &str = "/usr/bin/env";
+/// `systemctl stop` on a unit that is not loaded.
+const NOT_LOADED: i32 = 5;
 const DATABASE_ENTRIES: usize = 256;
 
 /// Where the engine lives and what it may see.
@@ -141,17 +144,19 @@ pub fn bwrap_argv(spec: &EngineSpec) -> Vec<OsString> {
     out
 }
 
-/// The unit this process runs in, from `/proc/self/cgroup`. `None` for a name `BindsTo=` could misread.
+/// The unit this process runs in, from `/proc/self/cgroup`. `None` for a name with a `\\`,
+/// which `systemd-run -p` unescapes into another name.
 fn own_unit(cgroup: &str) -> Option<&str> {
     let unit = cgroup.trim_end().rsplit('/').next()?;
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.@:\\".contains(&b);
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b);
     (unit.ends_with(".service") && unit.bytes().all(plain)).then_some(unit)
 }
 
 /// The sandbox as a transient user unit. As a child of `calisto-session` it could not start: the
 /// service has `RestrictNamespaces=yes`, and its `MemoryHigh=64M` would cover the engine's 1 GiB.
 /// No `RestrictSUIDSGID=`: it disables `openat2`, which bubblewrap 0.13 needs.
-/// `owner` is bound, so the engine ends with the service, crash included.
+/// The engine stops when `owner` stops, restarts or crashes. Not `BindsTo=`: a restart of the service
+/// would start the old engine again, under a pid the new process does not know.
 fn unit_argv(spec: &EngineSpec, unit: &str, owner: Option<&str>) -> Vec<OsString> {
     let mut out: Vec<OsString> = [
         SYSTEMD_RUN,
@@ -177,10 +182,11 @@ fn unit_argv(spec: &EngineSpec, unit: &str, owner: Option<&str>) -> Vec<OsString
     }
     set(format!("TimeoutStopSec={}", TERM_GRACE.as_secs()));
     if let Some(owner) = owner {
-        set(format!("BindsTo={owner}"));
+        set(format!("StopPropagatedFrom={owner}"));
         set(format!("After={owner}"));
     }
-    out.push("--".into());
+    // The user manager's environment ends here: no `LD_PRELOAD` reaches `nice`, `ionice` or `bwrap`.
+    out.extend(["--", ENV, "-i"].map(OsString::from));
     out.extend(bwrap_argv(spec));
     out
 }
@@ -227,6 +233,8 @@ impl Launch for SandboxLaunch {
     fn launch(&self, spec: &EngineSpec) -> io::Result<Box<dyn Running>> {
         let unit = format!("calisto-clamd-{}.service", std::process::id());
         let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        // One left by a launcher that died would refuse the name.
+        stop_unit(&unit);
         let argv = unit_argv(spec, &unit, own_unit(&cgroup));
         let Some((program, rest)) = argv.split_first() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
@@ -249,7 +257,12 @@ impl Launch for SandboxLaunch {
                 .name("calisto-clamd-stderr".to_owned())
                 .spawn(move || keep_last_line(stderr, &last));
         }
-        Ok(Box::new(SandboxChild { child, unit, last }))
+        Ok(Box::new(SandboxChild {
+            child,
+            unit,
+            stopped: false,
+            last,
+        }))
     }
 }
 
@@ -279,10 +292,42 @@ fn keep_last_line(mut stream: impl Read, last: &Mutex<String>) {
     }
 }
 
+/// Stops the unit and returns once it is gone: systemd sends `SIGKILL` after `TERM_GRACE`. A stop that
+/// fails or takes too long is followed by a `SIGKILL` of our own.
+fn stop_unit(unit: &str) {
+    let ask = |argv: &[&str]| {
+        run_child(
+            &ChildSpec {
+                argv,
+                stdout_cap: REPLY_CAP,
+                deadline: TERM_GRACE * 2,
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    match ask(&[SYSTEMCTL, "--user", "--quiet", "stop", unit]) {
+        Ok(_)
+        | Err(ChildError::Failed {
+            code: Some(NOT_LOADED),
+        }) => {}
+        Err(_) => {
+            let _ = ask(&[
+                SYSTEMCTL,
+                "--user",
+                "--quiet",
+                "kill",
+                "--signal=KILL",
+                unit,
+            ]);
+        }
+    }
+}
+
 struct SandboxChild {
     /// `systemd-run --wait`: it ends when the unit does.
     child: Child,
     unit: String,
+    stopped: bool,
     last: Arc<Mutex<String>>,
 }
 
@@ -292,22 +337,17 @@ impl Running for SandboxChild {
     }
 
     fn stop(&mut self) {
-        if self.has_exited() {
+        if self.stopped {
             return;
         }
-        // Ending `systemd-run` would leave the unit running. `stop` returns once the unit is gone:
-        // systemd sends `SIGKILL` after `TERM_GRACE`.
-        let stopped = run_child(
-            &ChildSpec {
-                argv: &[SYSTEMCTL, "--user", "stop", &self.unit],
-                stdout_cap: REPLY_CAP,
-                deadline: TERM_GRACE * 2,
-            },
-            &AtomicBool::new(false),
-        );
-        if stopped.is_err() {
-            let _ = self.child.kill();
+        self.stopped = true;
+        // Also when `systemd-run` is gone: its unit outlives it.
+        stop_unit(&self.unit);
+        let until = Instant::now() + POLL * 10;
+        while !self.has_exited() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
         }
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 
@@ -527,10 +567,11 @@ impl Engine {
 
     fn check_installed(&self) -> Result<(), EngineError> {
         for program in [
-            &self.spec.bwrap,
-            &self.spec.clamd,
-            &self.spec.nice,
-            &self.spec.ionice,
+            self.spec.bwrap.as_path(),
+            self.spec.clamd.as_path(),
+            self.spec.nice.as_path(),
+            self.spec.ionice.as_path(),
+            Path::new(SYSTEMD_RUN),
         ] {
             if !program.is_file() {
                 return Err(EngineError::Missing(program.display().to_string()));

@@ -643,7 +643,10 @@ fn leave(qdir: &Path, path: &Path, sha256: &str, back: &Origin) -> Result<(), Mo
     }
     match rename_noreplace(&data, path) {
         Ok(()) => {
-            let _ = src.set_permissions(std::fs::Permissions::from_mode(back.mode));
+            // A linked file kept its mode on the way in; its other names were never in quarantine.
+            if src.metadata().is_ok_and(|m| m.nlink() == 1) {
+                let _ = src.set_permissions(std::fs::Permissions::from_mode(back.mode));
+            }
             Ok(())
         }
         Err(e) if is_cross_device(&e) => {
@@ -892,13 +895,14 @@ fn existing_held(root: &Path, record: &QRecord) -> Option<String> {
 }
 
 /// Writes the record of a detection that stays where it is. A repeat writes nothing, except that a file
-/// held before for another reason takes the mark of the move cap, or the next job would move it.
+/// held before for another reason takes the mark of the move cap, or the next job would move it. One whose
+/// name no record can hold keeps its own reason: nothing ever moves it.
 fn keep_held(root: &Path, id: String, record: QRecord, kind: HeldKind, fresh: bool) -> Intake {
     let write = if fresh {
         Some(record)
     } else {
         read_record(root, &id)
-            .filter(|old| record.burst && !old.burst)
+            .filter(|old| record.burst && !old.burst && old.from_raw.is_none())
             .map(|old| QRecord {
                 burst: true,
                 reason: record.reason,
@@ -2072,6 +2076,31 @@ mod tests {
     }
 
     #[test]
+    fn a_held_file_with_an_unrecordable_name_keeps_its_reason_past_the_cap() {
+        use std::os::unix::ffi::OsStringExt;
+        let f = Fixture::new("qstore");
+        let plain = download(&f, "a.bin", BODY);
+        let path = plain.with_file_name(std::ffi::OsString::from_vec(b"a\xff.bin".to_vec()));
+        std::fs::rename(&plain, &path).unwrap();
+        assert!(matches!(
+            arrive(&f, &path),
+            Intake::Held {
+                kind: HeldKind::Unsafe,
+                ..
+            }
+        ));
+        let before = items(&f.roots).0[0].reason.clone();
+        let file = File::open(&path).unwrap();
+        let mut capped = found(&file, &path, false);
+        capped.held = Some(HeldKind::Burst);
+        assert!(matches!(
+            intake(&f.roots, &capped, NOW),
+            Intake::Held { fresh: false, .. }
+        ));
+        assert_eq!(items(&f.roots).0[0].reason, before);
+    }
+
+    #[test]
     fn strays_never_share_a_name_and_keep_their_record() {
         let f = Fixture::new("qstore");
         let root = &f.roots.scan.quarantine;
@@ -2209,5 +2238,11 @@ mod tests {
             ),
             (id.as_str(), QuarantineState::Quarantined, Some(LINKED))
         );
+        std::fs::set_permissions(&twin, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            act(&f, restore_action(&id, false), false).status,
+            ResultStatus::Applied
+        );
+        assert_eq!(mode(&twin), 0o600, "nor changed by the restore");
     }
 }
