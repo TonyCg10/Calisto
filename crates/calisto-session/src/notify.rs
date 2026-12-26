@@ -36,6 +36,8 @@ pub(crate) struct Notice {
     pub(crate) keep: Option<String>,
     /// The area a `Ver` action opens in Barita (`quarantine`), told in the `x-calisto-area` hint.
     pub(crate) area: Option<&'static str>,
+    /// Critical: the shell keeps it on screen until the person closes it, also in do-not-disturb.
+    pub(crate) urgent: bool,
 }
 
 /// What is kept between runs: the areas whose first population has passed, and the keys noticed.
@@ -57,6 +59,7 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
             let finding: VulnerabilityItem = serde_json::from_value(item.clone()).ok()?;
             let fixed = finding.fixed?;
             Some(Notice {
+                urgent: false,
                 summary: copy::ADVISORY_SUMMARY.to_owned(),
                 body: copy::advisory_body(&finding.package, &finding.installed, &fixed),
                 app: None,
@@ -67,6 +70,7 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
         Area::Drift => {
             let drift: DriftItem = serde_json::from_value(item.clone()).ok()?;
             Some(Notice {
+                urgent: false,
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::drift_body(drift.kind, &drift.subject),
                 app: None,
@@ -191,6 +195,7 @@ impl Noticer {
             let rest = total - take;
             fresh.truncate(take);
             fresh.push(Notice {
+                urgent: false,
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::collapsed_body(u32::try_from(rest).unwrap_or(u32::MAX)),
                 app: None,
@@ -296,6 +301,7 @@ impl DestinationNoticer {
             let sites = held.labels.len();
             let first: Vec<String> = held.labels.iter().take(2).cloned().collect();
             out.push(Notice {
+                urgent: false,
                 summary: copy::destinations_title(&held.name, sites),
                 body: copy::destinations_body(&first, sites),
                 app: Some(app.clone()),
@@ -321,6 +327,15 @@ pub(crate) struct Bus {
     complained: bool,
 }
 
+/// `urgency` 2 (critical) for an urgent notice; no hint for the rest.
+fn urgency_hint(notice: &Notice) -> HashMap<&'static str, Variant<'static>> {
+    notice
+        .urgent
+        .then(|| ("urgency", Variant::from(2_u8)))
+        .into_iter()
+        .collect()
+}
+
 impl Bus {
     pub(crate) fn new() -> Self {
         Bus {
@@ -338,7 +353,7 @@ impl Bus {
             self.complain("session bus not reachable");
             return None;
         };
-        let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
+        let mut hints = urgency_hint(notice);
         let mut actions: Vec<&str> = Vec::new();
         if let Some(app) = &notice.app {
             // The action's id is `view`; the shell that shows the notice opens Barita on `x-calisto-app`.
@@ -514,6 +529,24 @@ mod tests {
         );
         assert!(n.observe(Area::Drift, AreaState::Ready, &[], 0).is_empty());
         n
+    }
+
+    #[test]
+    fn only_an_urgent_notice_carries_the_urgency_hint() {
+        let notice = |urgent| Notice {
+            urgent,
+            summary: String::new(),
+            body: String::new(),
+            app: None,
+            keep: None,
+            area: None,
+        };
+        // A byte, as the notification spec asks.
+        assert_eq!(
+            urgency_hint(&notice(true)).get("urgency"),
+            Some(&Variant::U8(2))
+        );
+        assert!(urgency_hint(&notice(false)).is_empty());
     }
 
     #[test]

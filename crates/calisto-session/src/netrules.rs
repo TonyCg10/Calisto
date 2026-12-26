@@ -211,6 +211,7 @@ impl WindowNotifier {
         self.announced = Some(id);
         if pending.change_rule == RESUME {
             return Some(Notice {
+                urgent: false,
                 summary: copy::RESUME_TITLE.to_owned(),
                 body: copy::unconfirmed_body(left),
                 app: None,
@@ -226,6 +227,7 @@ impl WindowNotifier {
             None => None,
         });
         Some(Notice {
+            urgent: false,
             summary: copy::unconfirmed_title(app, dest.as_deref()),
             body: copy::unconfirmed_body(left),
             app: rule.map(|r| r.app.clone()),

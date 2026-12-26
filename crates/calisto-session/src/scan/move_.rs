@@ -123,6 +123,7 @@ impl Quarantiner {
         match self.limiter.check(Instant::now()) {
             Verdict::Send => self.notifier.send(notice),
             Verdict::Collapse => self.notifier.send(&Notice {
+                urgent: true,
                 summary: copy::MORE_DETECTIONS_SUMMARY.to_owned(),
                 body: copy::MORE_DETECTIONS_BODY.to_owned(),
                 app: None,
@@ -136,6 +137,7 @@ impl Quarantiner {
 
 fn notice(summary: String, body: String) -> Notice {
     Notice {
+        urgent: true,
         summary,
         body,
         app: None,
@@ -374,6 +376,7 @@ mod tests {
         assert_eq!(q.found(detection(&path, false)), FoundOutcome::Held);
         assert!(path.exists());
         assert!(told.all()[0].body.contains("apagados"));
+        assert!(told.all()[0].urgent);
         // A switch that cannot be read counts as set.
         let (mut q, _, _) = quarantiner(&off, &kill.join("disabled"), true);
         assert_eq!(q.found(detection(&path, false)), FoundOutcome::Held);
@@ -399,6 +402,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"new bytes");
         let told = told.all();
         assert_eq!(told[0].summary, "No se ha podido mover movie.mkv");
+        assert!(told[0].urgent);
         assert!(
             told[0]
                 .body

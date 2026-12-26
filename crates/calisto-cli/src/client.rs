@@ -4,7 +4,9 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use calisto_proto::{
     Area, ErrorCode, LATEST_VERSION, MAX_MESSAGE_BYTES, Message, PROTOCOL_VERSION, ProtocolError,
@@ -34,11 +36,62 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
+/// How long a service that systemd already calls active may take to open its socket.
+const START_WAIT: Duration = Duration::from_secs(5);
+
+fn connect_once(socket: &Path) -> Result<UnixStream, ClientError> {
     UnixStream::connect(socket).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
         _ => ClientError::Io(e),
     })
+}
+
+/// Right after `systemctl --user restart` the unit is active and the socket is not there yet: waits
+/// for it, once per process.
+fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
+    static WAITED: AtomicBool = AtomicBool::new(false);
+    connect_waiting(
+        socket,
+        &|| is_the_units(socket) && !WAITED.swap(true, Ordering::Relaxed) && unit_active(),
+        START_WAIT,
+    )
+}
+
+fn connect_waiting(
+    socket: &Path,
+    starting: &dyn Fn() -> bool,
+    wait: Duration,
+) -> Result<UnixStream, ClientError> {
+    let mut outcome = connect_once(socket);
+    if matches!(outcome, Err(ClientError::NotRunning)) && starting() {
+        let until = Instant::now() + wait;
+        while matches!(outcome, Err(ClientError::NotRunning)) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+            outcome = connect_once(socket);
+        }
+    }
+    outcome
+}
+
+/// Whether the systemd unit is the one that opens `socket`: not with a path from the environment.
+fn is_the_units(socket: &Path) -> bool {
+    std::env::var_os(calisto_session::SOCKET_ENV).is_none()
+        && calisto_session::socket_path().is_ok_and(|path| path == socket)
+}
+
+fn unit_active() -> bool {
+    let spec = calisto_core::ChildSpec {
+        argv: &[
+            "/usr/bin/systemctl",
+            "--user",
+            "--quiet",
+            "is-active",
+            "calisto-session.service",
+        ],
+        stdout_cap: 256,
+        deadline: Duration::from_secs(2),
+    };
+    calisto_core::run_child(&spec, &AtomicBool::new(false)).is_ok()
 }
 
 /// The version that added the net requests.
@@ -456,6 +509,27 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(String::from_utf8_lossy(&got[0]).contains("later"));
         assert_eq!(old_service.join().unwrap(), [u64::from(LATEST_VERSION), 2]);
+    }
+
+    #[test]
+    fn a_service_that_is_starting_is_waited_for_and_a_stopped_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("calisto-cli-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let wait = Duration::from_secs(20);
+        let started = Instant::now();
+        let stopped = connect_waiting(&path, &|| false, wait);
+        assert!(matches!(stopped, Err(ClientError::NotRunning)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let late = path.clone();
+        let service = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            std::os::unix::net::UnixListener::bind(late).unwrap()
+        });
+        assert!(connect_waiting(&path, &|| true, wait).is_ok());
+        drop(service.join().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -614,7 +614,9 @@ example `app-niri-sh-<n>.scope`).
 - A sandboxed launch that fails says why and offers the unsandboxed command;
   it never fails silently.
 - Quarantine is the only automatic change, and it is a move with restore.
-  `calisto quarantine restore` works with the service stopped.
+  `calisto quarantine restore` works with the service stopped, also with the
+  actions off or the kill switch set; `scan watch` and `scan allow --revoke`
+  then refuse, as the service does.
 
 **Undo.** Each service keeps an append-only journal: the action, its inverse
 and its state. `calisto undo <id>` and `calisto undo --all` replay inverses.
@@ -757,7 +759,7 @@ Approved by the author on 2026-12-24.
 | D37 | False positives | Restore offers «No volver a avisar», on by default: an exemption by SHA-256 and signature | No exemption; exemption by path |
 | D38 | Where the work runs | Inside `calisto-session`; `clamd` in bubblewrap with no home, in a transient user unit that stops with the service, scanning descriptors Calisto passes | Namespaces allowed in the service's unit: loosens the whole service for one child; systemd timer and user unit: no idle condition; `clamscan` per batch |
 | D39 | Sidebar in Barita | One entry «Antivirus», tabs Análisis and Cuarentena, the quarantine count on the entry | Two entries |
-| D40 | Notices | On a detection, and once when the daily pass is 3 days late | One per scan |
+| D40 | Notices | On a detection (`urgency` 2: on screen until closed, also in do-not-disturb), and once, with normal urgency, when the daily pass is 3 days late | One per scan |
 | D41 | Restore from a notice | Never; the notice opens Barita | A button on the notice |
 | D42 | Restore onto an occupied path | `name (devuelto).ext`; the other file is untouched | Refuse |
 | D43 | Adding folders | From Barita or the command line, undoable, in Calisto's state | `config.toml` only |
