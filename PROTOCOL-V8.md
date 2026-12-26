@@ -82,6 +82,9 @@ One item per visible system entry that has no profile; key = the entry's file na
   Wayland-capable toolkit). An entry with a verdict gets no profile (`x11_required`).
 - `shell_exec` is true when `Exec` is a shell line; such an entry gets no profile (`shell_exec`).
 - `own_entry` is true when the person has an entry of that name in `~/.local/share/applications`.
+- `chromium` is absent, or a string with what shows that the application carries Chromium (Electron, CEF, a browser): a
+  path such as `/usr/lib/app/chrome-sandbox`, or `libcef.so`. Such an application will probably exit in the box. It is a
+  warning to show before creating the profile, never a refusal: `profile_create` accepts the entry.
 - `icon` is `null` when the entry names none.
 
 ### `overview`

@@ -1881,6 +1881,12 @@ pub mod profiles {
         format!("No: {name} necesita X11 ({why}).\n{X11_SECOND_LINE}")
     }
 
+    pub fn chromium_warning(name: &str, sign: &str, stem: &str) -> String {
+        format!(
+            "Aviso: {name} lleva Chromium dentro ({sign}) y probablemente no se abrirá aislada: Chromium monta su propia caja, y la de Calisto no se lo permite.\nSi no se abre, quita el perfil: calisto perfil quitar {stem}"
+        )
+    }
+
     pub fn shell_refusal(name: &str) -> String {
         format!(
             "No: la orden de {name} es una línea de shell, y un perfil necesita un programa y sus argumentos."

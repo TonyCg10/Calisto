@@ -6,7 +6,9 @@ use std::thread::{self, JoinHandle};
 
 use calisto_core::profile::exec::fields_are_last;
 use calisto_core::profile::x11::resolve_on_path;
-use calisto_core::profile::{ExecArg, ExecError, parse, parse_exec, verdict_of_binary};
+use calisto_core::profile::{
+    ExecArg, ExecError, chromium_sign, parse, parse_exec, verdict_of_binary,
+};
 use calisto_proto::{Area, CandidateItem, MAX_ITEMS, X11Rule, bound_text};
 
 use super::{
@@ -50,7 +52,7 @@ impl Source for CandidatesSource {
                 );
                 return;
             };
-            let mut cache = X11Cache::default();
+            let mut cache = VerdictCache::default();
             watch_loop(
                 &ctx,
                 common_wanted(env),
@@ -63,12 +65,19 @@ impl Source for CandidatesSource {
 
 type CacheKey = (String, u64, u64, String);
 
-/// The X11 verdict of a binary, kept while the binary and the entry's words stay the same.
-#[derive(Default)]
-pub(super) struct X11Cache(BTreeMap<CacheKey, Option<X11Rule>>);
+/// What was read from a program's files.
+#[derive(Clone)]
+pub(super) struct Verdict {
+    x11: Option<X11Rule>,
+    chromium: Option<String>,
+}
 
-impl X11Cache {
-    pub(super) fn verdict(&mut self, args: &[ExecArg], search_path: &str) -> Option<X11Rule> {
+/// The verdict of a binary, kept while the binary and the entry's words stay the same.
+#[derive(Default)]
+pub(super) struct VerdictCache(BTreeMap<CacheKey, Verdict>);
+
+impl VerdictCache {
+    pub(super) fn verdict(&mut self, args: &[ExecArg], search_path: &str) -> Verdict {
         let program = program_of(args);
         let resolved = program.and_then(|p| resolve_on_path(p, search_path));
         let stamp = resolved
@@ -93,7 +102,12 @@ impl X11Cache {
         if let Some(found) = self.0.get(&key) {
             return found.clone();
         }
-        let found = verdict_of_binary(args, search_path);
+        let found = Verdict {
+            x11: verdict_of_binary(args, search_path),
+            chromium: program
+                .and_then(|p| chromium_sign(p, search_path))
+                .map(|sign| bound_text(&sign)),
+        };
         if self.0.len() >= MAX_CACHED {
             self.0.clear();
         }
@@ -187,7 +201,7 @@ pub(super) fn system_entry(env: &ProfileEnv, file: &str) -> Option<String> {
 }
 
 /// The visible entries without a profile, by file name.
-pub(super) fn collect(env: &ProfileEnv, cache: &mut X11Cache) -> Vec<CandidateItem> {
+pub(super) fn collect(env: &ProfileEnv, cache: &mut VerdictCache) -> Vec<CandidateItem> {
     let used = used_entries(env);
     let own = env.user_apps();
     let mut items: Vec<CandidateItem> = system_entries(env)
@@ -202,7 +216,7 @@ pub(super) fn collect(env: &ProfileEnv, cache: &mut X11Cache) -> Vec<CandidateIt
 
 fn candidate(
     env: &ProfileEnv,
-    cache: &mut X11Cache,
+    cache: &mut VerdictCache,
     own: &Path,
     file: String,
     text: &str,
@@ -212,16 +226,17 @@ fn candidate(
         return None;
     }
     let name = pairs.get("Name").filter(|n| !n.is_empty())?;
-    let (exec, x11, shell_exec) = match parse_exec(pairs.get("Exec")?) {
+    let (exec, verdict, shell_exec) = match parse_exec(pairs.get("Exec")?) {
         Ok(args) if !fields_are_last(&args) => return None,
         Ok(args) => (
             exec_words(&args, &env.search_path),
-            cache.verdict(&args, &env.search_path),
+            Some(cache.verdict(&args, &env.search_path)),
             false,
         ),
         Err(ExecError::ShellExec) => (Vec::new(), None, true),
         Err(_) => return None,
     };
+    let (x11, chromium) = verdict.map_or((None, None), |v| (v.x11, v.chromium));
     Some(CandidateItem {
         key: file.clone(),
         name: bound_text(name),
@@ -233,6 +248,7 @@ fn candidate(
         x11,
         shell_exec,
         own_entry: std::fs::symlink_metadata(own.join(&file)).is_ok(),
+        chromium,
         entry: file,
     })
 }

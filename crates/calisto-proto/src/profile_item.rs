@@ -144,6 +144,10 @@ pub struct CandidateItem {
     pub shell_exec: bool,
     /// The person already has an entry of this name in `~/.local/share/applications`.
     pub own_entry: bool,
+    /// What shows that it carries Chromium (a path or a library): it will probably exit in the box. A
+    /// warning, never a refusal; absent when nothing was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chromium: Option<String>,
 }
 
 /// One folder found by `profile_find`, with the rule that matched.

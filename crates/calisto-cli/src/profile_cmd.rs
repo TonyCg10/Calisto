@@ -312,6 +312,14 @@ impl Cmd<'_> {
         if !self.flags.json {
             self.show_plan(&stem, &candidate)?;
         }
+        if let Some(sign) = &candidate.chromium {
+            let warning = words::chromium_warning(&candidate.name, sign, &stem);
+            if self.flags.json {
+                eprintln!("{warning}");
+            } else {
+                self.say(&format!("{warning}\n"))?;
+            }
+        }
         if !self.confirmed()? {
             return Ok(Done::Ok);
         }
@@ -764,6 +772,34 @@ Para darle lo que necesite: calisto perfil editar mpv
         ));
         assert!(!out.contains("¿Seguir?"));
         assert!(fake.acts()[0].0);
+    }
+
+    #[test]
+    fn chromium_is_warned_about_before_anything_is_applied_and_never_refused() {
+        let tmp = Tmp::new("chromium");
+        let env = tmp.env();
+        let mut code = mpv_candidate();
+        code["chromium"] = json!("/opt/code/chrome-sandbox");
+        let warning = "\nAviso: mpv Media Player lleva Chromium dentro (/opt/code/chrome-sandbox) y probablemente no se abrirá aislada: Chromium monta su propia caja, y la de Calisto no se lo permite.\nSi no se abre, quita el perfil: calisto perfil quitar mpv\n";
+        let dry = Flags {
+            dry_run: true,
+            ..Flags::default()
+        };
+        for (flags, input, end, acts) in [
+            (yes(), "", "Hecho.", 1),
+            (dry, "", "Prueba hecha", 1),
+            (Flags::default(), "n\n", "¿Seguir?", 0),
+        ] {
+            let fake = Fake::new(
+                vec![code.clone()],
+                Vec::new(),
+                result(ResultStatus::Applied, flags.dry_run, Some("j-1")),
+            );
+            let (done, out) = run(&env, Some(&fake), flags, input, |c| c.create("mpv.desktop"));
+            assert!(matches!(done, Ok(Done::Ok)));
+            assert!(out.find(warning).unwrap() < out.find(end).unwrap(), "{out}");
+            assert_eq!(fake.acts().len(), acts);
+        }
     }
 
     #[test]

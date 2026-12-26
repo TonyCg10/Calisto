@@ -161,6 +161,14 @@ pub fn probe(path: &Path) -> io::Result<ElfProbe> {
     Ok(probe)
 }
 
+/// The libraries `path` links; none for a file that is no ELF.
+pub(super) fn needed(path: &Path) -> Vec<String> {
+    open_regular(path)
+        .and_then(|mut file| probe_headers(&mut file))
+        .map(|probe| probe.needed)
+        .unwrap_or_default()
+}
+
 /// `DT_NEEDED` of an ELF64 little-endian file.
 fn probe_headers<R: Read + Seek>(reader: &mut R) -> io::Result<ElfProbe> {
     let header = read_at(reader, 0, 64, 64).map_err(|_| bad("not an ELF file"))?;

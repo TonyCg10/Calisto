@@ -64,6 +64,13 @@ pub fn box_failed(detail: &str) -> String {
 }
 
 #[must_use]
+pub fn chromium_failed(sign: &str, name: &str) -> String {
+    format!(
+        "Lleva Chromium dentro ({sign}) y se cerró al arrancar: Chromium monta su propia caja, y la de Calisto no se lo permite. Para volver a su entrada normal: calisto perfil quitar {name}."
+    )
+}
+
+#[must_use]
 pub fn host_failed(detail: &str) -> String {
     format!("No se pudo preparar la caja: {detail}.")
 }

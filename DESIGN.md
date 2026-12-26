@@ -354,6 +354,21 @@ change never reaches a running instance.
 - **X11.** Not offered. An entry that forces X11 in `Exec`, or whose binary
   links `libX11` and no Wayland or toolkit library, gets no profile; the
   verdict names the rule.
+- **Chromium.** Electron, CEF and Chromium browsers build their own sandbox,
+  which the box forbids, and exit at once (measured with one Electron).
+  Calisto warns before it creates the profile (`chromium` in
+  `profile_candidates`) and goes on; it adds no `--no-sandbox`. When such an
+  application aborts (`SIGILL`, `SIGTRAP`, `SIGABRT`) within 10 seconds,
+  `calisto-run` shows the refusal with that cause. The signs are files beside
+  the program, in `lib/NAME` for a `bin/NAME`, or beside what its launcher
+  script names (`chrome-sandbox`,
+  `chrome_crashpad_handler`, a V8 snapshot, `libcef.so`,
+  `resources/app.asar`), a link to `libcef.so`, or an `electronNN` in the
+  script. Missed: a script that builds its paths from variables, a script that
+  calls another script, a compiled launcher of a differently named folder, an Electron the application downloads, QtWebEngine
+  (not looked for), and an application that fails with another code. Warned
+  without need: a program that ships Chromium for a part it seldom uses or
+  starts it without its sandbox, and a script that names Electron in passing.
 - **Refusal.** A launch that cannot start the box shows a notice with
   «Abrir sin perfil esta vez» and «Ver en Barita» and starts nothing else.
   `calisto-run --sin-perfil` starts the command unprofiled on purpose.

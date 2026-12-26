@@ -1,6 +1,7 @@
 //! Application profiles: the model, its strict TOML file, validation, the box shape, Exec and X11 rules. Pure: nothing here runs a program.
 
 pub mod boxspec;
+pub mod chromium;
 pub mod entry;
 pub mod exec;
 pub mod file;
@@ -13,6 +14,7 @@ use std::fmt;
 use calisto_proto::{PortalKey, ProfileValues};
 
 pub use boxspec::{BoxSpec, box_spec, flatpak_info, proxy_rules};
+pub use chromium::chromium_sign;
 pub use entry::{EntryError, hider, is_hider, menu_entry};
 pub use exec::{ExecArg, ExecError, FieldCode, env_items, expand, parse_exec, starts_with};
 pub use file::{Profile, load, parse, render};

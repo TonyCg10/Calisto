@@ -7,8 +7,8 @@ use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
-use std::time::SystemTime;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use calisto_core::profile::validate::ResolvedPaths;
 use calisto_core::profile::{self, BoxSpec, Offered, Profile, box_spec, validate_with};
@@ -17,6 +17,11 @@ use calisto_proto::is_valid_profile_name;
 use crate::cleanup::Cleanup;
 use crate::proxy::raw;
 use crate::{Choice, Host, Reach, Refusal, copy, docs, info, proxy, scope};
+
+/// How a Chromium that cannot build its sandbox ends: `SIGILL`, `SIGTRAP` or `SIGABRT`, as bwrap reports it.
+const ABORTED: [i32; 3] = [132, 133, 134];
+/// It does so at once; a later crash is the application's own.
+const AT_START: Duration = Duration::from_secs(10);
 
 /// `calisto-run [--sin-perfil] <name> -- <command…>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,23 +222,27 @@ fn require(program: &Path, what: &str) -> Result<(), Refusal> {
     }
 }
 
-/// The profile's program as the box will see it: under the real `$HOME` the box has its own home, so the
-/// file is looked for there; in a granted folder and elsewhere, at its host path.
-fn require_program(exec: &[String], home: &Path, resolved: &ResolvedPaths) -> Result<(), Refusal> {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(program) = exec.first().map(Path::new) else {
-        return Err(Refusal::new(copy::MISMATCH));
-    };
+/// The host file the box runs as the profile's program: under the real `$HOME` the box has its own home, so
+/// it is the file there; in a granted folder and elsewhere, the one at its own path.
+fn program_file(exec: &[String], home: &Path, resolved: &ResolvedPaths) -> Option<PathBuf> {
+    let program = Path::new(exec.first()?);
     let granted = resolved.paths.iter().any(|p| program.starts_with(&p.path));
-    let host = match program.strip_prefix(home) {
+    Some(match program.strip_prefix(home) {
         Ok(inside) if !granted => resolved.home.join(inside),
         _ => program.to_owned(),
+    })
+}
+
+fn require_program(exec: &[String], home: &Path, resolved: &ResolvedPaths) -> Result<(), Refusal> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(host) = program_file(exec, home, resolved) else {
+        return Err(Refusal::new(copy::MISMATCH));
     };
     fs::metadata(&host)
         .ok()
         .filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         .map(|_| ())
-        .ok_or_else(|| Refusal::new(copy::missing_program(&program.display().to_string())))
+        .ok_or_else(|| Refusal::new(copy::missing_program(&exec[0])))
 }
 
 /// Everything up to the box's exit code; the cleanup runs when this returns, on every path.
@@ -285,7 +294,16 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
             "calisto-run: no scope of its own ({error}); identity falls back\n"
         ));
     }
-    let ended = run_box(host, &mut spec, &env.bwrap);
+    let started = Instant::now();
+    let mut ended = run_box(host, &mut spec, &env.bwrap);
+    if matches!(ended, Ok(code) if ABORTED.contains(&code)) && started.elapsed() < AT_START {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let sign = program_file(&profile.exec, &env.profile.home, &resolved)
+            .and_then(|program| profile::chromium_sign(&program.to_string_lossy(), &path));
+        if let Some(sign) = sign {
+            ended = Err(Refusal::new(copy::chromium_failed(&sign, &args.name)));
+        }
+    }
     if ended.is_err() {
         leave_scope(host, &args.name);
     }

@@ -277,6 +277,43 @@ fn an_entry_that_does_not_match_its_profile_is_refused() {
 }
 
 #[test]
+fn a_chromium_that_aborts_at_once_is_a_refusal_that_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp();
+    let app = root.join("app/app");
+    fs::create_dir_all(app.parent().unwrap()).unwrap();
+    fs::write(&app, "").unwrap();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    let word = app.display().to_string();
+    let profile = default_profile(
+        "app.desktop",
+        "app",
+        vec![word.clone()],
+        &Offered::default(),
+    );
+    let args = os(&["app", "--", &word]);
+    let go = |code| {
+        let mut fake = Fake::new(&root);
+        fake.write_profile("app", &render(&profile));
+        fake.run = BoxRun::Runs(code, 0);
+        let outcome = run(&args, &mut fake);
+        (outcome, fake)
+    };
+    // Nothing gives it away: the code is the application's.
+    assert_eq!(go(133).0, Outcome::Exited(133));
+    fs::write(root.join("app/chrome-sandbox"), "").unwrap();
+    assert_eq!(go(1).0, Outcome::Exited(1));
+    let (outcome, fake) = go(133);
+    assert_eq!(outcome, Outcome::Refused);
+    let said = &fake.notices[0].1;
+    assert!(said.starts_with("Lleva Chromium dentro ("), "{said}");
+    assert!(said.ends_with("calisto perfil quitar app."), "{said}");
+    assert!(!fake.seen[0].exists());
+    assert_eq!(fake.left.len(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_refusal_opens_unprofiled_once_on_request() {
     let root = temp();
     let mut fake = Fake::new(&root);

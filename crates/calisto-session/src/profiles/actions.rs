@@ -334,7 +334,7 @@ mod tests {
 
     use super::*;
     use crate::profiles::area::collect;
-    use crate::profiles::candidates::{self, X11Cache};
+    use crate::profiles::candidates::{self, VerdictCache};
     use crate::testutil::TempDir;
 
     const NOW: &str = "2026-12-25T10:00:00Z";
@@ -651,7 +651,7 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
             assert_eq!(result.reason, Some(reason), "{entry}");
         }
         assert_eq!(fx.tree(), before);
-        let items = candidates::collect(&fx.env, &mut X11Cache::default());
+        let items = candidates::collect(&fx.env, &mut VerdictCache::default());
         let by_key: BTreeMap<_, _> = items.iter().map(|i| (i.key.as_str(), i)).collect();
         assert!(by_key["audacity.desktop"].x11.is_some());
         assert!(by_key["scrcpy.desktop"].shell_exec);
@@ -914,7 +914,7 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
             "term.desktop",
             "[Desktop Entry]\nName=Term\nNoDisplay=true\n",
         );
-        let mut cache = X11Cache::default();
+        let mut cache = VerdictCache::default();
         let keys = |items: &[calisto_proto::CandidateItem]| {
             items.iter().map(|i| i.key.clone()).collect::<Vec<_>>()
         };
