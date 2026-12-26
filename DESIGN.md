@@ -541,7 +541,7 @@ F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
   (`.part`, `.crdownload`, `.download`, `.partial`, `.tmp`, `.!qB`) wait for
   the rename; a file is queued 2 s after its last event.
 - **Daily pass.** Once a day, the first time the machine is on mains, above
-  30 % battery and idle for 10 minutes (logind `IdleHint`, or `LockedHint`); it
+  30 % battery and idle for 1 minute (logind `IdleHint`, or `LockedHint`); it
   stops when that ends and resumes from its cursor. It covers the watched
   folders and the quick scan's places, 200 000 files and depth 32 at most,
   `CACHEDIR.TAG` honoured, no symlink followed. Three days without a complete
@@ -789,7 +789,7 @@ Approved by the author on 2026-12-24.
 | D33 | Removing the pending rule (B18) | Allowed; it is the same as «Deshacer ya» | Making the person wait for the window |
 | D34 | What the daily pass covers | Downloads, documents and the AppImage directory, extendable, plus the quick scan's places | The whole home: gigabytes of build trees; downloads only |
 | D35 | Scans the person starts | A quick scan and a scan of a chosen path | None |
-| D36 | Quiet hours | Once a day, the first time on mains and idle for 10 min; stop when that ends | A time window; manual only |
+| D36 | Quiet hours | Once a day, the first time on mains and idle for 1 min (amended 2026-12-26: the shell suspends at 4 min, 10 never came); stop when that ends, resume from the cursor. With caffeine on, idle never comes: the pass runs only while the session is locked | A time window; manual only |
 | D37 | False positives | Restore offers «No volver a avisar», on by default: an exemption by SHA-256 and signature | No exemption; exemption by path |
 | D38 | Where the work runs | Inside `calisto-session`; `clamd` in bubblewrap with no home, in a transient user unit that stops with the service, scanning descriptors Calisto passes | Namespaces allowed in the service's unit: loosens the whole service for one child; systemd timer and user unit: no idle condition; `clamscan` per batch |
 | D39 | Sidebar in Barita | One entry «Antivirus», tabs Análisis and Cuarentena, the quarantine count on the entry | Two entries |

@@ -124,7 +124,7 @@ impl Default for ConnectionsConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct AvConfig {
     pub enabled: bool,
-    /// Minutes of logind idle before the daily pass may start.
+    /// Minutes of logind idle before the daily pass may start. 1: the shell suspends after 4 min idle.
     pub idle_minutes: u32,
     /// The daily pass runs only with the battery above this percentage.
     pub battery_floor: u32,
@@ -139,7 +139,7 @@ impl Default for AvConfig {
     fn default() -> Self {
         AvConfig {
             enabled: true,
-            idle_minutes: 10,
+            idle_minutes: 1,
             battery_floor: 30,
             late_days: 3,
             old_signatures_days: 3,
@@ -372,7 +372,7 @@ mod tests {
         let av = parse_config("").unwrap().antivirus;
         assert_eq!(
             (av.enabled, av.idle_minutes, av.battery_floor, av.late_days),
-            (true, 10, 30, 3)
+            (true, 1, 30, 3)
         );
         assert_eq!(
             (av.old_signatures_days, av.max_file_mib, av.notify),

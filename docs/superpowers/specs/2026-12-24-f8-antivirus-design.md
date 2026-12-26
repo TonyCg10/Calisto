@@ -16,7 +16,7 @@ Taken with the author on 2026-12-24:
 |---|---|---|---|
 | A1 | What the daily pass covers | Downloads, Documents and the AppImage directory, extendable; plus the quick scan's places | The whole home: gigabytes of build trees for Windows-leaning signatures; downloads only |
 | A2 | Scans the person starts | A quick scan (places something would hide to start again) and a scan of a chosen path | None |
-| A3 | Quiet hours | No fixed hour: once a day, the first time the machine is on mains and idle for 10 min; stop when that ends | A time window; manual only |
+| A3 | Quiet hours | No fixed hour: once a day, the first time the machine is on mains and idle for 1 min; stop when that ends. Amended by the author 2026-12-26 (was 10 min): the shell suspends at 240 s, so 10 min never came; about 3 min a time, resumed from the cursor. Limit: with caffeine on, the pass runs only while the session is locked | A time window; manual only |
 | A4 | False positives | Restore offers «No volver a avisar», on by default: an exemption keyed by SHA-256 and signature name | No exemption; exemption by path |
 | A5 | Where the work runs | All inside `calisto-session`; `clamd` in bubblewrap with no home, scanning file descriptors Calisto passes | systemd timer and user unit (no idle condition, `clamd` cannot exit when idle); `clamscan` per batch (reopens the decided engine) |
 | A6 | Sidebar | One entry «Antivirus» with tabs Análisis and Cuarentena; the count of quarantined files on the entry | Two entries |
@@ -104,7 +104,7 @@ matching, quiet conditions) live in `calisto-core` under `scan/` and `quarantine
 ### 5.2 Daily pass
 
 - Runs when every condition holds: on mains (UPower `OnBattery` false, or no battery), idle (logind `IdleHint`
-  true for 10 min, or `LockedHint` true), battery above 30 % when one exists, and no complete pass in the last
+  true for 1 min, or `LockedHint` true), battery above 30 % when one exists, and no complete pass in the last
   20 h. It covers the watched directories and the quick scan's places.
 - Stops when a condition ends. The cursor (place and path) goes to `$XDG_STATE_HOME/calisto/scan/pass.json`;
   the next pass continues there.
@@ -190,7 +190,7 @@ dialog of section 5, the summary row and the 640×420 minimum. Barita's client g
 
 ## 10. Configuration
 
-`[antivirus]` in `config.toml`, every key optional: `enabled` (true), `idle_minutes` (10), `battery_floor` (30),
+`[antivirus]` in `config.toml`, every key optional: `enabled` (true), `idle_minutes` (1), `battery_floor` (30),
 `late_days` (3), `old_signatures_days` (3), `max_file_mib` (1024), `notify` (true). Missing `clamd` or signatures →
 area `missing` with the install commands; nothing fails.
 

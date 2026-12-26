@@ -69,16 +69,8 @@ mod tests {
             ),
             ("31 percent", |i| i.battery_pct = Some(31), true),
             ("on battery", |i| i.on_battery = true, false),
-            (
-                "9 minutes idle",
-                |i| i.idle_since = Some(NOW - 9 * 60),
-                false,
-            ),
-            (
-                "10 minutes idle",
-                |i| i.idle_since = Some(NOW - 10 * 60),
-                true,
-            ),
+            ("59 seconds idle", |i| i.idle_since = Some(NOW - 59), false),
+            ("1 minute idle", |i| i.idle_since = Some(NOW - 60), true),
             ("never idle", |i| i.idle_since = None, false),
             (
                 "locked on mains",
@@ -106,6 +98,19 @@ mod tests {
             edit(&mut inputs);
             assert_eq!(quiet_ok(&inputs, &cfg), *want, "{name}");
         }
+    }
+
+    #[test]
+    fn an_own_idle_minutes_wins() {
+        let cfg = AvConfig {
+            idle_minutes: 10,
+            ..AvConfig::default()
+        };
+        let mut inputs = base();
+        inputs.idle_since = Some(NOW - 9 * 60);
+        assert!(!quiet_ok(&inputs, &cfg));
+        inputs.idle_since = Some(NOW - 10 * 60);
+        assert!(quiet_ok(&inputs, &cfg));
     }
 
     #[test]
