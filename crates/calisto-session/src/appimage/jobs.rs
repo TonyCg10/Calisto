@@ -235,8 +235,8 @@ fn write_icon(tree: &Path, version_dir: &Path, extracted: &Extracted) -> Result<
     Ok(())
 }
 
-/// Submits the new tree to the antivirus and waits for it.
-fn scan(run: &Run<'_>, tree: &Path) -> Result<Scan, Failure> {
+/// Submits the new version (its file and its tree) to the antivirus and waits for it.
+fn scan(run: &Run<'_>, version_dir: &Path) -> Result<Scan, Failure> {
     let scanned = |state| Scan {
         state,
         at: Some(now()),
@@ -246,7 +246,7 @@ fn scan(run: &Run<'_>, tree: &Path) -> Result<Scan, Failure> {
         return Ok(scanned(ScanState::NotScanned));
     };
     run.phase(JobPhase::Scan, 0, None);
-    let (answer, abandoned) = scans.submit_tree(tree.to_owned());
+    let (answer, abandoned) = scans.submit_tree(version_dir.to_owned());
     let started = Instant::now();
     let give_up = || abandoned.store(true, Ordering::Release);
     loop {
@@ -309,7 +309,8 @@ fn prepare(
     if before.is_some_and(|before| before != digest) {
         return Err(Failure::new(Reason::Mismatch));
     }
-    let scan = scan(run, &app.tree(slot))?;
+    // The file too: a signature can match the whole image and nothing inside it.
+    let scan = scan(run, &version_dir)?;
     let icon_ext = extracted
         .tree
         .icon_ext
@@ -633,6 +634,7 @@ fn update(
     })
     .and_then(|()| {
         let image = prepare(run, &app, slot, Some(&control.filename), None)?;
+        refuse_older(&installed, &image)?;
         switch(run, &app, action, slot, |context, existing| {
             let existing = existing.ok_or(Reason::InvalidTarget)?;
             plan::update(context, existing, &image)
@@ -644,6 +646,25 @@ fn update(
         Err(_) => discard(&app, slot),
     }
     result
+}
+
+/// A server that offers an older version than the installed one, even signed by the pinned key, may be
+/// serving a release with a known hole: the update stops (rollback is the person's way back).
+fn refuse_older(installed: &Installed, image: &Image) -> Result<(), Failure> {
+    let current = installed
+        .links
+        .current
+        .and_then(|v| installed.state.version(v))
+        .and_then(|v| v.version.as_deref());
+    match (image.version.as_deref(), current) {
+        (Some(new), Some(old)) if calisto_core::vercmp(new, old) == std::cmp::Ordering::Less => {
+            Err(Failure::with(
+                Reason::NoUpdate,
+                format!("the server offers {new}, older than {old}"),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn rollback(

@@ -280,7 +280,7 @@ Built in F5-B (0.10, protocol v9). Design: `docs/superpowers/specs/2026-12-26-ca
 
 - **Read without running.** Type 2 images only (ELF runtime, squashfs payload at the end of the section header
   table), the machine's architecture, at most 2 GiB. `calisto-appimage-read` (crate `calisto-appimage`, backhand)
-  reads the image from a read-only descriptor and extracts it in bubblewrap with every namespace unshared and only
+  reads the image from a duplicate of its read-only stdin (no `/proc` in the box) and extracts it in bubblewrap with every namespace unshared and only
   the target bound: tree at most 8 GiB, 200 000 inodes, depth 64; device nodes skipped, setuid bits cleared, hard
   links copied, no write through a link. Calisto never runs the file, never makes it executable and never calls
   `--appimage-extract`. In the service the box is a transient user unit, as the antivirus engine.
@@ -291,19 +291,23 @@ Built in F5-B (0.10, protocol v9). Design: `docs/superpowers/specs/2026-12-26-ca
 - **Signature.** `.sha256_sig` and `.sig_key`: SHA-256 of the file with both sections zeroed, signed as its
   lowercase hex; `gpg --show-keys` and `gpgv` check it in bubblewrap. The first signed version pins the key; a
   version signed by another key, or unsigned after a signed one, waits as `pending.AppImage` until the person types
-  the app's name. Unsigned images install, said «Sin firma».
-- **Scan.** The new tree is one F8 job before the switch; a detection refuses and deletes it; no engine means
-  «sin analizar». A later detection in the current tree writes `detected.json`, and `calisto-run` then refuses the
+  the app's name. Unsigned images install, said «Sin firma». The pin stays after a remove, with the home it
+  answers for: installing over that home with another key, or unsigned, is refused (`review_needed`). An update
+  the server offers older than the installed version is refused.
+- **Scan.** The new version, file and tree, is one F8 job before the switch; a file the engine cannot read whole
+  leaves it «sin analizar»; a detection refuses and deletes it; no engine means
+  «sin analizar». A later detection in the current file or tree writes `detected.json`, and `calisto-run` then refuses the
   profiled launch with the notice («Abrir sin perfil esta vez» still opens it).
 - **Integrate.** An F5-A profile with an `[appimage]` table and `exec` in `current/tree/`; its menu entry
-  `org.calisto.run.<name>.desktop` with the icon's absolute path. The box binds the current tree read-only at
+  `org.calisto.run.<name>.desktop` with the icon's absolute path, without `x-scheme-handler/http(s)`. The profile
+  owns no bus name: the entry's name comes from the image, and `profile_bus` adds it when the app needs it. The box binds the current tree read-only at
   `/app` by descriptor, sets `APPDIR=/app`, and adds `--no-sandbox --ozone-platform-hint=auto` after an Electron's
   program inside the box only. Panic and «Abrir sin perfil esta vez» run the host tree with `APPDIR`.
 - **Update and rollback.** Only on request (`calisto appimage buscar`, Malaquita): `zsync|…` and
   `gh-releases-zsync|…` lines, the `.zsync` header (first 64 KiB), the whole file by curl, checked against its
   length and SHA-1, then read like a new file and against the pin. The current version is kept extracted with its
   file, the previous one as its file only; rollback re-extracts it. A tree in use is deleted once no instance runs.
-- **Remove.** Tree, profile and menu entry go; both files go to the freedesktop trash; the home stays. Every step
+- **Remove.** Tree, profile and menu entry go; both files go to the freedesktop trash; the home and the pin stay. Every step
   is journalled and `calisto undo` reverses it.
 
 ### 6.3 Running isolated

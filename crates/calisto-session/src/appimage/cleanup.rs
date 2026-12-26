@@ -123,9 +123,14 @@ fn sweep_app(env: &Env, app: &App) {
         return;
     };
     let Some(mut state) = state else {
-        // Removed, or a first install that was cut: nothing installed points here.
+        // Removed, or a first install that was cut: nothing installed points here. The pin stays while
+        // the home it answers for does (H3).
         if links.current.is_none() {
-            delete_dir(&app.dir().to_owned());
+            if env.places.home(app.name()).is_dir() {
+                let _ = plan::clear_store_dir(app.dir());
+            } else {
+                delete_dir(&app.dir().to_owned());
+            }
         }
         return;
     };

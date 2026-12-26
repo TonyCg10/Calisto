@@ -583,6 +583,7 @@ impl Notifier for Silent {
 /// The scan worker over the fake engine.
 struct Antivirus {
     jobs: Jobs,
+    fake: Arc<fake::Fake>,
     shutdown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -591,7 +592,7 @@ impl Antivirus {
     fn start(rig: &Rig) -> Antivirus {
         let env = &rig.env;
         let home = env.roots.scan.home.clone();
-        let (engine, _) = fake::engine(&rig.tmp.path().join("av"));
+        let (engine, fake) = fake::engine(&rig.tmp.path().join("av"));
         let found = Quarantiner::new(
             env.roots.clone(),
             env.kill_switch.clone(),
@@ -637,6 +638,7 @@ impl Antivirus {
         let worker = thread::spawn(move || Worker::new(scan, worker_jobs).run(&stop, |_| {}));
         Antivirus {
             jobs,
+            fake,
             shutdown,
             worker: Some(worker),
         }
@@ -947,6 +949,24 @@ fn detection_refuses_and_deletes_version() {
     rig.run_with(&clean, false, Some(antivirus.jobs.clone()))
         .expect("a clean one installs");
     assert_eq!(rig.state().last_scan.state, ScanState::Clean);
+}
+
+#[test]
+fn the_image_file_is_scanned_with_its_tree() {
+    let Some(rig) = rig() else { return };
+    let antivirus = Antivirus::start(&rig);
+    rig.run_with(
+        &rig.install_action(&Fixture::default().bytes()),
+        false,
+        Some(antivirus.jobs.clone()),
+    )
+    .expect("installs");
+    let scanned = antivirus.fake.scanned.lock().expect("lock").clone();
+    // The fake engine records the first bytes of each file: the image starts with its ELF runtime.
+    assert!(
+        scanned.iter().any(|s| s.starts_with("\u{7f}ELF")),
+        "{scanned:?}"
+    );
 }
 
 #[test]

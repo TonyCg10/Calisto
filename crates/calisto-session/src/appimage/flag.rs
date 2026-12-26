@@ -60,6 +60,11 @@ fn place(store: &Path, path: &Path) -> Option<(App, Version, String)> {
     Some((app, version, parts.next()??.to_owned()))
 }
 
+/// A detection in the tree or in the image file of the current version stops its launch.
+fn stops_launch(part: &str) -> bool {
+    part == "tree" || part == "file.AppImage"
+}
+
 /// The antivirus holds `path`, somewhere under `store`: nothing to say unless it is in a current version.
 pub(crate) fn detected(store: &Path, path: &Path, signature: &str) {
     let Some((app, version, part)) = place(store, path) else {
@@ -71,7 +76,7 @@ pub(crate) fn detected(store: &Path, path: &Path, signature: &str) {
     }
     let at = rfc3339(SystemTime::now());
     let Some(path) = path.to_str() else { return };
-    if part == "tree" {
+    if stops_launch(&part) {
         write_flag(
             &app,
             &Flag {
@@ -122,7 +127,7 @@ pub(crate) fn recheck(env: &Env, roots: &Roots) {
                 && !allow.matches(&item.sha256, &item.signature)
                 && place(env.places.layout().store(), Path::new(&item.from)).is_some_and(
                     |(held, version, part)| {
-                        held == app && Some(version) == current && part == "tree"
+                        held == app && Some(version) == current && stops_launch(&part)
                     },
                 )
         });

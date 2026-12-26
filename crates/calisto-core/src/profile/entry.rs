@@ -184,6 +184,21 @@ pub fn appimage_entry(
         if line.starts_with("Icon=") {
             continue;
         }
+        if let Some(types) = line.strip_prefix("MimeType=") {
+            // An image does not become the web's handler: links would reach it before the browser.
+            let kept: Vec<&str> = types
+                .split(';')
+                .filter(|t| {
+                    !t.is_empty()
+                        && !t.eq_ignore_ascii_case("x-scheme-handler/http")
+                        && !t.eq_ignore_ascii_case("x-scheme-handler/https")
+                })
+                .collect();
+            if !kept.is_empty() {
+                let _ = writeln!(out, "MimeType={};", kept.join(";"));
+            }
+            continue;
+        }
         if line.starts_with("Exec=") {
             if let Some(comment) = &comment {
                 let _ = writeln!(out, "Comment={comment}");
@@ -232,6 +247,27 @@ Categories=AudioVideo;Video;Player;\nActions=Pause;\nNoDisplay=false\nTerminal=f
             "--player-operation-mode=pseudo-gui".into(),
             "--".into(),
         ]
+    }
+
+    #[test]
+    fn appimage_entry_drops_web_handlers() {
+        let image = "[Desktop Entry]\nName=Web\nExec=AppRun %U\n\
+MimeType=x-scheme-handler/https;text/html;X-Scheme-Handler/HTTP;x-scheme-handler/web;\n";
+        let mut profile = crate::profile::default_profile(
+            "web.desktop",
+            "web",
+            vec!["/t/AppRun".into()],
+            &crate::profile::Offered::default(),
+        );
+        profile.appimage = Some(crate::profile::AppimageTable {
+            name: "web".into(),
+            electron: false,
+        });
+        let entry = appimage_entry(image, &profile, None).expect("entry");
+        assert!(
+            entry.contains("MimeType=text/html;x-scheme-handler/web;\n"),
+            "{entry}"
+        );
     }
 
     #[test]

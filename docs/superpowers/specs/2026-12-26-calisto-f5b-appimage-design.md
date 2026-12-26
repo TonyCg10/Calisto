@@ -390,3 +390,13 @@ handling of the samples' compression (C0); Obsidian's start with `--no-sandbox -
 F5-A box (no session runs a sample: the author's VAL row); whether F8's engine scans a
 400 MB tree within its job bounds; the GitHub API's unauthenticated rate limit (60 requests per hour) with many
 AppImages; how Celestina's launcher shows an absolute `Icon=` path.
+
+## Amendments after security review round 3 (author, 2026-12-26)
+
+| Finding | Was | Now |
+|---|---|---|
+| H1 | The profile owns the entry's name on the bus | Owns none; the name comes from the image. `profile_bus` adds it |
+| H2 | 7.3 and Q1: the tree is scanned and flagged | The version directory, file and tree; a detection in either refuses or flags |
+| H3 | Remove deletes the pin | The pin stays while the home does; an install over that home with another key or unsigned is `review_needed` |
+| H6 | 6.4 warns of an older version only for a manual install | A downloaded update older than the installed version is refused (`no_update`) |
+| H9 | 5.3 copies `MimeType` | `x-scheme-handler/http` and `/https` are dropped |

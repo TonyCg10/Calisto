@@ -527,7 +527,13 @@ fn remove_plans_trash_and_keeps_home() {
             app.file(Version(1)).display()
         )
     );
-    assert!(!app.dir().exists());
+    // Only the pin stays, with the home it answers for.
+    let left: Vec<_> = std::fs::read_dir(app.dir())
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(app.key_json().is_file() && app.key_gpg().is_file());
     assert!(!f.places.profile(NAME).exists() && !f.places.entry(NAME).exists());
     assert!(f.places.home(NAME).join("note").is_file());
 
@@ -539,7 +545,7 @@ fn remove_plans_trash_and_keeps_home() {
     assert_eq!(f.tree(), want);
     // Removing again, by undoing the undo, works.
     assert_eq!(f.undo(&undone).status, ResultStatus::Applied);
-    assert!(!app.dir().exists() && previous.is_file());
+    assert!(!app.state_json().exists() && previous.is_file());
 }
 
 #[test]
@@ -590,4 +596,72 @@ fn sandbox_off_switches_are_dropped_in_any_spelling() {
     for arg in ["--x", "--no-sandboxing", "--disable-gpu", "--sandbox"] {
         assert!(!turns_sandbox_off(arg), "{arg}");
     }
+}
+
+#[test]
+fn a_new_profile_owns_no_bus_name() {
+    let f = Fixture::new("own");
+    f.install("1.0", SigFacts::Unsigned);
+    let text = f.installed().profile.expect("profile");
+    assert!(
+        crate::profile::parse(&text).expect("parse").own.is_empty(),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_kept_home_answers_to_the_kept_pin() {
+    let f = Fixture::new("kept-pin");
+    f.install("1.0", signed("F"));
+    remove_it(&f);
+    let app = f.app();
+    assert!(app.key_json().is_file() && app.key_gpg().is_file());
+    assert!(f.places.home(NAME).is_dir());
+    let try_install = |content: &str, signature: SigFacts| {
+        let image = f.image(content, signature);
+        install(
+            &f.ctx(),
+            NAME,
+            &image,
+            Grants {
+                network: false,
+                dri: false,
+                pulseaudio: false,
+            },
+            false,
+            None,
+            Leftover::read(&f.places, NAME),
+        )
+    };
+    for signature in [signed("G"), SigFacts::Unsigned] {
+        assert!(matches!(
+            try_install("2.0", signature),
+            Err(Stop::Refused(Reason::ReviewNeeded))
+        ));
+    }
+    // The same key keeps its pin as it is.
+    let plan = try_install("2.1", signed("F")).expect("same key");
+    assert!(
+        !plan
+            .files
+            .iter()
+            .any(|op| matches!(op, FileOp::Store { path, .. } if *path == app.key_json()))
+    );
+    // Without the home, the old pin has nothing to answer for.
+    std::fs::remove_dir_all(f.places.home(NAME)).expect("home");
+    let plan = try_install("3.0", SigFacts::Unsigned).expect("plan");
+    f.commit(
+        &plan,
+        Action::AppimageInstall {
+            path: "/x.AppImage".into(),
+            sha256: sha256::hex(b"3.0"),
+            replace: false,
+            grants: Grants {
+                network: false,
+                dri: false,
+                pulseaudio: false,
+            },
+        },
+    );
+    assert!(!app.key_json().exists() && f.installed().pin.is_none());
 }

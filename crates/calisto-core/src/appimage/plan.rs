@@ -459,7 +459,7 @@ pub enum Cleanup {
     Version(PathBuf),
     /// `pending.AppImage` (the file).
     Pending(PathBuf),
-    /// The whole `appimages/<name>` directory.
+    /// The `appimages/<name>` directory, all but a kept pin ([`clear_store_dir`]).
     Store(PathBuf),
 }
 
@@ -531,6 +531,9 @@ fn exec_of(places: &Places, name: &str, image: &Image) -> Result<Vec<String>, St
 
 fn new_profile(ctx: &Context<'_>, name: &str, image: &Image, exec: Vec<String>) -> Profile {
     let mut profile = default_profile(&image.entry_file, name, exec, ctx.offered);
+    // The entry's name comes from the image: owning it could take a session service's name. The person
+    // adds it with `profile_bus` when the application needs it.
+    profile.own.clear();
     profile.appimage = Some(AppimageTable {
         name: name.to_owned(),
         electron: image.electron,
@@ -580,9 +583,28 @@ fn stamp(mut pin: Pin, image: &Image, now: SystemTime) -> Pin {
 }
 
 /// The pin files a pin change writes; `None` clears them.
+/// `key.json` and `key.gpg` as they are now: the installed app's, or what a remove kept beside its home.
+type PinBefore = (Option<String>, Option<String>);
+
+fn pin_before(installed: &Installed) -> PinBefore {
+    (installed.pin_text.clone(), installed.key_hex.clone())
+}
+
+/// The pin a remove left with the home it kept (H3): a new install that uses that home again answers to it.
+fn kept_pin(app: &App) -> Result<(Option<Pin>, PinBefore), Stop> {
+    let io = |_| Stop::from(Reason::Io);
+    let text = read_store_file(&app.key_json(), false).map_err(io)?;
+    let hex = read_store_file(&app.key_gpg(), true).map_err(io)?;
+    let pin = text
+        .as_deref()
+        .map(|t| serde_json::from_str(t).map_err(|_| Stop::from(Reason::InvalidTarget)))
+        .transpose()?;
+    Ok((pin, (text, hex)))
+}
+
 fn pin_files(
     app: &App,
-    installed: Option<&Installed>,
+    before: PinBefore,
     pin: Option<&Pin>,
     key: Option<&[u8]>,
 ) -> Result<Vec<FileOp>, Stop> {
@@ -594,18 +616,8 @@ fn pin_files(
         None => (None, None),
     };
     let changes = [
-        (
-            app.key_json(),
-            false,
-            installed.and_then(|i| i.pin_text.clone()),
-            text,
-        ),
-        (
-            app.key_gpg(),
-            true,
-            installed.and_then(|i| i.key_hex.clone()),
-            key,
-        ),
+        (app.key_json(), false, before.0, text),
+        (app.key_gpg(), true, before.1, key),
     ];
     Ok(changes
         .into_iter()
@@ -664,8 +676,12 @@ pub fn install(
     image.check()?;
     let places = ctx.places;
     let app = app_of(places, name)?;
-    let new_pin = match decide(None, &image.signature) {
+    let (kept, kept_files) = kept_pin(&app)?;
+    // A home an earlier install left answers to that install's key; without the home the old pin goes.
+    let pin = kept.as_ref().filter(|_| leftover.home);
+    let new_pin = match decide(pin, &image.signature) {
         Decision::Proceed { new_pin } => new_pin.map(|pin| stamp(pin, image, ctx.now)),
+        Decision::Review(_) if pin.is_some() => return Err(Reason::ReviewNeeded.into()),
         // Without a pin the table has nothing to review.
         Decision::Review(_) => return Err(Reason::InvalidTarget.into()),
     };
@@ -709,12 +725,15 @@ pub fn install(
         });
     }
     files.push(state_op(&app, None, &state)?);
-    files.extend(pin_files(
-        &app,
-        None,
-        new_pin.as_ref(),
-        image.key.as_deref(),
-    )?);
+    // The same key as the kept pin: it stays as it is.
+    if pin.is_none() {
+        files.extend(pin_files(
+            &app,
+            kept_files,
+            new_pin.as_ref(),
+            image.key.as_deref(),
+        )?);
+    }
     files.push(FileOp::Profile {
         name: name.to_owned(),
         path: places.profile(name),
@@ -872,11 +891,11 @@ fn advance(
         PinChange::Keep => {}
         PinChange::Set(pin) => files.extend(pin_files(
             &app,
-            Some(installed),
+            pin_before(installed),
             Some(&pin),
             image.key.as_deref(),
         )?),
-        PinChange::Clear => files.extend(pin_files(&app, Some(installed), None, None)?),
+        PinChange::Clear => files.extend(pin_files(&app, pin_before(installed), None, None)?),
     }
     files.extend(clear_detected(&app, installed));
     files.extend(launcher_files(ctx, installed, image)?);
@@ -1112,7 +1131,7 @@ pub fn remove(
         before: Some(installed.state_text.clone()),
         after: None,
     });
-    files.extend(pin_files(&app, Some(installed), None, None)?);
+    // The pin stays with the home remove keeps (H3).
     files.extend(clear_detected(&app, installed));
     if installed.profile.is_some() {
         files.push(FileOp::Profile {
@@ -1139,13 +1158,37 @@ pub fn remove(
     Ok(Plan::new(files, cleanup))
 }
 
+/// Deletes an application's store directory, but a pin kept for its home stays (H3).
+///
+/// # Errors
+/// A file cannot be deleted.
+pub fn clear_store_dir(dir: &Path) -> io::Result<()> {
+    let kept = ["key.json", "key.gpg"];
+    if !kept.iter().any(|name| dir.join(name).is_file()) {
+        return std::fs::remove_dir_all(dir);
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if kept.iter().any(|name| entry.file_name() == *name) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Deletes what a committed plan superseded. A failure leaves files behind for the next cleanup.
 pub fn run_cleanup(cleanup: &[Cleanup]) {
     for item in cleanup {
         let _ = match item {
             Cleanup::Tree(dir) => std::fs::remove_dir_all(dir.join("tree")),
             Cleanup::File(dir) => std::fs::remove_file(dir.join("file.AppImage")),
-            Cleanup::Version(dir) | Cleanup::Store(dir) => std::fs::remove_dir_all(dir),
+            Cleanup::Version(dir) => std::fs::remove_dir_all(dir),
+            Cleanup::Store(dir) => clear_store_dir(dir),
             Cleanup::Pending(file) => std::fs::remove_file(file),
         };
     }
