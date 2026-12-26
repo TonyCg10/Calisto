@@ -5,11 +5,14 @@ use std::path::{Component, Path, PathBuf};
 
 use calisto_proto::PathMode;
 
+use super::boxspec::APPEARANCE;
 use super::file::check_shape;
 use super::{Offered, Profile, ProfileError, Why};
 
 const MAX_USER_DIRS_BYTES: usize = 64 * 1024;
 const MAX_BUS_NAME_BYTES: usize = 255;
+/// The kernel's own bound on links in one path.
+const MAX_LINKS: usize = 40;
 
 /// Names under these never go through the proxy, nor does a wildcard that would reach them.
 const FORBIDDEN_BUS: [&str; 5] = [
@@ -20,11 +23,20 @@ const FORBIDDEN_BUS: [&str; 5] = [
     "org.freedesktop.impl.portal",
 ];
 
-/// System trees a profile never gets, whole.
-const FORBIDDEN_SYSTEM: [&str; 5] = ["/proc", "/sys", "/dev", "/run", "/etc"];
+/// System trees a profile never gets, whole. The two under `/tmp` hold the X server's and the session
+/// manager's sockets, which would reach X11 even without network.
+const FORBIDDEN_SYSTEM: [&str; 7] = [
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+    "/etc",
+    "/tmp/.X11-unix",
+    "/tmp/.ICE-unix",
+];
 
-/// Under `$HOME`: secrets, Calisto's own files, launchers and the shell's start-up files.
-const FORBIDDEN_HOME: [&str; 21] = [
+/// Under `$HOME`: secrets, Calisto's own files and everything the session runs or reads at start-up.
+const FORBIDDEN_HOME: [&str; 28] = [
     ".ssh",
     ".gnupg",
     ".local/share/keyrings",
@@ -32,8 +44,17 @@ const FORBIDDEN_HOME: [&str; 21] = [
     ".config/calisto",
     ".local/state/calisto",
     ".local/share/applications",
+    ".local/share/dbus-1",
+    ".local/share/flatpak",
+    ".local/share/systemd",
+    ".local/bin",
     ".config/autostart",
+    ".config/environment.d",
+    ".config/fish",
+    ".config/niri",
     ".config/systemd",
+    ".config/xdg-desktop-portal",
+    ".pam_environment",
     ".bashrc",
     ".bash_profile",
     ".bash_login",
@@ -41,11 +62,9 @@ const FORBIDDEN_HOME: [&str; 21] = [
     ".profile",
     ".zshrc",
     ".zshenv",
-    ".config/fish/config.fish",
     ".zprofile",
     ".zlogin",
     ".zlogout",
-    ".config/fish/conf.d",
 ];
 
 const XDG_NAMES: [(&str, &str); 8] = [
@@ -192,6 +211,13 @@ fn bus_name_forbidden(name: &str) -> bool {
     })
 }
 
+/// The name a D-Bus activated or single-instance application owns: its entry's stem, when that is one.
+pub(super) fn own_name_of(entry: &str) -> Option<String> {
+    let stem = entry.strip_suffix(".desktop")?;
+    (!stem.ends_with(".*") && bus_name_ok(stem) && !bus_name_forbidden(stem))
+        .then(|| stem.to_owned())
+}
+
 fn lexical(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -204,46 +230,101 @@ fn lexical(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// The forbidden roots for `home`: a path is refused when it is inside one, or is an ancestor of one.
-fn forbidden_roots(env: &Env, home: &Path) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = FORBIDDEN_SYSTEM.iter().map(PathBuf::from).collect();
-    roots.push(env.runtime_dir.clone());
-    roots.push(home.to_owned());
-    for rel in &FORBIDDEN_HOME {
-        roots.push(home.join(rel));
+/// `path` with every link resolved; the part that does not exist yet stays as written.
+fn real(path: &Path) -> PathBuf {
+    for base in path.ancestors() {
+        if let Ok(found) = std::fs::canonicalize(base) {
+            return match path.strip_prefix(base) {
+                Ok(rest) if !rest.as_os_str().is_empty() => found.join(rest),
+                _ => found,
+            };
+        }
     }
-    for dir in [&env.config_home, &env.state_home, &env.data_home] {
-        roots.push(dir.join("calisto"));
-    }
-    roots.push(env.data_home.join("keyrings"));
-    roots.push(env.data_home.join("applications"));
-    roots.push(env.config_home.join("autostart"));
-    roots.push(env.config_home.join("systemd"));
-    roots
+    path.to_owned()
 }
 
-/// The reason `path` may not be granted, if any. The home itself is a root only as an ancestor rule:
-/// everything inside it is allowed unless a deeper root says no.
-fn forbidden(path: &Path, env: &Env) -> Option<&'static str> {
-    let canonical_home = std::fs::canonicalize(&env.home).ok();
-    let homes = std::iter::once(env.home.clone()).chain(canonical_home);
-    for home in homes {
-        if path == Path::new("/") {
-            return Some("the whole filesystem");
+/// The canonical places the kernel passes through to reach `path`: where each link sits, then the target.
+/// Whoever can write the folder of any of them decides what `path` means.
+fn passes_through(path: &Path) -> Vec<PathBuf> {
+    let mut sites = Vec::new();
+    let mut at = PathBuf::from("/");
+    let mut todo: Vec<PathBuf> = vec![path.to_owned()];
+    while let Some(rest) = todo.pop() {
+        let mut parts = rest.components();
+        let Some(part) = parts.next() else { continue };
+        let left = parts.as_path().to_owned();
+        if !left.as_os_str().is_empty() {
+            todo.push(left);
         }
-        for root in forbidden_roots(env, &home) {
-            let is_home = root == home;
-            if path.starts_with(&root) && !is_home {
-                return Some("a path the box never gets");
+        match part {
+            Component::RootDir => at = PathBuf::from("/"),
+            Component::ParentDir => {
+                at.pop();
             }
-            if root.starts_with(path) {
-                return Some(if is_home {
-                    "the home directory or one of its parents"
-                } else {
-                    "a folder that holds a path the box never gets"
-                });
+            Component::Normal(name) => {
+                let next = at.join(name);
+                match std::fs::read_link(&next) {
+                    Ok(target) if sites.len() < MAX_LINKS => {
+                        sites.push(next);
+                        todo.push(target);
+                    }
+                    _ => at = next,
+                }
+            }
+            Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    sites.push(at);
+    sites
+}
+
+/// `path` is under `dir`, not `dir` itself.
+fn inside(path: &Path, dir: &Path) -> bool {
+    path != dir && path.starts_with(dir)
+}
+
+/// The forbidden roots besides the home itself, as written and with their links resolved (`~/.zshrc` may
+/// live in `~/dotfiles`). A path is refused when it is inside one, or is an ancestor of one.
+fn forbidden_roots(env: &Env) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = FORBIDDEN_SYSTEM.iter().map(PathBuf::from).collect();
+    roots.push(env.runtime_dir.clone());
+    for rel in &FORBIDDEN_HOME {
+        roots.push(env.home.join(rel));
+        for (usual, dir) in [
+            (".config/", &env.config_home),
+            (".local/share/", &env.data_home),
+            (".local/state/", &env.state_home),
+        ] {
+            if let Some(rest) = rel.strip_prefix(usual) {
+                roots.push(dir.join(rest));
             }
         }
+    }
+    with_real(roots)
+}
+
+fn with_real(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let resolved: Vec<PathBuf> = paths.iter().map(|p| real(p)).collect();
+    paths.extend(resolved);
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The reason `path` may not be granted, if any. The home counts only as an ancestor rule: everything
+/// inside it is allowed unless a deeper root says no.
+fn forbidden(path: &Path, env: &Env, roots: &[PathBuf]) -> Option<&'static str> {
+    if path == Path::new("/") {
+        return Some("the whole filesystem");
+    }
+    if env.home.starts_with(path) || real(&env.home).starts_with(path) {
+        return Some("the home directory or one of its parents");
+    }
+    if roots.iter().any(|root| path.starts_with(root)) {
+        return Some("a path the box never gets");
+    }
+    if roots.iter().any(|root| root.starts_with(path)) {
+        return Some("a folder that holds a path the box never gets");
     }
     None
 }
@@ -285,11 +366,14 @@ fn resolve_key(key: &str, env: &Env) -> Result<Option<PathBuf>, ProfileError> {
 /// # Errors
 /// `ForbiddenPath` for a refused path, `Invalid` for a bad name or key.
 fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileError> {
+    let roots = forbidden_roots(env);
+    let appearance = with_real(APPEARANCE.iter().map(|rel| env.home.join(rel)).collect());
     let mut resolved = ResolvedPaths {
         home: env.profile_home(&profile.id),
         paths: Vec::new(),
         skipped: Vec::new(),
     };
+    let mut written_paths = Vec::new();
     for (key, mode) in &profile.paths {
         let Some(written) = resolve_key(key, env)? else {
             resolved.skipped.push(key.clone());
@@ -302,21 +386,62 @@ fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileE
                 "a path may not contain ..",
             ));
         };
-        if let Some(why) = forbidden(&written, env) {
+        if let Some(why) = forbidden(&written, env, &roots) {
             return Err(refuse(key, why));
         }
         let Ok(target) = std::fs::canonicalize(&written) else {
             resolved.skipped.push(key.clone());
             continue;
         };
-        if let Some(why) = forbidden(&target, env) {
+        if let Some(why) = forbidden(&target, env, &roots) {
             return Err(refuse(key, why));
         }
+        // Other boxes mount the appearance files: a writer could swap one for a link to a secret.
+        if *mode == PathMode::Rw
+            && appearance
+                .iter()
+                .any(|a| a.starts_with(&target) || target.starts_with(a))
+        {
+            return Err(refuse(
+                key,
+                "an appearance folder is read-only for every box",
+            ));
+        }
+        written_paths.push(written);
         resolved.paths.push(ResolvedPath {
             key: key.clone(),
             path: target,
             mode: *mode,
         });
+    }
+    // The application can turn anything inside a folder it writes into a link: such a place must not
+    // decide what the next launch mounts, nor hold the program an unprofiled launch runs.
+    let writable: Vec<&PathBuf> = resolved
+        .paths
+        .iter()
+        .filter(|p| p.mode == PathMode::Rw)
+        .map(|p| &p.path)
+        .collect();
+    let controlled = |path: &Path| {
+        passes_through(path)
+            .iter()
+            .any(|site| writable.iter().any(|dir| inside(site, dir)))
+    };
+    for (written, path) in written_paths.iter().zip(&resolved.paths) {
+        if controlled(written) {
+            return Err(refuse(
+                &path.key,
+                "it is inside a folder this profile can write",
+            ));
+        }
+    }
+    if let Some(program) = profile.exec.first().filter(|p| p.starts_with('/')) {
+        if controlled(Path::new(program)) {
+            return Err(refuse(
+                "exec",
+                "the program is inside a folder this profile can write",
+            ));
+        }
     }
     Ok(resolved)
 }
@@ -503,6 +628,9 @@ mod tests {
             "/run/user".into(),
             "/etc".into(),
             "/etc/ssh".into(),
+            "/tmp".into(),
+            "/tmp/.X11-unix".into(),
+            "~/.local/bin".into(),
             sandbox.env.runtime_dir.display().to_string(),
         ];
         for key in cases {
@@ -559,6 +687,72 @@ mod tests {
         let profile = Sandbox::profile(&[(link.to_str().expect("utf8"), PathMode::Ro)]);
         let resolved = validate(&profile, &sandbox.env).expect("valid");
         assert_eq!(resolved.paths[0].path, real);
+    }
+
+    #[test]
+    fn a_forbidden_root_is_also_forbidden_where_its_link_points() {
+        let sandbox = Sandbox::new("roots");
+        let zsh = sandbox.dir("dotfiles/zsh");
+        std::fs::write(zsh.join("zshrc"), "").expect("zshrc");
+        std::os::unix::fs::symlink(zsh.join("zshrc"), sandbox.env.home.join(".zshrc"))
+            .expect("symlink");
+        let data = sandbox.root.join("cfg");
+        std::fs::create_dir_all(&data).expect("cfg");
+        std::os::unix::fs::symlink(&data, sandbox.env.home.join(".config")).expect("symlink");
+        for key in ["~/dotfiles", "~/dotfiles/zsh", data.to_str().expect("utf8")] {
+            let profile = Sandbox::profile(&[(key, PathMode::Rw)]);
+            assert_eq!(
+                why(&profile, &sandbox.env),
+                Some(Why::ForbiddenPath),
+                "{key}"
+            );
+        }
+        // Without links in play the same folder is ordinary.
+        let other = Sandbox::new("roots-plain");
+        other.dir("dotfiles/zsh");
+        let profile = Sandbox::profile(&[("~/dotfiles", PathMode::Rw)]);
+        assert_eq!(why(&profile, &other.env), None);
+    }
+
+    #[test]
+    fn what_a_writable_folder_holds_decides_no_mount_and_no_program() {
+        let sandbox = Sandbox::new("nested");
+        let downloads = sandbox.dir("Descargas");
+        let games = sandbox.dir("Descargas/juegos");
+        let photos = sandbox.dir("Fotos");
+        let nested =
+            |mode| Sandbox::profile(&[("~/Descargas", mode), ("~/Descargas/juegos", PathMode::Ro)]);
+        assert_eq!(
+            why(&nested(PathMode::Rw), &sandbox.env),
+            Some(Why::ForbiddenPath)
+        );
+        assert_eq!(why(&nested(PathMode::Ro), &sandbox.env), None);
+
+        // A link outside that passes through a link inside: the target alone looks harmless.
+        std::os::unix::fs::symlink(&photos, downloads.join("hop")).expect("symlink");
+        std::os::unix::fs::symlink(downloads.join("hop"), sandbox.env.home.join("album"))
+            .expect("symlink");
+        let hop = Sandbox::profile(&[("~/Descargas", PathMode::Rw), ("~/album", PathMode::Ro)]);
+        assert_eq!(why(&hop, &sandbox.env), Some(Why::ForbiddenPath));
+
+        let mut program = Sandbox::profile(&[("~/Descargas", PathMode::Rw)]);
+        program.exec = vec![games.join("start").display().to_string()];
+        assert_eq!(why(&program, &sandbox.env), Some(Why::ForbiddenPath));
+        program.exec = vec!["/usr/bin/mpv".to_owned()];
+        assert_eq!(why(&program, &sandbox.env), None);
+    }
+
+    #[test]
+    fn appearance_folders_are_never_writable() {
+        let sandbox = Sandbox::new("look");
+        sandbox.dir(".config/gtk-3.0");
+        for (key, mode, expected) in [
+            ("~/.config/gtk-3.0", PathMode::Rw, Some(Why::ForbiddenPath)),
+            ("~/.config/gtk-3.0", PathMode::Ro, None),
+        ] {
+            let profile = Sandbox::profile(&[(key, mode)]);
+            assert_eq!(why(&profile, &sandbox.env), expected, "{key} {mode:?}");
+        }
     }
 
     #[test]

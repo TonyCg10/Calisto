@@ -278,6 +278,14 @@ fn finish(args: Vec<ExecArg>) -> Result<Vec<ExecArg>, ExecError> {
     Ok(out)
 }
 
+/// Whether every field code comes after the last literal. A launch passes the profile's words and then the
+/// files, so `prog --open %f --verbose` would change meaning.
+#[must_use]
+pub fn fields_are_last(args: &[ExecArg]) -> bool {
+    let first_field = args.iter().position(|a| matches!(a, ExecArg::Field(_)));
+    first_field.is_none_or(|at| !args[at..].iter().any(|a| matches!(a, ExecArg::Lit(_))))
+}
+
 /// The `NAME=value` items of an `env` prefix.
 #[must_use]
 pub fn env_items(args: &[ExecArg]) -> Vec<(&str, &str)> {
@@ -342,6 +350,18 @@ mod tests {
 
     fn lit(text: &str) -> ExecArg {
         ExecArg::Lit(text.to_owned())
+    }
+
+    #[test]
+    fn a_literal_after_a_field_code_is_seen() {
+        for (line, last) in [
+            ("mpv -- %U", true),
+            ("mpv", true),
+            ("prog --open %f --verbose", false),
+        ] {
+            let args = parse_exec(line).expect("parses");
+            assert_eq!(fields_are_last(&args), last, "{line}");
+        }
     }
 
     #[test]

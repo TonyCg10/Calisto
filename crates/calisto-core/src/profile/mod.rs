@@ -108,8 +108,27 @@ pub fn id_of(name: &str) -> String {
     format!("{ID_PREFIX}{name}")
 }
 
+/// The profile name an entry file gets: its stem, lowercase, every other character a dash.
+#[must_use]
+pub fn name_of_entry(entry: &str) -> Option<String> {
+    let stem = entry.strip_suffix(".desktop")?;
+    let mut name = String::new();
+    for c in stem.chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            name.push(c);
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let name: String = name.trim_matches('-').chars().take(63).collect();
+    let name = name.trim_end_matches('-').to_owned();
+    calisto_proto::is_valid_profile_name(&name).then_some(name)
+}
+
 /// The profile a new application gets (I2): no network, GPU or sound, own home, the file chooser and
-/// notifications when offered, «Tu apariencia» on. The caller supplies the entry's `exec`.
+/// notifications when offered, «Tu apariencia» on, and its own bus name when the entry is named after one
+/// (a `GApplication` exits when it cannot own it). The caller supplies the entry's `exec`.
 #[must_use]
 pub fn default_profile(entry: &str, name: &str, exec: Vec<String>, offered: &Offered) -> Profile {
     let wanted = [PortalKey::FileChooser, PortalKey::Notifications];
@@ -129,7 +148,31 @@ pub fn default_profile(entry: &str, name: &str, exec: Vec<String>, offered: &Off
             .into_iter()
             .filter(|key| offered.portals.contains(key))
             .collect(),
-        own: Vec::new(),
+        own: validate::own_name_of(entry).into_iter().collect(),
         talk: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_profile_owns_the_name_its_entry_carries() {
+        for (entry, own) in [
+            ("org.gnome.Nautilus.desktop", Some("org.gnome.Nautilus")),
+            ("mpv.desktop", None),
+            ("org.freedesktop.portal.X.desktop", None),
+            ("1bad.name.desktop", None),
+        ] {
+            let name = name_of_entry(entry).expect("a name");
+            let profile = default_profile(entry, &name, vec!["/x".into()], &Offered::default());
+            let got: Vec<&str> = profile.own.iter().map(String::as_str).collect();
+            assert_eq!(got, own.into_iter().collect::<Vec<_>>(), "{entry}");
+        }
+        assert_eq!(
+            name_of_entry("org.gnome.Nautilus.desktop").as_deref(),
+            Some("org-gnome-nautilus")
+        );
     }
 }

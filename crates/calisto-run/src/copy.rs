@@ -17,6 +17,7 @@ pub const MISMATCH: &str =
     "La entrada y el perfil no coinciden: la orden no empieza por la del perfil.";
 pub const NO_PROFILE: &str = "No tiene perfil de Calisto.";
 pub const PROXY_NOT_READY: &str = "El filtro del bus de sesión no arrancó a tiempo.";
+pub const DOCUMENTS_DOWN: &str = "El portal de documentos no responde; sin él, la aplicación no podría abrir los archivos que elijas.";
 pub const TOO_MANY_FILES: &str = "Se le pasaron demasiados archivos de una vez.";
 
 #[must_use]
@@ -40,6 +41,12 @@ pub fn missing_program(path: &str) -> String {
 #[must_use]
 pub fn document_refused(file: &str) -> String {
     format!("No se pudo compartir «{file}» con la aplicación.")
+}
+
+/// A folder, or anything else the document portal does not forward.
+#[must_use]
+pub fn not_shared(path: &str) -> String {
+    format!("La aplicación no ve «{path}»: añade esa carpeta a su perfil para abrirla.")
 }
 
 #[must_use]

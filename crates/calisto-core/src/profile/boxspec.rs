@@ -47,7 +47,7 @@ pub struct BoxSpec {
     pub dri: bool,
     /// `file-chooser` is allowed: the document portal's directory is mounted.
     pub file_chooser: bool,
-    /// Mount `documents_dir` at `$XDG_RUNTIME_DIR/doc`: `file_chooser`, or set by the caller when it forwards
+    /// Mount `documents_dir` at `$XDG_RUNTIME_DIR/doc`: `file_chooser` or `screenshot`, or set by the caller when it forwards
     /// file arguments (4.6).
     pub documents: bool,
     /// `.flatpak-info` text; the caller puts it in a memfd and gives bwrap that fd (`flatpak_info_fd`).
@@ -55,6 +55,8 @@ pub struct BoxSpec {
     /// Descriptor numbers inside the bwrap process: the identity file, and the `--info-fd` pipe/file.
     pub flatpak_info_fd: u32,
     pub info_fd: u32,
+    /// `--json-status-fd`: bwrap writes `exit-code` there only when the command did start.
+    pub status_fd: u32,
     /// Descriptor number of the identity file inside the proxy's own bwrap.
     pub proxy_flatpak_info_fd: u32,
     /// Where `--info-fd` output is kept: `$XDG_RUNTIME_DIR/.flatpak/<instance>/bwrapinfo.json`.
@@ -80,6 +82,9 @@ pub struct BoxSpec {
     pub home: PathBuf,
     /// Granted paths, canonical, bound at their host path after the home.
     pub granted: Vec<ResolvedPath>,
+    /// One open descriptor per `granted` path, set by the caller: bwrap then mounts what was checked, not
+    /// what the path names by then. Empty: bound by path.
+    pub granted_fds: Vec<u32>,
     /// «Tu apariencia» sources; empty when `look` is off.
     pub appearance: Vec<PathBuf>,
     pub render_nodes: Vec<PathBuf>,
@@ -186,10 +191,12 @@ pub fn box_spec(profile: &Profile, resolved: &ResolvedPaths, env: &Env, instance
         pulseaudio: profile.values.pulseaudio,
         dri: profile.values.dri,
         file_chooser,
-        documents: file_chooser,
+        // The screenshot portal also answers with a file under `doc`.
+        documents: file_chooser || profile.portals.contains(&PortalKey::Screenshot),
         flatpak_info: flatpak_info(profile, &instance),
         flatpak_info_fd: 3,
         info_fd: 4,
+        status_fd: 5,
         proxy_flatpak_info_fd: 3,
         info_file: runtime_dir
             .join(".flatpak")
@@ -205,6 +212,7 @@ pub fn box_spec(profile: &Profile, resolved: &ResolvedPaths, env: &Env, instance
         home_host: resolved.home.clone(),
         home: env.home.clone(),
         granted: resolved.paths.clone(),
+        granted_fds: Vec::new(),
         appearance: if profile.values.look {
             APPEARANCE.iter().map(|rel| env.home.join(rel)).collect()
         } else {
@@ -313,6 +321,7 @@ impl BoxSpec {
         }
         words(v, &["--die-with-parent", "--new-session", "--clearenv"]);
         words(v, &["--info-fd", &self.info_fd.to_string()]);
+        words(v, &["--json-status-fd", &self.status_fd.to_string()]);
     }
 
     /// System read-only mounts, `/proc`, `/dev` and the GPU nodes.
@@ -365,12 +374,17 @@ impl BoxSpec {
             &["--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run"],
         );
         bind(v, "--bind", &self.home_host, &self.home);
-        for granted in &self.granted {
-            let name = match granted.mode {
-                PathMode::Ro => "--ro-bind-try",
-                PathMode::Rw => "--bind-try",
+        for (i, granted) in self.granted.iter().enumerate() {
+            let (by_fd, by_path) = match granted.mode {
+                PathMode::Ro => ("--ro-bind-fd", "--ro-bind-try"),
+                PathMode::Rw => ("--bind-fd", "--bind-try"),
             };
-            bind(v, name, &granted.path, &granted.path);
+            if let Some(fd) = self.granted_fds.get(i) {
+                let fd = OsString::from(fd.to_string());
+                flag(v, by_fd, &[&fd, granted.path.as_os_str()]);
+            } else {
+                bind(v, by_path, &granted.path, &granted.path);
+            }
         }
         for path in &self.appearance {
             bind(v, "--ro-bind-try", path, path);
@@ -545,7 +559,7 @@ mod tests {
         );
         let text = line(&spec.bwrap_argv());
         let want = "/usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc \
---unshare-uts --unshare-cgroup --unshare-net --die-with-parent --new-session --clearenv --info-fd 4 \
+--unshare-uts --unshare-cgroup --unshare-net --die-with-parent --new-session --clearenv --info-fd 4 --json-status-fd 5 \
 --ro-bind /usr /usr --ro-bind-try /opt /opt --ro-bind /etc /etc --symlink usr/bin /bin \
 --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /sbin --proc /proc --dev /dev \
 --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run \

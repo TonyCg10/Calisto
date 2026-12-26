@@ -2,8 +2,8 @@
 
 use std::any::Any;
 use std::ffi::OsString;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -18,9 +18,9 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 /// What the fake box does when bwrap is spawned.
 #[derive(Clone, Copy)]
 enum BoxRun {
-    /// Writes its info, exits with this code after `ms`.
+    /// Reports its exit code, exits with it after `ms`.
     Runs(i32, u64),
-    /// Exits 1 before writing info: the box never started.
+    /// Writes its info and exits 1 without an `exit-code`, as bwrap does when a mount fails.
     Fails,
 }
 
@@ -28,6 +28,8 @@ struct Fake {
     env: RunEnv,
     run: BoxRun,
     choice: Choice,
+    /// Whether the fake compositor has the security context.
+    context: bool,
     spawned: Vec<Vec<OsString>>,
     execed: Option<Vec<OsString>>,
     scopes: Vec<String>,
@@ -45,7 +47,7 @@ fn temp() -> PathBuf {
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    fs::canonicalize(dir).unwrap()
 }
 
 fn os(words: &[&str]) -> Vec<OsString> {
@@ -67,6 +69,7 @@ impl Fake {
             },
             run: BoxRun::Runs(0, 0),
             choice: Choice::Dismissed,
+            context: true,
             spawned: Vec::new(),
             execed: None,
             scopes: Vec::new(),
@@ -113,7 +116,7 @@ impl Host for Fake {
 
     fn start_scope(&mut self, unit: &str) -> Result<(), String> {
         self.scopes.push(unit.to_owned());
-        Err("fake manager".to_owned())
+        Ok(())
     }
 
     fn security_context(
@@ -122,8 +125,15 @@ impl Host for Fake {
         _: &str,
         _: &str,
     ) -> Result<Box<dyn Any>, Refusal> {
+        if !self.context {
+            return Err(Refusal::new("no context"));
+        }
         let listener = UnixListener::bind(socket).map_err(|e| Refusal::new(e.to_string()))?;
         Ok(Box::new(listener))
+    }
+
+    fn documents_ready(&mut self) -> Result<(), String> {
+        Ok(())
     }
 
     fn add_documents(&mut self, _: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {
@@ -131,7 +141,7 @@ impl Host for Fake {
         Ok((0..files.len()).map(|i| format!("doc{i}")).collect())
     }
 
-    fn spawn(&mut self, argv: &[OsString], _: &[BorrowedFd<'_>]) -> io::Result<Child> {
+    fn spawn(&mut self, argv: &[OsString], keep: &[BorrowedFd<'_>]) -> io::Result<Child> {
         self.spawned.push(argv.to_vec());
         if argv.iter().any(|w| w == "/usr/bin/xdg-dbus-proxy") {
             // The proxy's socket is the word after `unix:path=…`.
@@ -148,14 +158,13 @@ impl Host for Fake {
         for dir in fs::read_dir(self.runtime().join("calisto"))?.flatten() {
             self.seen.push(dir.path());
         }
+        // After the identity: the info file, then the status bwrap reports on.
+        let mut info = File::from(keep[1].try_clone_to_owned()?);
+        info.write_all(b"{\"child-pid\": 1}")?;
         match self.run {
             BoxRun::Runs(code, ms) => {
-                let info = fs::read_dir(self.runtime().join(".flatpak"))?
-                    .flatten()
-                    .map(|d| d.path().join("bwrapinfo.json"))
-                    .find(|p| fs::metadata(p).is_ok_and(|m| m.len() == 0))
-                    .expect("an empty info file");
-                fs::write(info, "{\"child-pid\": 1}")?;
+                let mut status = File::from(keep[2].try_clone_to_owned()?);
+                writeln!(status, "{{ \"exit-code\": {code} }}")?;
                 Command::new("sh")
                     .args([
                         "-c",
@@ -282,8 +291,44 @@ fn a_failed_box_cleans_up() {
         "bwrapinfo left behind"
     );
     assert!(!alive(fake.proxies[0]), "proxy left running");
-    // The scope was asked for even though the fake manager refused it.
     assert!(fake.scopes[0].starts_with("app-calisto-org.calisto.run.mpv-"));
+    // Then out of it, so an unprofiled launch is not taken for the isolated one.
+    assert!(fake.scopes[1].starts_with("app-mpv-"), "{:?}", fake.scopes);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_launch_refused_before_its_box_never_enters_the_profile_scope() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.mpv();
+    fake.context = false;
+    fake.choice = Choice::Unprofiled;
+    let outcome = run(&os(&["mpv", "--", "/usr/bin/env", "--"]), &mut fake);
+    assert_eq!(outcome, Outcome::ExecFailed);
+    assert!(fake.scopes.is_empty(), "{:?}", fake.scopes);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_folder_argument_opens_only_when_the_profile_has_it() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let album = root.join("album");
+    fs::create_dir_all(album.join("2026")).unwrap();
+    let exec = vec!["/usr/bin/env".to_owned()];
+    let mut profile = default_profile("mpv.desktop", "mpv", exec, &Offered::default());
+    fake.write_profile("mpv", &render(&profile));
+    let mut argv = os(&["mpv", "--", "/usr/bin/env"]);
+    argv.push(album.join("2026").into_os_string());
+    assert_eq!(run(&argv, &mut fake), Outcome::Refused);
+    assert!(fake.notices[0].1.contains("añade esa carpeta a su perfil"));
+
+    profile
+        .paths
+        .insert(album.display().to_string(), calisto_proto::PathMode::Ro);
+    fake.write_profile("mpv", &render(&profile));
+    assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -5,6 +5,8 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::Command;
 
+use calisto_core::profile::{self, Env, Offered, ProfileError};
+
 use crate::copy::profiles as words;
 
 /// How a loop of edits ended.
@@ -45,7 +47,7 @@ pub fn run_editor(argv: &[OsString]) -> io::Result<()> {
         })
 }
 
-/// Opens the file with `open`, then checks it as the service will. On an error says where and asks
+/// Opens the file with `open`, then runs `check` on it ([`check_with`] for the real one). On an error says where and asks
 /// whether to edit again (default yes).
 ///
 /// # Errors
@@ -53,12 +55,13 @@ pub fn run_editor(argv: &[OsString]) -> io::Result<()> {
 pub fn edit_loop(
     path: &Path,
     open: &mut dyn FnMut(&Path) -> io::Result<()>,
+    check: &dyn Fn(&Path) -> Result<(), ProfileError>,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> io::Result<Edited> {
     loop {
         open(path)?;
-        let Err(error) = calisto_core::profile::load(path) else {
+        let Err(error) = check(path) else {
             return Ok(Edited::Valid);
         };
         writeln!(out, "{}", words::edit_error(error.line, &error.text))?;
@@ -73,8 +76,19 @@ pub fn edit_loop(
     }
 }
 
+/// What a launch checks: the file's shape, then its paths, bus names and portals on this machine.
+///
+/// # Errors
+/// The first problem found.
+pub fn check_with(path: &Path, env: &Env) -> Result<(), ProfileError> {
+    let loaded = profile::load(path)?;
+    profile::validate_with(&loaded, env, &Offered::default()).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
+    use calisto_core::profile::load;
+
     use std::path::PathBuf;
 
     use super::*;
@@ -92,6 +106,26 @@ entry = \"gimp.desktop\"
 exec = [\"/usr/bin/gimp\"]
 filesystem = 1
 ";
+
+    fn shape(path: &Path) -> Result<(), ProfileError> {
+        load(path).map(|_| ())
+    }
+
+    #[test]
+    fn the_check_sees_what_a_launch_would_refuse() {
+        let tmp = Tmp::new("check");
+        let path = tmp.0.join("gimp.toml");
+        let env = Env::new(&tmp.0, &tmp.0.join("run"));
+        std::fs::write(&path, GOOD).unwrap();
+        assert!(check_with(&path, &env).is_ok());
+        std::fs::write(
+            &path,
+            format!("{GOOD}\n[filesystems]\n\"~/.ssh\" = \"ro\"\n"),
+        )
+        .unwrap();
+        assert!(shape(&path).is_ok());
+        assert!(check_with(&path, &env).is_err());
+    }
 
     struct Tmp(PathBuf);
 
@@ -140,7 +174,7 @@ filesystem = 1
         let mut open = |p: &Path| std::fs::write(p, saves.next().unwrap());
         let mut input: &[u8] = b"\n";
         let mut out = Vec::new();
-        let ended = edit_loop(&path, &mut open, &mut input, &mut out).unwrap();
+        let ended = edit_loop(&path, &mut open, &shape, &mut input, &mut out).unwrap();
         assert_eq!(ended, Edited::Valid);
         let shown = String::from_utf8(out).unwrap();
         assert!(shown.starts_with("Error en la línea 6: "), "{shown}");
@@ -155,7 +189,7 @@ filesystem = 1
         let mut open = |p: &Path| std::fs::write(p, BAD);
         let mut input: &[u8] = b"n\n";
         let mut out = Vec::new();
-        let ended = edit_loop(&path, &mut open, &mut input, &mut out).unwrap();
+        let ended = edit_loop(&path, &mut open, &shape, &mut input, &mut out).unwrap();
         assert_eq!(ended, Edited::LeftInvalid);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), BAD);
     }
@@ -170,7 +204,14 @@ filesystem = 1
         let argv = editor_argv(None, Some(&editor), &path);
         let mut input: &[u8] = b"";
         let mut out = Vec::new();
-        let ended = edit_loop(&path, &mut |_| run_editor(&argv), &mut input, &mut out).unwrap();
+        let ended = edit_loop(
+            &path,
+            &mut |_| run_editor(&argv),
+            &shape,
+            &mut input,
+            &mut out,
+        )
+        .unwrap();
         assert_eq!(ended, Edited::Valid);
         assert!(out.is_empty());
     }

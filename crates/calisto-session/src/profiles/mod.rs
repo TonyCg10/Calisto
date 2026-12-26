@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+pub(crate) use calisto_core::profile::name_of_entry;
 use calisto_core::profile::{Env, Offered};
-use calisto_proto::is_valid_profile_name;
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 pub(crate) use actions::{SessionPlanner, find_folders};
@@ -69,9 +69,9 @@ impl ProfileEnv {
         let runtime_dir = absolute("XDG_RUNTIME_DIR").unwrap_or_else(|| {
             PathBuf::from(format!("/run/user/{}", rustix::process::getuid().as_raw()))
         });
+        let data_home = crate::xdg_dir("XDG_DATA_HOME", ".local/share")?;
         Some(ProfileEnv {
             config_home: crate::xdg_dir("XDG_CONFIG_HOME", ".config")?,
-            data_home: crate::xdg_dir("XDG_DATA_HOME", ".local/share")?,
             state_home: crate::xdg_dir("XDG_STATE_HOME", ".local/state")?,
             cache_home: crate::xdg_dir("XDG_CACHE_HOME", ".cache")?,
             home,
@@ -79,8 +79,10 @@ impl ProfileEnv {
             system_data_dirs: system
                 .split(':')
                 .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
+                // Listed there or not, the person's own entries (Calisto's hiders too) are not the system's.
+                .filter(|path| path.is_absolute() && *path != data_home)
                 .collect(),
+            data_home,
             search_path: std::env::var("PATH").unwrap_or_default(),
             installations: crate::sources::flatpak::Layout::discover().installations,
             offered: Offered::default(),
@@ -146,23 +148,6 @@ impl ProfileEnv {
 /// A UTF-8 file under `cap` bytes; anything else is `None`.
 pub(crate) fn read_text(path: &Path, cap: u64) -> Option<String> {
     calisto_core::fsutil::read_text_capped(path, cap)
-}
-
-/// The profile name an entry file gets: its stem, lowercase, every other character a dash.
-pub(crate) fn name_of_entry(entry: &str) -> Option<String> {
-    let stem = entry.strip_suffix(".desktop")?;
-    let mut name = String::new();
-    for c in stem.chars() {
-        let c = c.to_ascii_lowercase();
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            name.push(c);
-        } else if !name.ends_with('-') {
-            name.push('-');
-        }
-    }
-    let name: String = name.trim_matches('-').chars().take(63).collect();
-    let name = name.trim_end_matches('-').to_owned();
-    is_valid_profile_name(&name).then_some(name)
 }
 
 /// For each `.desktop` file of the person's applications directory that hides a profile's application:

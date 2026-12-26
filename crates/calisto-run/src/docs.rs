@@ -5,12 +5,16 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use calisto_core::profile::BoxSpec;
+
 use crate::{Host, Refusal, copy};
 
 /// What one argument is: a local file to forward, or anything else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Arg {
     File(PathBuf),
+    /// A folder, device or socket: the portal forwards none of them.
+    Unshared(PathBuf),
     Other(OsString),
 }
 
@@ -32,10 +36,11 @@ fn classify(arg: &OsStr, cwd: &Path) -> Arg {
     } else {
         cwd.join(arg)
     };
-    if path.is_file() {
-        Arg::File(path)
-    } else {
-        Arg::Other(arg.to_owned())
+    // The portal names a document after the file itself, not after a link to it.
+    match std::fs::canonicalize(&path) {
+        Ok(path) if path.is_file() => Arg::File(path),
+        Ok(path) => Arg::Unshared(path),
+        Err(_) => Arg::Other(arg.to_owned()),
     }
 }
 
@@ -57,30 +62,48 @@ fn percent_decode(bytes: &[u8]) -> Option<Vec<u8>> {
     (!out.contains(&0)).then_some(out)
 }
 
+/// Whether the box has `path` at its own place: the system's read-only folders and the granted ones.
+fn visible(path: &Path, spec: &BoxSpec) -> bool {
+    ["/usr", "/etc", "/opt"].iter().any(|d| path.starts_with(d))
+        || spec.granted.iter().any(|g| path.starts_with(&g.path))
+}
+
 /// The arguments as the box sees them, and whether any file was forwarded (the box then mounts `doc`).
 ///
 /// # Errors
-/// A file the portal would not take: the launch is refused, never widened.
+/// A file the portal would not take, or a folder the box does not see: the launch is refused, never widened.
 pub fn forward(
     host: &mut dyn Host,
-    app_id: &str,
     args: &[OsString],
     cwd: &Path,
-    runtime_dir: &Path,
+    spec: &BoxSpec,
 ) -> Result<(Vec<OsString>, bool), Refusal> {
     let classified: Vec<Arg> = args.iter().map(|a| classify(a, cwd)).collect();
+    if let Some(hidden) = classified.iter().find_map(|a| match a {
+        Arg::Unshared(p) if !visible(p, spec) => Some(p),
+        _ => None,
+    }) {
+        return Err(Refusal::new(copy::not_shared(
+            &hidden.display().to_string(),
+        )));
+    }
     let files: Vec<PathBuf> = classified
         .iter()
         .filter_map(|a| match a {
             Arg::File(p) => Some(p.clone()),
-            Arg::Other(_) => None,
+            Arg::Unshared(_) | Arg::Other(_) => None,
         })
         .collect();
-    if files.is_empty() {
-        return Ok((args.to_vec(), false));
-    }
-    let refused = || Refusal::new(copy::document_refused(&files[0].display().to_string()));
-    let ids = host.add_documents(app_id, &files).map_err(|_| refused())?;
+    let refused = || {
+        let first = files.first().map(|f| f.display().to_string());
+        Refusal::new(copy::document_refused(&first.unwrap_or_default()))
+    };
+    let ids = if files.is_empty() {
+        Vec::new()
+    } else {
+        host.add_documents(&spec.id, &files)
+            .map_err(|_| refused())?
+    };
     if ids.len() != files.len() || ids.iter().any(|id| !is_doc_id(id)) {
         return Err(refused());
     }
@@ -89,15 +112,22 @@ pub fn forward(
     for arg in classified {
         match arg {
             Arg::Other(a) => out.push(a),
+            Arg::Unshared(p) => out.push(p.into_os_string()),
             Arg::File(path) => {
                 let (Some(id), Some(name)) = (ids.next(), path.file_name()) else {
                     return Err(refused());
                 };
-                out.push(runtime_dir.join("doc").join(id).join(name).into_os_string());
+                out.push(
+                    spec.runtime_dir
+                        .join("doc")
+                        .join(id)
+                        .join(name)
+                        .into_os_string(),
+                );
             }
         }
     }
-    Ok((out, true))
+    Ok((out, !files.is_empty()))
 }
 
 /// A document id names one directory under `doc/`: no separator, no dot entry.
@@ -117,6 +147,7 @@ mod tests {
     fn arguments_are_classified() {
         let dir = std::env::temp_dir().join(format!("calisto-run-docs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
         let file = dir.join("a b.txt");
         std::fs::write(&file, "x").unwrap();
         let uri = format!("file://{}", dir.join("a%20b.txt").display());
@@ -145,8 +176,10 @@ mod tests {
         }
         assert_eq!(
             classify(dir.as_os_str(), Path::new("/")),
-            Arg::Other(dir.clone().into())
+            Arg::Unshared(dir.clone())
         );
+        std::os::unix::fs::symlink(&file, dir.join("link")).unwrap();
+        assert_eq!(classify(OsStr::new("link"), &dir), Arg::File(file.clone()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

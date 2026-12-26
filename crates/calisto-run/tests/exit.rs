@@ -92,6 +92,9 @@ impl Host for Exit {
             .map(|l| Box::new(l) as Box<dyn Any>)
             .map_err(|e| Refusal::new(e.to_string()))
     }
+    fn documents_ready(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     fn add_documents(&mut self, _: &str, _: &[PathBuf]) -> Result<Vec<String>, String> {
         Err("no documents in tests".into())
     }
@@ -220,7 +223,8 @@ fn the_box_sees_its_paths_only() {
         s.sibling.display().to_string(),
         s.host.env().profile.home.display().to_string(),
     );
-    let report = probe(&mut s, &["ls", &granted, &sibling, &real_home, &own]);
+    let at = [&granted, &sibling, &real_home, &own].map(|d| format!("at:{d}"));
+    let report = probe(&mut s, &["ls", &at[0], &at[1], &at[2], &at[3]]);
     assert!(report.contains(&format!("ls {granted} ok 1")), "{report}");
     assert!(report.contains(&format!("ls {sibling} denied")), "{report}");
     assert!(
@@ -264,6 +268,81 @@ fn nested_user_namespaces_fail() {
     let mut s = setup("userns", false);
     let report = probe(&mut s, &["userns"]);
     assert_eq!(report.trim(), "userns refused");
+}
+
+#[test]
+fn the_box_inherits_no_descriptor_but_its_three() {
+    if !ready() {
+        return;
+    }
+    let mut s = setup("fds", false);
+    let report = probe(&mut s, &["fds"]);
+    let extra: Vec<&str> = report
+        .lines()
+        .filter(|l| {
+            !["fd 0 ", "fd 1 ", "fd 2 "]
+                .iter()
+                .any(|std| l.starts_with(std))
+        })
+        .collect();
+    assert!(report.contains("fd 0 /dev/null"), "{report}");
+    assert!(extra.is_empty(), "{extra:?}");
+}
+
+/// The home of a profile is the application's to write: a file where bwrap needs a folder stops the box
+/// after `--info-fd` was written, and that must still be a refusal.
+#[test]
+fn a_mount_that_fails_is_a_refusal_not_an_exit() {
+    if !ready() {
+        return;
+    }
+    let mut s = setup("mount", false);
+    let home = s.host.env().profile.home.clone();
+    fs::create_dir_all(home.join(".config/fontconfig")).unwrap();
+    fs::write(s.probe_home.join(".config"), "").unwrap();
+    let argv = [
+        OsString::from("probe"),
+        "--".into(),
+        home.join("calisto-probe").into_os_string(),
+    ];
+    assert_eq!(run(&argv, &mut s.host), Outcome::Refused);
+    let reason = s.host.refused.clone().unwrap_or_default();
+    assert!(reason.starts_with("La caja no pudo arrancar"), "{reason}");
+}
+
+#[test]
+fn descriptors_the_launcher_left_open_are_closed() {
+    use rustix::io::{FdFlags, fcntl_setfd};
+    let root = std::env::temp_dir().join(format!("calisto-exit-{}-leak", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let leaked = fs::File::create(root.join("leaked")).unwrap();
+    fcntl_setfd(&leaked, FdFlags::empty()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_calisto-run"))
+        .args([
+            "--sin-perfil",
+            "x",
+            "--",
+            "/usr/bin/ls",
+            "-l",
+            "/proc/self/fd",
+        ])
+        .env("HOME", &root)
+        .env("XDG_RUNTIME_DIR", &root)
+        // Not UTF-8: it must not stop the launch either.
+        .env(
+            "CALISTO_ODD",
+            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xe9"),
+        )
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        text.contains(" 0 -> ") && !text.contains("leaked"),
+        "{text}"
+    );
+    drop(leaked);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

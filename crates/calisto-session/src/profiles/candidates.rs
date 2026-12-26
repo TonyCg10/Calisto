@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::thread::{self, JoinHandle};
 
+use calisto_core::profile::exec::fields_are_last;
 use calisto_core::profile::x11::resolve_on_path;
 use calisto_core::profile::{ExecArg, ExecError, parse, parse_exec, verdict_of_binary};
 use calisto_proto::{Area, CandidateItem, MAX_ITEMS, X11Rule, bound_text};
@@ -134,6 +135,8 @@ pub(super) fn is_visible_app(pairs: &BTreeMap<String, String>) -> bool {
         && pairs.contains_key("Exec")
         && !truthy("NoDisplay")
         && !truthy("Hidden")
+        // `calisto-run` gives the box no terminal.
+        && !truthy("Terminal")
         // A Flatpak export launches `flatpak run`: it has no profile of Calisto's.
         && !pairs.contains_key("X-Flatpak")
 }
@@ -210,6 +213,7 @@ fn candidate(
     }
     let name = pairs.get("Name").filter(|n| !n.is_empty())?;
     let (exec, x11, shell_exec) = match parse_exec(pairs.get("Exec")?) {
+        Ok(args) if !fields_are_last(&args) => return None,
         Ok(args) => (
             exec_words(&args, &env.search_path),
             cache.verdict(&args, &env.search_path),

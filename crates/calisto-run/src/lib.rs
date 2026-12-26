@@ -69,6 +69,11 @@ pub trait Host {
         app_id: &str,
         instance: &str,
     ) -> Result<Box<dyn Any>, Refusal>;
+    /// Checks that the document portal answers and its directory is mounted.
+    ///
+    /// # Errors
+    /// The portal is unreachable.
+    fn documents_ready(&mut self) -> Result<(), String>;
     /// Adds `files` to the document portal for `app_id`, read and write; returns one document id each.
     ///
     /// # Errors

@@ -5,10 +5,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use calisto_core::profile::Env;
 use rustix::fs::{Mode, OFlags, open};
@@ -19,6 +20,24 @@ use zbus::zvariant::{Fd, OwnedValue};
 use crate::{Choice, Host, Refusal, RunEnv, notice, scope, secctx};
 
 const MAX_LISTED: usize = 2048;
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Closes every descriptor above stderr. Call it before opening anything: bwrap closes none, so a
+/// launcher's open socket or terminal would be usable from inside the box.
+pub fn close_inherited_fds() {
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+        return;
+    };
+    // Collected first: the listing's own descriptor is among them and is gone by then.
+    let open: Vec<RawFd> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd > 2)
+        .collect();
+    for fd in open {
+        let _ = nix::unistd::close(fd);
+    }
+}
 
 pub struct RealHost {
     env: RunEnv,
@@ -33,7 +52,10 @@ impl RealHost {
 
     fn bus(&mut self) -> Result<&Connection, String> {
         if self.bus.is_none() {
-            self.bus = Some(Connection::session().map_err(|e| e.to_string())?);
+            let connected = zbus::blocking::connection::Builder::session()
+                .and_then(|b| b.method_timeout(CALL_TIMEOUT).build())
+                .map_err(|e| e.to_string())?;
+            self.bus = Some(connected);
         }
         self.bus.as_ref().ok_or_else(|| "no session bus".to_owned())
     }
@@ -76,7 +98,10 @@ pub fn run_env_from_process() -> Option<RunEnv> {
     ]);
     env.render_nodes = listed(Path::new("/dev/dri"), |n| n.starts_with("renderD"));
     env.pci_roots = listed(Path::new("/sys/devices"), |n| n.starts_with("pci"));
-    env.host_env = std::env::vars().collect();
+    // `vars()` panics on a value that is not UTF-8; such a variable is left out.
+    env.host_env = std::env::vars_os()
+        .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
     Some(RunEnv {
         profile: env,
         bwrap: PathBuf::from(calisto_core::profile::boxspec::BWRAP),
@@ -148,6 +173,19 @@ impl Host for RealHost {
         instance: &str,
     ) -> Result<Box<dyn Any>, Refusal> {
         secctx::listen(socket, app_id, instance).map(|l| Box::new(l) as Box<dyn Any>)
+    }
+
+    fn documents_ready(&mut self) -> Result<(), String> {
+        self.bus()?
+            .call_method(
+                Some("org.freedesktop.portal.Documents"),
+                "/org/freedesktop/portal/documents",
+                Some("org.freedesktop.portal.Documents"),
+                "GetMountPoint",
+                &(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn add_documents(&mut self, app_id: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {

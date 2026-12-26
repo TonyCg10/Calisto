@@ -286,7 +286,9 @@ impl Cmd<'_> {
 
     pub fn create(&mut self, entry: &str) -> Result<Done, Stop> {
         self.check_json_asks_nothing()?;
-        let stem = entry.strip_suffix(".desktop").unwrap_or(entry).to_owned();
+        // The service names the profile this way too: every later command takes this name.
+        let stem = calisto_core::profile::name_of_entry(entry)
+            .unwrap_or_else(|| entry.strip_suffix(".desktop").unwrap_or(entry).to_owned());
         let candidates: Vec<CandidateItem> =
             views::decode(&self.fetch(calisto_proto::Area::ProfileCandidates)?);
         let Some(candidate) = candidates.into_iter().find(|c| c.key == entry) else {
@@ -431,7 +433,16 @@ impl Cmd<'_> {
             self.say(&words::edit_missing(name))?;
             return Ok(Done::Refused);
         }
-        match profile_edit::edit_loop(&path, open, self.input, self.out)? {
+        let mut env = calisto_core::profile::Env::new(
+            &self.env.home,
+            &std::env::var_os("XDG_RUNTIME_DIR")
+                .map_or_else(|| PathBuf::from("/run"), PathBuf::from),
+        );
+        env.config_home.clone_from(&self.env.config_home);
+        env.data_home.clone_from(&self.env.data_home);
+        env.read_user_dirs();
+        let check = |path: &Path| profile_edit::check_with(path, &env);
+        match profile_edit::edit_loop(&path, open, &check, self.input, self.out)? {
             Edited::Valid => {
                 self.say(words::EDIT_VALID)?;
                 Ok(Done::Ok)

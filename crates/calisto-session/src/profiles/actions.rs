@@ -136,6 +136,9 @@ fn create(env: &ProfileEnv, entry: &str, files: &mut Overlay) -> Result<(), Plan
     }
     let exec_line = pairs.get("Exec").ok_or(refused(Reason::InvalidTarget))?;
     let args = parse_exec(exec_line).map_err(|e| refused(exec_reason(e)))?;
+    if !profile::exec::fields_are_last(&args) {
+        return Err(refused(Reason::InvalidTarget));
+    }
     if verdict_of_binary(&args, &env.search_path).is_some() {
         return Err(refused(Reason::X11Required));
     }
@@ -886,6 +889,22 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
             "hidden.desktop",
             "[Desktop Entry]\nType=Application\nName=H\nExec=h\nNoDisplay=true\n",
         );
+        // No terminal in the box, and words after the files would change places: neither is offered.
+        for (file, extra) in [
+            ("htop.desktop", "Exec=htop\nTerminal=true\n"),
+            ("late.desktop", "Exec=late --open %f --verbose\n"),
+        ] {
+            fx.system(
+                file,
+                &format!("[Desktop Entry]\nType=Application\nName=N\n{extra}"),
+            );
+            let create = Action::ProfileCreate { entry: file.into() };
+            assert_eq!(
+                fx.run(&[create], false).reason,
+                Some(Reason::InvalidTarget),
+                "{file}"
+            );
+        }
         fx.system(
             "term.desktop",
             "[Desktop Entry]\nType=Application\nName=Term\nExec=term\nIcon=term\n",

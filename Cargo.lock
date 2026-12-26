@@ -259,6 +259,7 @@ version = "0.5.0"
 dependencies = [
  "calisto-core",
  "calisto-proto",
+ "nix",
  "rustix",
  "serde_json",
  "wayland-client",

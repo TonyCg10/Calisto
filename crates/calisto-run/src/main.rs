@@ -3,10 +3,12 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use calisto_run::real::{RealHost, run_env_from_process};
+use calisto_run::real::{RealHost, close_inherited_fds, run_env_from_process};
 use calisto_run::{copy, run};
 
 fn main() -> ExitCode {
+    // First thing: whatever the launcher left open must not reach the box.
+    close_inherited_fds();
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     let Some(env) = run_env_from_process() else {
         eprint!(

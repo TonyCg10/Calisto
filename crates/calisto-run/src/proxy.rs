@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -27,7 +28,8 @@ pub fn start(host: &mut dyn Host, spec: &mut BoxSpec, bwrap: &Path) -> Result<Ch
         .map_err(|e| Refusal::new(copy::host_failed(&format!("xdg-dbus-proxy: {e}"))))?;
     let deadline = Instant::now() + READY;
     loop {
-        if spec.proxy_socket.exists() {
+        // Connecting, not existing: the file appears before the proxy listens.
+        if UnixStream::connect(&spec.proxy_socket).is_ok() {
             return Ok(child);
         }
         if let Ok(Some(_)) = child.try_wait() {

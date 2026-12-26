@@ -1,5 +1,5 @@
 //! Test fixture for `calisto-run`'s exit tests: runs inside a real box and reports what it can reach.
-//! `ls DIR…` lists and reads, `tcp ADDR…` connects, `userns` tries a user namespace, `wayland` lists globals.
+//! `ls DIR…` lists and reads, `tcp ADDR…` connects, `userns` tries a user namespace, `fds` lists open descriptors, `wayland` lists globals.
 //! Lines go to `$HOME/report.txt` (the profile's own home), which the test reads from outside.
 
 use std::fs::{self, OpenOptions};
@@ -26,7 +26,8 @@ fn report() -> Vec<String> {
     };
     match mode.as_str() {
         "ls" => {
-            for dir in rest {
+            // `at:/x`, so that `calisto-run` does not take the folder for a file argument.
+            for dir in rest.iter().map(|d| d.strip_prefix("at:").unwrap_or(d)) {
                 match fs::read_dir(dir) {
                     Ok(entries) => {
                         let mut read = 0;
@@ -57,6 +58,24 @@ fn report() -> Vec<String> {
                 match result {
                     Ok(_) => out.push(format!("tcp {addr} connected")),
                     Err(e) => out.push(format!("tcp {addr} failed {e}")),
+                }
+            }
+        }
+        "fds" => {
+            // The listing's own descriptor is one of these and is not reported.
+            for entry in fs::read_dir("/proc/self/fd")
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if let Ok(target) = fs::read_link(entry.path()) {
+                    if !target.starts_with("/proc") {
+                        out.push(format!(
+                            "fd {} {}",
+                            entry.file_name().to_string_lossy(),
+                            target.display()
+                        ));
+                    }
                 }
             }
         }

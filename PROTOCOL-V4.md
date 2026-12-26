@@ -133,7 +133,7 @@ Refusal reasons added to `result.reason`:
 | `x11_required` | The entry needs X11 (`x11` is not `null`) |
 | `shell_exec` | The entry's `Exec` is a shell line |
 | `flatpak_id` | The profile's id would equal an installed Flatpak id |
-| `forbidden_path` | A `profile_path` path is on the forbidden list (the home, `/`, `/etc`, `~/.ssh`, …) |
+| `forbidden_path` | A `profile_path` path is on the forbidden list (the home, `/`, `/etc`, `~/.ssh`, …), holds or is reached through a folder the profile writes, or would make an appearance folder writable; also a new write grant that would hold the profile's program |
 | `not_offered` | The portal, or a bus name such as `org.freedesktop.portal.*`, is not offered |
 | `exists` | The profile, or a launcher file Calisto did not write, already exists |
 

@@ -6,9 +6,11 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::time::SystemTime;
 
+use calisto_core::profile::validate::ResolvedPaths;
 use calisto_core::profile::{self, BoxSpec, Offered, Profile, box_spec, validate_with};
 use calisto_proto::is_valid_profile_name;
 
@@ -151,7 +153,7 @@ fn record_failure(host: &dyn Host, name: &str, reason: &str) {
             .mode(0o700)
             .create(dir);
     }
-    let _ = calisto_core::fsutil::write_atomic(&path, record.to_string().as_bytes());
+    let _ = calisto_core::fsutil::write_atomic_mode(&path, record.to_string().as_bytes(), 0o600);
 }
 
 fn load(host: &dyn Host, name: &str) -> Result<Profile, Refusal> {
@@ -189,16 +191,16 @@ fn require(program: &Path, what: &str) -> Result<(), Refusal> {
 }
 
 /// The profile's program as the box will see it: under the real `$HOME` the box has its own home, so the
-/// file is looked for there; elsewhere at its host path. bwrap reports its own setup before `execvp`, so a
-/// missing program would otherwise look like the app exiting 1 rather than a box that never started.
-fn require_program(exec: &[String], home: &Path, own_home: &Path) -> Result<(), Refusal> {
+/// file is looked for there; in a granted folder and elsewhere, at its host path.
+fn require_program(exec: &[String], home: &Path, resolved: &ResolvedPaths) -> Result<(), Refusal> {
     use std::os::unix::fs::PermissionsExt;
     let Some(program) = exec.first().map(Path::new) else {
         return Err(Refusal::new(copy::MISMATCH));
     };
+    let granted = resolved.paths.iter().any(|p| program.starts_with(&p.path));
     let host = match program.strip_prefix(home) {
-        Ok(inside) => own_home.join(inside),
-        Err(_) => program.to_owned(),
+        Ok(inside) if !granted => resolved.home.join(inside),
+        _ => program.to_owned(),
     };
     fs::metadata(&host)
         .ok()
@@ -221,19 +223,22 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     if !profile::exec::files_within_bounds(files) {
         return Err(Refusal::new(copy::TOO_MANY_FILES));
     }
-    require_program(&profile.exec, &env.profile.home, &resolved.home)?;
+    require_program(&profile.exec, &env.profile.home, &resolved)?;
     require(&env.bwrap, "bubblewrap")?;
     require(&env.proxy, "xdg-dbus-proxy")?;
 
     let instance = instance_id().map_err(|e| Refusal::new(copy::host_failed(&e.to_string())))?;
     let mut spec = box_spec(&profile, &resolved, &env.profile, &instance);
-    if let Err(error) = host.start_scope(&scope::unit_name(&spec.id, &spec.instance)) {
-        host.say(&format!(
-            "calisto-run: no scope of its own ({error}); identity falls back\n"
-        ));
-    }
 
     let mut cleanup = Cleanup::default();
+    // Created here and new, so the cleanup never removes another box's.
+    if let Some(parent) = spec.instance_dir.parent() {
+        mkdir_private(parent)?;
+    }
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&spec.instance_dir)
+        .map_err(|e| Refusal::new(copy::host_failed(&e.to_string())))?;
     cleanup.dirs.push(spec.instance_dir.clone());
     if let Some(dir) = spec.info_file.parent() {
         cleanup.dirs.push(dir.to_owned());
@@ -246,11 +251,27 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     cleanup.proxy = Some(proxy::start(host, &mut spec, &env.bwrap)?);
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| env.profile.home.clone());
-    let (box_args, forwarded) = docs::forward(host, &spec.id, files, &cwd, &spec.runtime_dir)?;
+    let (box_args, forwarded) = docs::forward(host, files, &cwd, &spec)?;
     spec.documents |= forwarded;
     spec.command.extend(box_args);
+    if spec.documents {
+        host.documents_ready()
+            .map_err(|_| Refusal::new(copy::DOCUMENTS_DOWN))?;
+    }
 
-    run_box(host, &mut spec, &env.bwrap)
+    // Last, so a launch refused above never counts as the isolated application.
+    let scoped = host.start_scope(&scope::unit_name(&spec.id, &spec.instance));
+    if let Err(error) = &scoped {
+        host.say(&format!(
+            "calisto-run: no scope of its own ({error}); identity falls back\n"
+        ));
+    }
+    let ended = run_box(host, &mut spec, &env.bwrap);
+    if ended.is_err() && scoped.is_ok() {
+        // The person may still open it unprofiled from here: leave the profile's scope first.
+        let _ = host.start_scope(&scope::plain_unit_name(&args.name, &spec.instance));
+    }
+    ended
 }
 
 fn run_box(host: &mut dyn Host, spec: &mut BoxSpec, program: &Path) -> Result<i32, Refusal> {
@@ -259,28 +280,31 @@ fn run_box(host: &mut dyn Host, spec: &mut BoxSpec, program: &Path) -> Result<i3
     let info_file = info::info_file(&spec.info_file).map_err(host_failed)?;
     spec.flatpak_info_fd = raw(&identity);
     spec.info_fd = raw(&info_file);
+    let mut status_file = info::status_file().map_err(host_failed)?;
+    spec.status_fd = raw(&status_file);
+    let granted = info::open_granted(&spec.granted).map_err(host_failed)?;
+    spec.granted_fds = granted.iter().map(raw).collect();
     let mut argv = spec.bwrap_argv();
     argv[0] = OsString::from(program);
+    let mut keep = vec![identity.as_fd(), info_file.as_fd(), status_file.as_fd()];
+    keep.extend(granted.iter().map(AsFd::as_fd));
     let mut child = host
-        .spawn(&argv, &[identity.as_fd(), info_file.as_fd()])
+        .spawn(&argv, &keep)
         .map_err(|e| Refusal::new(copy::box_failed(&e.to_string())))?;
     drop(identity);
     drop(info_file);
+    drop(granted);
     let status = child
         .wait()
         .map_err(|e| Refusal::new(copy::box_failed(&e.to_string())))?;
-    if !status.success() && !info::box_started(&spec.info_file) {
-        return Err(Refusal::new(copy::box_failed(&exit_text(status))));
-    }
-    Ok(status.code().unwrap_or(1))
-}
-
-fn exit_text(status: std::process::ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match (status.code(), status.signal()) {
-        (Some(code), _) => format!("bubblewrap salió con el código {code}"),
-        (None, Some(signal)) => format!("bubblewrap terminó por la señal {signal}"),
-        _ => "bubblewrap terminó".to_owned(),
+    match status.code() {
+        Some(0) => Ok(0),
+        Some(code) if info::box_started(&mut status_file) => Ok(code),
+        Some(code) => Err(Refusal::new(copy::box_failed(&format!(
+            "bubblewrap salió con el código {code}"
+        )))),
+        // Somebody stopped the box (its scope, `kill`): it ended, it was not refused.
+        None => Ok(128 + status.signal().unwrap_or(0)),
     }
 }
 

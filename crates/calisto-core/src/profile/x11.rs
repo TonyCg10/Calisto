@@ -219,7 +219,7 @@ fn probe_headers<R: Read + Seek>(reader: &mut R) -> io::Result<ElfProbe> {
     let file_offset = loads
         .iter()
         .find(|(vaddr, _, size)| strtab >= *vaddr && strtab - vaddr < *size)
-        .map(|(vaddr, offset, _)| offset + (strtab - vaddr))
+        .and_then(|(vaddr, offset, _)| offset.checked_add(strtab - vaddr))
         .ok_or_else(|| bad("the string table is outside every segment"))?;
     let table = read_at(reader, file_offset, strsz, MAX_STRTAB_BYTES)?;
     let names = needed

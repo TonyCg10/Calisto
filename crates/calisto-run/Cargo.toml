@@ -19,6 +19,8 @@ calisto-core = { path = "../calisto-core" }
 serde_json.workspace = true
 # rustix: memfd for `/.flatpak-info`, the close-on-exec flag of the fds the children inherit, process groups.
 rustix.workspace = true
+# nix: closes, without unsafe, the descriptors the launcher left open (rustix's close is unsafe).
+nix.workspace = true
 # zbus: systemd's transient scope, the document portal and the notice, blocking API on the session bus.
 zbus.workspace = true
 # wayland-client, wayland-protocols: the security-context socket (spec 4.5).

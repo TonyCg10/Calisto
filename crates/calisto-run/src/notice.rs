@@ -22,7 +22,8 @@ pub const BARITA: &str = "barita";
 pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) -> Choice {
     let Ok(rule) = MatchRule::builder()
         .msg_type(MessageType::Signal)
-        .interface(NAME)
+        .sender(NAME)
+        .and_then(|b| b.interface(NAME))
         .and_then(|b| b.path(PATH))
         .map(zbus::match_rule::Builder::build)
     else {
@@ -62,11 +63,19 @@ pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) 
     let Ok(id) = reply.body().deserialize::<u32>() else {
         return Choice::Dismissed;
     };
+    // Any client may broadcast an `ActionInvoked`, a box included: only the server that showed this
+    // notice answers it, by its unique name.
+    let Some(server) = reply.header().sender().map(|s| s.as_str().to_owned()) else {
+        return Choice::Dismissed;
+    };
     let (send, receive) = mpsc::channel();
     // The iterator blocks; the thread is left behind when the wait ends, and goes with the process.
     std::thread::spawn(move || {
         for message in signals.flatten() {
             let header = message.header();
+            if header.sender().map(zbus::names::UniqueName::as_str) != Some(server.as_str()) {
+                continue;
+            }
             let member = header.member().map(|m| m.as_str().to_owned());
             let choice = match member.as_deref() {
                 Some("ActionInvoked") => match message.body().deserialize::<(u32, String)>() {

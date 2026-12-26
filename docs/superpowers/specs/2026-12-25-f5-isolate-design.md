@@ -122,9 +122,9 @@ No seccomp filter (M5). Binds, in order:
 | `/proc`, `/dev` | `--proc`, `--dev`; `/dev/dri/renderD*` and `/sys/dev/char`, `/sys/devices/pci*` read-only when `dri` |
 | `/tmp`, `/var/tmp`, `/run` | tmpfs |
 | `$HOME` | the profile's home, read-write, bound at the real `$HOME` path |
-| granted paths | at their host path, after the home (the document portal needs host paths: D7 item 8) |
+| granted paths | by descriptor (`--bind-fd`, bubblewrap 0.10 or later), at their host path, after the home (the document portal needs host paths: D7 item 8) |
 | «Tu apariencia» | read-only: `~/.config/fontconfig`, `~/.local/share/fonts`, `~/.icons`, `~/.local/share/icons`, `~/.themes`, `~/.config/gtk-3.0/settings.ini`, `~/.config/gtk-4.0/settings.ini`, `~/.config/qt6ct`, each only if present |
-| `$XDG_RUNTIME_DIR` | tmpfs, then: `wayland-0` ← the security-context socket; `bus` ← the proxy socket; `pulse/native` when `pulseaudio`; `doc` ← `doc/by-app/<id>` when `file-chooser` or a file argument (4.6) |
+| `$XDG_RUNTIME_DIR` | tmpfs, then: `wayland-0` ← the security-context socket; `bus` ← the proxy socket; `pulse/native` when `pulseaudio`; `doc` ← `doc/by-app/<id>` when `file-chooser`, `screenshot` or a file argument (4.6); the launch is refused if the portal does not answer |
 | DNS | `/run/systemd/resolve` read-only when `network` (`/etc/resolv.conf` points there) |
 | `/.flatpak-info` | from an fd (4.3) |
 
@@ -172,9 +172,10 @@ Not offered, shown grey with the reason: Background (writes `flatpak run <id>`),
 
 ### 4.6 File arguments (M3)
 
-Each argument that is an existing local path or a `file://` URI is added to the document portal for `<id>`
+Each argument that is an existing local file or a `file://` URI is added to the document portal for `<id>`
 (`Documents.AddFull`, flags reuse-existing, permissions read, write) and replaced by its path under
-`$XDG_RUNTIME_DIR/doc/<doc-id>/<name>`. Other arguments pass unchanged. A path that cannot be added refuses the
+`$XDG_RUNTIME_DIR/doc/<doc-id>/<name>`. A folder passes when the box sees it (granted, or under `/usr`, `/etc`, `/opt`) and refuses the launch otherwise.
+Other arguments pass unchanged. A path that cannot be added refuses the
 launch with the notice, never widens the box. Documents stay until the person removes them (as Flatpak); the profile
 item counts them.
 
@@ -190,12 +191,14 @@ get no verdict: they may get a profile, and a box with no window says so through
 1. Panic flag `$XDG_STATE_HOME/calisto/panic` present → exec the entry's command unprofiled. Nothing else.
 2. Read and validate the profile; refuse on error (notice names the line and key). The command after `--` must
    start with the profile's `exec` (M4); otherwise refuse («la entrada y el perfil no coinciden»).
-3. Move itself into a transient scope `app-calisto-<id>-<instance>.scope` (systemd user manager,
-   `StartTransientUnit` with its own pid). Failure is not fatal: identity then falls back (DESIGN 7).
-4. Security-context socket (4.5), proxy (4.3), file arguments (4.6), then bwrap (4.2). Each child: fixed argv, own process group,
+3. Security-context socket (4.5), proxy (4.3), file arguments (4.6).
+4. Move itself into a transient scope `app-calisto-<id>-<instance>.scope` (systemd user manager,
+   `StartTransientUnit` with its own pid; failure is not fatal: identity then falls back, DESIGN 7), then bwrap (4.2).
+   Last, so a refused launch never counts as the isolated application; a box that fails leaves the scope. Each child: fixed argv, own process group,
    stdin `/dev/null`, deadline for start-up (proxy socket ready within 5 s).
 5. Wait for the box; on exit remove `$XDG_RUNTIME_DIR/calisto/<instance>/` and `.flatpak/<instance>/`, close the
-   context, stop the proxy.
+   context, stop the proxy. The box did start only if bwrap reports `exit-code` on `--json-status-fd`; a non-zero
+   exit without it is a refusal.
 6. Any refusal: notice through `org.freedesktop.Notifications` with actions `unprofiled` («Abrir sin perfil esta
    vez») and `barita` («Ver en Barita»), hint `x-calisto-app=<id>`; wait 60 s; `unprofiled` execs the command
    unprofiled. Without a notification server, the reason goes to stderr and the journal of the user manager. The last
