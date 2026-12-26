@@ -11,7 +11,19 @@ use calisto_appimage::extract::{self, Dir};
 use calisto_appimage::report::{Refusal, Report};
 use calisto_appimage::{ReadError, inspect_tree};
 
+/// Address space of the reader: backhand keeps every fragment it decompressed, so a crafted image could
+/// ask for many GiB; the real samples peak at 140 MB resident. The CLI's boxes have no unit to cap them.
+const MAX_ADDRESS_SPACE: u64 = 2 << 30;
+
 fn main() -> ExitCode {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    let cap = Rlimit {
+        current: Some(MAX_ADDRESS_SPACE),
+        maximum: Some(MAX_ADDRESS_SPACE),
+    };
+    if setrlimit(Resource::As, cap).is_err() {
+        return ExitCode::FAILURE;
+    }
     let mut arguments = std::env::args_os().skip(1);
     let mut report = false;
     let mut out = PathBuf::from("/out");

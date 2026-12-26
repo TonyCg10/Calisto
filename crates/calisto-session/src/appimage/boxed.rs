@@ -85,7 +85,13 @@ fn unit_argv(
         "Calisto AppImage reader",
         unit,
         owner,
-        &format!("RuntimeMaxSec={}", deadline.as_secs().max(1)),
+        &[
+            format!("RuntimeMaxSec={}", deadline.as_secs().max(1)),
+            // backhand keeps every fragment it decompressed; a crafted image could ask for many GiB.
+            // Krita 5.3.5 (1.1 GB tree) peaks at 140 MB (evidence).
+            "MemoryMax=1G".to_owned(),
+            "MemorySwapMax=0".to_owned(),
+        ],
         boxed,
     )
 }
@@ -177,6 +183,7 @@ mod tests {
         let joined = joined.join(" ");
         assert!(joined.starts_with("/usr/bin/systemd-run --user --pipe --wait"));
         assert!(joined.contains("-p RuntimeMaxSec=10"));
+        assert!(joined.contains("-p MemoryMax=1G -p MemorySwapMax=0"));
         assert!(joined.contains("-p StopPropagatedFrom=o.service"));
         assert!(joined.contains("-- /usr/bin/env -i /usr/bin/bwrap"));
     }

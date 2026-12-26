@@ -15,7 +15,7 @@ use super::AppimageTrees;
 use super::sig::{Decision, Pin, SigFacts, decide};
 use super::store::{
     App, ICON_EXTS, Layout, Links, MAX_STORE_FILE_BYTES, State, StoredVersion, Version, encode_key,
-    read_state, read_store_file, trash_dir,
+    read_state, read_store_file, trash_dir, write_state,
 };
 use crate::actions::{JEffect, PortalStore, Roots, Side, matches};
 use crate::fsutil::read_text_capped;
@@ -445,7 +445,7 @@ impl FileOp {
 /// directories unless said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cleanup {
-    /// `v<k>/tree`.
+    /// `v<k>`: its `tree` only.
     Tree(PathBuf),
     /// `v<k>/file.AppImage` only: its tree is in use.
     File(PathBuf),
@@ -1149,6 +1149,43 @@ pub fn run_cleanup(cleanup: &[Cleanup]) {
     }
 }
 
+/// The plan's cleanup without the trees of an application that started since the plan was made: those
+/// versions join `cleanup_pending`, and the deferred sweep deletes them once no instance runs. A store
+/// directory stays for the sweep too.
+fn defer_in_use(cleanup: &[Cleanup], trees: &dyn AppimageTrees) -> Vec<Cleanup> {
+    let running = |dir: &Path| App::from_dir(dir).filter(|app| trees.running(app.name()));
+    let mut kept = Vec::new();
+    for item in cleanup {
+        match item {
+            // The sweep deletes every tree but the current one.
+            Cleanup::Tree(dir) if dir.parent().and_then(running).is_some() => {}
+            Cleanup::Version(dir) => match (
+                dir.parent().and_then(running),
+                dir.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(Version::parse),
+            ) {
+                (Some(app), Some(version)) => defer(&app, [version]),
+                _ => kept.push(item.clone()),
+            },
+            Cleanup::Store(dir) if running(dir).is_some() => {}
+            _ => kept.push(item.clone()),
+        }
+    }
+    kept
+}
+
+/// Adds `versions` to the app's `cleanup_pending`; best effort, the start-up sweep reconciles from disk.
+fn defer(app: &App, versions: impl IntoIterator<Item = Version>) {
+    let Ok(Some(mut state)) = read_state(app) else {
+        return;
+    };
+    state.cleanup_pending.extend(versions);
+    state.cleanup_pending.sort_unstable();
+    state.cleanup_pending.dedup();
+    let _ = write_state(app, &state);
+}
+
 /// Writes the journal record, then runs the plan and its cleanup. The new version is already in
 /// `v<slot>`. `action` is what the journal lists.
 #[must_use]
@@ -1183,7 +1220,11 @@ pub fn commit(
         return fail(status, reason);
     }
     journal::prune(roots);
-    run_cleanup(&plan.cleanup);
+    let cleanup = match portal.appimages() {
+        Some(trees) => defer_in_use(&plan.cleanup, trees),
+        None => plan.cleanup.clone(),
+    };
+    run_cleanup(&cleanup);
     ActionResult {
         status: ResultStatus::Applied,
         dry_run: false,
@@ -1249,6 +1290,11 @@ pub(crate) fn tidy(effects: &[JEffect], trees: &dyn AppimageTrees) {
             continue;
         };
         if trees.running(app.name()) {
+            let stale = app.versions_on_disk().unwrap_or_default();
+            defer(
+                &app,
+                stale.into_iter().filter(|v| after.current != Some(*v)),
+            );
             continue;
         }
         let gone = *after == Links::default();

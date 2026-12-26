@@ -98,7 +98,8 @@ delivery.
   downloaded byte as hostile: bound sizes, counts, time and depth.
 - Children run with a fixed argument vector, never through a shell, with
   stdin on `/dev/null`, a bounded read of their output, a deadline and their
-  own process group.
+  own process group. The AppImage reader is the one exception for stdin: it
+  gets the image as a read-only descriptor and nothing else.
 - Justify each dependency in its manifest. A heavy runtime or a system library
   needs the author's approval.
 - Every new source file starts with a header comment of one or two lines that

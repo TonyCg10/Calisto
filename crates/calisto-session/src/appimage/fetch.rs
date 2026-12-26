@@ -32,6 +32,24 @@ fn failed(detail: impl Into<String>) -> Failure {
 }
 
 /// The fixed head of every request. `-q` first: a `~/.curlrc` must not add a proxy or turn off verification.
+const CURL_FLAGS: [&str; 14] = [
+    "-q",
+    // `[` and `{` in a URL an image or a server wrote must not become a request series.
+    "--globoff",
+    "--silent",
+    "--show-error",
+    "--fail",
+    "--location",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--max-redirs",
+    "5",
+    "--connect-timeout",
+    "30",
+];
+
 fn curl(env: &Env) -> Result<Vec<String>, Failure> {
     let text = |path: &Path| {
         path.to_str()
@@ -39,24 +57,7 @@ fn curl(env: &Env) -> Result<Vec<String>, Failure> {
             .ok_or_else(|| Failure::new(Reason::Io))
     };
     let mut argv = vec![text(&env.tools.curl)?];
-    argv.extend(
-        [
-            "-q",
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "5",
-            "--connect-timeout",
-            "30",
-        ]
-        .map(str::to_owned),
-    );
+    argv.extend(CURL_FLAGS.map(str::to_owned));
     if let Some(cacert) = &env.tools.cacert {
         argv.extend(["--cacert".to_owned(), text(cacert)?]);
     }
@@ -283,6 +284,13 @@ pub(crate) fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_takes_urls_literally_and_https_only() {
+        for flag in ["--globoff", "=https", "--proto-redir"] {
+            assert!(CURL_FLAGS.contains(&flag), "{flag}");
+        }
+    }
 
     #[test]
     fn appimage_asset_patterns_take_stars_only() {

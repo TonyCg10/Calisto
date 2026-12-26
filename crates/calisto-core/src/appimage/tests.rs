@@ -470,6 +470,21 @@ fn rollback_swaps_and_a_running_instance_keeps_its_tree() {
     assert_eq!(std::fs::read(app.icon("png")).expect("icon"), b"2.0");
 }
 
+#[test]
+fn an_instance_started_after_the_plan_keeps_its_files() {
+    let f = Fixture::new("late-start");
+    f.install("1.0", SigFacts::Unsigned);
+    f.update("2.0");
+    let image = f.image("3.0", SigFacts::Unsigned);
+    let plan = update(&f.ctx(), &f.installed(), &image).expect("plan");
+    f.store.0.running.set(true);
+    f.commit(&plan, Action::AppimageUpdate { name: NAME.into() });
+    let app = f.app();
+    assert_eq!(app.links().expect("links"), links(3, 2));
+    assert!(app.file(Version(1)).is_file() && app.tree(Version(2)).is_dir());
+    assert_eq!(f.installed().state.cleanup_pending, [Version(1)]);
+}
+
 fn remove_it(f: &Fixture) -> ActionResult {
     let plan = remove(&f.ctx(), &f.installed(), 3600, &|name| {
         name == format!("{NAME}-v2.AppImage")

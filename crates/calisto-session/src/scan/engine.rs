@@ -162,19 +162,19 @@ fn unit_argv(spec: &EngineSpec, unit: &str, owner: Option<&str>) -> Vec<OsString
         "Calisto antivirus engine (clamd)",
         unit,
         owner,
-        &format!("TimeoutStopSec={}", TERM_GRACE.as_secs()),
+        &[format!("TimeoutStopSec={}", TERM_GRACE.as_secs())],
         bwrap_argv(spec),
     )
 }
 
 /// `systemd-run --user --pipe --wait` of `command` as the transient unit `unit`: hardened, stopped with
-/// `owner`, `limit` (one more property) set, and the user manager's environment cut off with `env -i`, so
+/// `owner`, `limits` (more properties) set, and the user manager's environment cut off with `env -i`, so
 /// no `LD_PRELOAD` reaches the box.
 pub(crate) fn transient_unit(
     description: &str,
     unit: &str,
     owner: Option<&str>,
-    limit: &str,
+    limits: &[String],
     command: Vec<OsString>,
 ) -> Vec<OsString> {
     let mut out: Vec<OsString> = [
@@ -199,7 +199,9 @@ pub(crate) fn transient_unit(
     ] {
         set(property.to_owned());
     }
-    set(limit.to_owned());
+    for limit in limits {
+        set(limit.clone());
+    }
     if let Some(owner) = owner {
         set(format!("StopPropagatedFrom={owner}"));
         set(format!("After={owner}"));
