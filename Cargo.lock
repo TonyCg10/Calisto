@@ -249,6 +249,8 @@ version = "0.9.0"
 dependencies = [
  "backhand",
  "calisto-appimage",
+ "calisto-core",
+ "calisto-proto",
  "rustix",
  "serde",
  "serde_json",

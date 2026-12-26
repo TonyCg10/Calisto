@@ -16,6 +16,10 @@ path = "src/bin/calisto-appimage-read.rs"
 testkit = []
 
 [dependencies]
+# calisto-core: F5-A's `Exec` parser, X11 rule, Chromium signs and version order; no new crates.
+calisto-core = { path = "../calisto-core" }
+# calisto-proto: the protocol's proposal and X11 rule types.
+calisto-proto = { path = "../calisto-proto" }
 # backhand: the squashfs reader (see the workspace manifest).
 backhand.workspace = true
 # rustix: openat, mkdirat, symlinkat with O_NOFOLLOW under the output directory, without unsafe.

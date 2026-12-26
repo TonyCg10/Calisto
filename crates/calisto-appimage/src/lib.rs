@@ -1,12 +1,25 @@
 //! Reads a type 2 AppImage as data (ELF sections, squashfs payload) and extracts it within bounds. It never runs
 //! the file.
 
+mod electron;
 pub mod elf;
+pub mod entry;
 pub mod extract;
+mod icon;
+mod propose;
 pub mod report;
+pub mod sha1;
 mod squash;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+mod tree;
+pub mod updinfo;
+pub mod version;
+mod x11;
+pub mod zsync;
+
+pub use entry::DesktopFacts;
+pub use tree::{TreeFacts, inspect_tree};
 
 use std::fmt;
 
@@ -34,6 +47,8 @@ pub enum ReadError {
     Type1,
     WrongArch,
     PayloadUnsupported(String),
+    /// The desktop entry's `Exec` needs a shell.
+    ShellExec,
     TooLarge(String),
     /// Reading the image or writing the tree failed. Protocol v9 has no reason for it, so it travels as
     /// `payload_unsupported` and the detail says what failed.
@@ -49,13 +64,14 @@ impl ReadError {
             Self::WrongArch => "wrong_arch",
             Self::PayloadUnsupported(_) | Self::Io(_) => "payload_unsupported",
             Self::TooLarge(_) => "too_large",
+            Self::ShellExec => "shell_exec",
         }
     }
 
     #[must_use]
     pub fn detail(&self) -> Option<&str> {
         match self {
-            Self::NotAppimage | Self::Type1 | Self::WrongArch => None,
+            Self::NotAppimage | Self::Type1 | Self::WrongArch | Self::ShellExec => None,
             Self::PayloadUnsupported(detail) | Self::TooLarge(detail) | Self::Io(detail) => {
                 Some(detail)
             }

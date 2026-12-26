@@ -6,10 +6,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use calisto_appimage::ReadError;
 use calisto_appimage::elf;
 use calisto_appimage::extract::{self, Dir};
 use calisto_appimage::report::{Refusal, Report};
+use calisto_appimage::{ReadError, inspect_tree};
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
@@ -46,11 +46,15 @@ fn read(out: &std::path::Path) -> Result<String, ReadError> {
     // Reopened through /proc: taking over a raw descriptor needs unsafe.
     let image = File::open("/proc/self/fd/3")
         .map_err(|e| ReadError::Io(format!("opening the image on fd 3: {e}")))?;
-    let out =
+    let dir =
         Dir::open(out).map_err(|e| ReadError::Io(format!("opening the output directory: {e}")))?;
     let probe = elf::probe(&image)?;
-    let counts = extract::extract(&image, probe.payload_offset, &out)?;
-    Report::new(probe, counts).to_line()
+    let counts = extract::extract(&image, probe.payload_offset, &dir)?;
+    let tree = serde_json::to_value(inspect_tree(out)?)
+        .map_err(|e| ReadError::Io(format!("report: {e}")))?;
+    let mut report = Report::new(probe, counts);
+    report.tree = Some(tree);
+    report.to_line()
 }
 
 fn usage() -> ExitCode {

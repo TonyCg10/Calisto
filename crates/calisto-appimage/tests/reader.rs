@@ -5,11 +5,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use calisto_appimage::ReadError;
 use calisto_appimage::elf::{self, Probe};
 use calisto_appimage::extract::{self, Counts, Dir};
 use calisto_appimage::report::{Refusal, Report};
 use calisto_appimage::testkit::{self, Compression, FixtureSpec, Node};
+use calisto_appimage::{ReadError, TreeFacts};
 
 /// An empty directory of one test, deleted when it ends.
 struct Scratch(PathBuf);
@@ -469,17 +469,24 @@ fn the_reader_prints_one_line_for_fd_3() {
         (output.status.code(), text)
     };
 
-    let (code, line) = run(&image(vec![Node::file("AppRun", b"x", 0o755)]));
+    let (code, line) = run(&image(vec![
+        Node::file("AppRun", b"x", 0o755),
+        Node::file(
+            "x.desktop",
+            b"[Desktop Entry]\nName=x\nExec=AppRun\n",
+            0o644,
+        ),
+    ]));
     let report: Report = serde_json::from_str(&line).unwrap();
     assert_eq!(code, Some(0));
     assert_eq!(
-        (
-            report.counts.files,
-            report.signed,
-            report.upd_info,
-            report.tree
-        ),
-        (1, false, None, None)
+        (report.counts.files, report.signed, report.upd_info,),
+        (2, false, None)
+    );
+    let tree: TreeFacts = serde_json::from_value(report.tree.unwrap()).unwrap();
+    assert_eq!(
+        (tree.program.as_str(), tree.entry.name.as_str()),
+        ("AppRun", "x")
     );
     assert_eq!(fs::read(scratch.out().join("AppRun")).unwrap(), b"x");
 

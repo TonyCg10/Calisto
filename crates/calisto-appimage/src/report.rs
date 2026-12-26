@@ -15,7 +15,7 @@ pub struct Report {
     /// The image carries something to verify: `.sha256_sig` or `.sig_key` is not all zero. Not a verdict.
     pub signed: bool,
     pub counts: Counts,
-    /// Filled by the tree inspection (desktop entry, icon, Electron, X11, proposals): chunk C3.
+    /// The [`crate::TreeFacts`] of the extracted tree.
     pub tree: Option<serde_json::Value>,
 }
 
