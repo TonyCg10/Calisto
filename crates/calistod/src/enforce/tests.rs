@@ -389,7 +389,7 @@ fn a_kept_name_rule_asks_for_its_name_after_a_restart_and_before_it_expires() {
 
     let answered = now + secs(200);
     let addr: IpAddr = "104.20.26.136".parse().unwrap();
-    e.on_answers(&[(addr, "example.org".into())], answered);
+    e.on_asked("example.org", &[(addr, "example.org".into())], answered);
     assert!(
         calls(&table)
             .iter()
@@ -402,7 +402,7 @@ fn a_kept_name_rule_asks_for_its_name_after_a_restart_and_before_it_expires() {
 }
 
 #[test]
-fn a_subdomain_or_an_old_answer_does_not_stand_in_for_the_name() {
+fn what_other_programs_asked_does_not_stand_in_for_the_name() {
     let dir = TempDir::new("enf");
     let now = Instant::now();
     let (mut e, _) = start(&dir, now);
@@ -412,7 +412,8 @@ fn a_subdomain_or_an_old_answer_does_not_stand_in_for_the_name() {
     };
     e.add(FIREFOX, dest, None, [1; 16], now).unwrap();
     let addr: IpAddr = "1.2.3.4".parse().unwrap();
-    e.on_remembered(&[(addr, "example.org".into())], now);
+    // One family only, perhaps: the other would stay open.
+    e.on_answers(&[(addr, "example.org".into())], now);
     e.on_answers(&[(addr, "www.example.org".into())], now);
     assert!(matches!(&e.items()[0], NetRulesEntry::Rule(r) if r.addresses == 1));
     assert_eq!(e.names_to_ask(now), ["example.org"]);
@@ -429,6 +430,29 @@ fn only_name_rules_that_are_enforced_are_asked() {
     let (change, _) = e
         .add(FIREFOX, name("example.org"), None, [2; 16], now)
         .unwrap();
+    assert_eq!(e.names_to_ask(now), ["example.org"]);
     e.revert(&change).unwrap();
     assert!(e.names_to_ask(now).is_empty());
+    // The next rule takes the same id: it does not inherit the wait of the old one.
+    let (change, _) = e
+        .add(FIREFOX, name("example.org"), None, [3; 16], now)
+        .unwrap();
+    assert_eq!(e.names_to_ask(now), ["example.org"]);
+    e.keep(&change).unwrap();
+    drop(e);
+
+    // Paused after three failed starts: nothing is applied, so nothing is asked.
+    drop(start(&dir, now));
+    let (mut e, _) = start(&dir, now);
+    assert_eq!(*e.status(), Status::Paused);
+    assert!(e.names_to_ask(now).is_empty());
+    // A resume that times out empties the sets: the next one asks again.
+    let addr: IpAddr = "1.2.3.4".parse().unwrap();
+    e.resume([4; 16], now).unwrap();
+    assert_eq!(e.names_to_ask(now), ["example.org"]);
+    e.on_asked("example.org", &[(addr, "example.org".into())], now);
+    let later = now + Duration::from_secs(61);
+    e.tick(later);
+    e.resume([5; 16], later).unwrap();
+    assert_eq!(e.names_to_ask(later), ["example.org"]);
 }

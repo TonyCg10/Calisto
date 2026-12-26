@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 /// A message above this is skipped, not parsed.
@@ -23,10 +24,14 @@ const MAX_DUMP_PAIRS: usize = 16_384;
 const MAX_ALIASES: usize = 16;
 const DUMP_WAIT: Duration = Duration::from_secs(5);
 const LOOKUP_WAIT: Duration = Duration::from_secs(10);
-const TYPE_CNAME: u64 = 5;
+const TYPE_CNAME: u16 = 5;
+/// `SD_RESOLVED_DNS`: DNS only, so a single-label or `.local` name is never asked to the local network.
+const DNS_ONLY: u64 = 1;
 const READ_TICK: Duration = Duration::from_millis(250);
 
-/// Address and question name of every A and AAAA record in one monitor message.
+/// Every address of one monitor message, under each name that was asked to reach it. When a name is an alias
+/// resolved reports the target as the question and what was asked before in `collectedQuestions`; the name
+/// asked first comes last, so a cache that keeps the newest name shows that one.
 #[must_use]
 pub fn parse_message(bytes: &[u8]) -> Vec<(IpAddr, String)> {
     if bytes.len() > MAX_MESSAGE {
@@ -36,18 +41,24 @@ pub fn parse_message(bytes: &[u8]) -> Vec<(IpAddr, String)> {
         return Vec::new();
     };
     let params = &value["parameters"];
-    let Some(name) = params["question"][0]["name"].as_str() else {
-        return Vec::new();
-    };
-    let Some(answers) = params["answer"].as_array() else {
-        return Vec::new();
-    };
-    answers
+    let mut names: Vec<&str> = Vec::new();
+    for key in ["question", "collectedQuestions"] {
+        let asked = params[key].as_array().into_iter().flatten().rev();
+        for name in asked.filter_map(|question| question["name"].as_str()) {
+            if !names.contains(&name) && names.len() < MAX_ALIASES {
+                names.push(name);
+            }
+        }
+    }
+    let addresses: Vec<IpAddr> = params["answer"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|answer| address_of(&answer["rr"]["address"]))
+        .collect();
+    names
         .iter()
-        .filter_map(|answer| {
-            let address = address_of(&answer["rr"]["address"])?;
-            Some((address, name.to_owned()))
-        })
+        .flat_map(|name| addresses.iter().map(|a| (*a, (*name).to_owned())))
         .collect()
 }
 
@@ -57,63 +68,117 @@ fn address_of(octets: &Value) -> Option<IpAddr> {
         .iter()
         .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
         .collect::<Option<_>>()?;
+    address_from(&bytes)
+}
+
+fn address_from(bytes: &[u8]) -> Option<IpAddr> {
     match bytes.len() {
-        4 => Some(IpAddr::from(<[u8; 4]>::try_from(bytes.as_slice()).ok()?)),
-        16 => Some(IpAddr::from(<[u8; 16]>::try_from(bytes.as_slice()).ok()?)),
+        4 => Some(IpAddr::from(<[u8; 4]>::try_from(bytes).ok()?)),
+        16 => Some(IpAddr::from(<[u8; 16]>::try_from(bytes).ok()?)),
         _ => None,
     }
 }
 
+/// The part of a `DumpCache` reply calistod reads. Typed, because a generic value of the largest dump would
+/// take most of the unit's `MemoryMax`.
+#[derive(Deserialize)]
+struct DumpReply {
+    parameters: Dump,
+}
+
+#[derive(Deserialize)]
+struct Dump {
+    dump: Vec<Scope>,
+}
+
+#[derive(Deserialize)]
+struct Scope {
+    protocol: String,
+    #[serde(default)]
+    cache: Vec<CacheEntry>,
+}
+
+#[derive(Deserialize)]
+struct CacheEntry {
+    #[serde(default)]
+    rrs: Option<Vec<RecordHolder>>,
+}
+
+#[derive(Deserialize)]
+struct RecordHolder {
+    #[serde(default)]
+    rr: Option<Record>,
+}
+
+#[derive(Deserialize)]
+struct Record {
+    key: RecordKey,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    address: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+struct RecordKey {
+    #[serde(rename = "type")]
+    kind: u16,
+    name: String,
+}
+
 /// The reply to `DumpCache`: every address the DNS scopes hold, under its own name and under each alias
-/// that leads to it, because the monitor names an answer by its question. Multicast scopes are left out:
-/// any host of the local network can fill them.
-#[must_use]
-pub fn parse_dump(bytes: &[u8]) -> Vec<(IpAddr, String)> {
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
-        return Vec::new();
-    };
-    let Some(scopes) = value["parameters"]["dump"].as_array() else {
-        return Vec::new();
-    };
-    let mut addresses: HashMap<&str, Vec<IpAddr>> = HashMap::new();
-    let mut aliases: HashMap<&str, &str> = HashMap::new();
-    for record in scopes
-        .iter()
-        .filter(|scope| scope["protocol"] == "dns")
-        .filter_map(|scope| scope["cache"].as_array())
+/// that leads to it, the alias asked first last. Multicast scopes are left out: any host of the local
+/// network can fill them.
+///
+/// # Errors
+/// The reply is an error or has another shape.
+pub fn parse_dump(bytes: &[u8]) -> io::Result<Vec<(IpAddr, String)>> {
+    let reply: DumpReply = serde_json::from_slice(bytes)?;
+    let mut addresses: HashMap<String, Vec<IpAddr>> = HashMap::new();
+    let mut aliases: HashMap<String, String> = HashMap::new();
+    for record in reply
+        .parameters
+        .dump
+        .into_iter()
+        .filter(|scope| scope.protocol == "dns")
+        .flat_map(|scope| scope.cache)
+        .filter_map(|entry| entry.rrs)
         .flatten()
-        .filter_map(|entry| entry["rrs"].as_array())
-        .flatten()
-        .map(|rr| &rr["rr"])
+        .filter_map(|holder| holder.rr)
     {
-        let Some(name) = record["key"]["name"].as_str() else {
-            continue;
-        };
-        if let Some(address) = address_of(&record["address"]) {
+        let name = record.key.name.to_ascii_lowercase();
+        if let Some(address) = record.address.as_deref().and_then(address_from) {
             addresses.entry(name).or_default().push(address);
-        } else if record["key"]["type"].as_u64() == Some(TYPE_CNAME)
-            && let Some(target) = record["name"].as_str()
+        } else if record.key.kind == TYPE_CNAME
+            && let Some(target) = record.name
         {
-            aliases.insert(name, target);
+            aliases.insert(name, target.to_ascii_lowercase());
         }
     }
-    let mut pairs = Vec::new();
-    for name in addresses.keys().chain(aliases.keys()) {
-        let mut at = *name;
-        for _ in 0..MAX_ALIASES {
-            match aliases.get(at) {
-                Some(target) => at = target,
-                None => break,
+    // (aliases followed, name, where the chain ends)
+    let mut chains: Vec<(usize, &str, &str)> = addresses
+        .keys()
+        .chain(aliases.keys())
+        .map(|name| {
+            let (mut steps, mut at) = (0, name);
+            while steps < MAX_ALIASES
+                && let Some(target) = aliases.get(at)
+            {
+                at = target;
+                steps += 1;
             }
-        }
-        for address in addresses.get(at).into_iter().flatten() {
-            if pairs.len() >= MAX_DUMP_PAIRS {
-                return pairs;
-            }
-            pairs.push((*address, (*name).to_owned()));
-        }
-    }
-    pairs
+            (steps, name.as_str(), at.as_str())
+        })
+        .collect();
+    chains.sort_unstable();
+    Ok(chains
+        .iter()
+        .flat_map(|(_, name, end)| {
+            let found = addresses.get(*end).into_iter().flatten();
+            found.map(|address| (*address, (*name).to_owned()))
+        })
+        .take(MAX_DUMP_PAIRS)
+        .collect())
 }
 
 /// The reply to `ResolveHostname` for `name`.
@@ -165,9 +230,9 @@ fn call(path: &Path, request: &[u8], max: usize, wait: Duration) -> io::Result<V
 /// What resolved holds in its cache now, from the monitor socket; no query leaves the machine.
 ///
 /// # Errors
-/// The socket is missing, or the reply is late or too large.
+/// The socket is missing, or the reply is late, too large or an error.
 pub fn cached(monitor: &Path) -> io::Result<Vec<(IpAddr, String)>> {
-    call(monitor, DUMP_CACHE, MAX_DUMP, DUMP_WAIT).map(|reply| parse_dump(&reply))
+    call(monitor, DUMP_CACHE, MAX_DUMP, DUMP_WAIT).and_then(|reply| parse_dump(&reply))
 }
 
 /// Asks resolved for the addresses of `name`; it answers from its cache or asks the system's DNS server.
@@ -177,7 +242,7 @@ pub fn cached(monitor: &Path) -> io::Result<Vec<(IpAddr, String)>> {
 pub fn lookup(resolve: &Path, name: &str) -> io::Result<Vec<(IpAddr, String)>> {
     let mut request = serde_json::to_vec(&serde_json::json!({
         "method": "io.systemd.Resolve.ResolveHostname",
-        "parameters": { "name": name },
+        "parameters": { "name": name, "flags": DNS_ONLY },
     }))?;
     request.push(0);
     call(resolve, &request, MAX_MESSAGE, LOOKUP_WAIT).map(|reply| parse_lookup(&reply, name))
@@ -295,18 +360,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_alias_answer_carries_the_name_asked_first_last() {
+        let pairs = parse_message(
+            br#"{"parameters":{"state":"success","question":[{"class":1,"type":1,"name":"edge.example.net"}],"collectedQuestions":[{"class":1,"type":1,"name":"www.example.org"},{"class":1,"type":1,"name":"mid.example.net"}],"answer":[{"rr":{"key":{"class":1,"type":1,"name":"edge.example.net"},"address":[1,2,3,4]}}]}}"#,
+        );
+        let names: Vec<&str> = pairs.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["edge.example.net", "mid.example.net", "www.example.org"]
+        );
+    }
+
     const DUMP: &str = r#"{"parameters":{"dump":[
         {"protocol":"mdns","ifindex":2,"cache":[{"key":{"class":1,"type":1,"name":"example.org"},"rrs":[{"rr":{"key":{"class":1,"type":1,"name":"example.org"},"address":[6,6,6,6]},"raw":"x"}],"until":1}]},
         {"protocol":"dns","ifindex":2,"cache":[
-            {"key":{"class":1,"type":5,"name":"www.example.org"},"rrs":[{"rr":{"key":{"class":1,"type":5,"name":"www.example.org"},"name":"edge.example.net"},"raw":"x"}],"until":1},
+            {"key":{"class":1,"type":5,"name":"www.example.org"},"rrs":[{"rr":{"key":{"class":1,"type":5,"name":"WWW.example.org"},"name":"Edge.example.net"},"raw":"x"}],"until":1},
             {"key":{"class":1,"type":5,"name":"loop.example"},"rrs":[{"rr":{"key":{"class":1,"type":5,"name":"loop.example"},"name":"loop.example"},"raw":"x"}],"until":1},
             {"key":{"class":1,"type":28,"name":"none.example"},"type":"nodata","until":1},
             {"key":{"class":1,"type":1,"name":"edge.example.net"},"rrs":[{"rr":{"key":{"class":1,"type":1,"name":"edge.example.net"},"address":[1,2,3,4]},"raw":"x"}],"until":1}]}]}}"#;
 
     #[test]
     fn a_dump_names_an_address_by_every_alias_and_leaves_multicast_out() {
-        let mut pairs = parse_dump(DUMP.as_bytes());
-        pairs.sort();
+        let pairs = parse_dump(DUMP.as_bytes()).unwrap();
         let address: IpAddr = "1.2.3.4".parse().unwrap();
         assert_eq!(
             pairs,
@@ -316,9 +392,9 @@ mod tests {
             ]
         );
         assert!(
-            parse_dump(br#"{"error":"io.systemd.InteractiveAuthenticationRequired"}"#).is_empty()
+            parse_dump(br#"{"error":"io.systemd.InteractiveAuthenticationRequired"}"#).is_err()
         );
-        assert!(parse_dump(b"not json").is_empty());
+        assert!(parse_dump(b"not json").is_err());
     }
 
     /// Answers one call with `reply` in small writes and returns what was asked.
@@ -364,6 +440,7 @@ mod tests {
         let asked: Value = serde_json::from_slice(&served.join().unwrap()).unwrap();
         assert_eq!(asked["method"], "io.systemd.Resolve.ResolveHostname");
         assert_eq!(asked["parameters"]["name"], "example.org");
+        assert_eq!(asked["parameters"]["flags"], 1);
     }
 
     #[test]

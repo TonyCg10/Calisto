@@ -993,7 +993,7 @@ pub const NET_IF_WRONG: &str =
     "Si algo va mal: sudo systemctl stop calistod quita todos los bloqueos al momento.";
 pub const NET_PENDING_MARK: &str = "sin confirmar";
 /// A name rule whose address sets are empty.
-pub const NET_IDLE_MARK: &str = "todavía no corta nada";
+pub const NET_IDLE_MARK: &str = "todavía no corta nada: Calisto busca sus direcciones";
 pub const NET_HITS_HEADER: &str = "intentos hoy";
 pub const NET_UNDONE_HEADER: &str = "Deshechos hace poco:";
 pub const NET_WHOLE_NETWORK: &str = "toda su red";

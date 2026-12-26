@@ -142,7 +142,7 @@ The design keeps those two apart.
 |---|---|---|
 | `calistod` | A flaw there is a flaw with root's capabilities | Three capabilities (`CAP_BPF`, `CAP_PERFMON`, `CAP_NET_ADMIN`), `NoNewPrivileges`, a read-only system, no home access, a system-call filter, `AF_UNIX` and `AF_NETLINK` only, no internet socket, no child process; it writes only `/var/lib/calisto` and parses kernel records, netlink acknowledgements and resolved's messages, all bounded. Its netlink messages are written by hand and checked byte for byte against `nft`'s |
 | System socket | A local process sends malformed or oversized requests | One line per connection, 64 KiB bound, a 10 s read deadline, strict schema with unknown fields refused, at most 8 connections per uid and 32 in all, every request authorised |
-| systemd-resolved's monitor | Root reads a stream another service writes; a hostile answer names a host | Messages over 64 KiB are skipped, and a cache dump over 4 MiB or a lookup reply over 64 KiB is refused whole; multicast answers in the dump are ignored; a name is kept only if it is a hostname (253 bytes, letters, digits, `_` and `-`); the stream is data for display and decides nothing |
+| systemd-resolved's monitor | Root reads a stream another service writes; a hostile answer names a host | Messages over 64 KiB are skipped, and a cache dump over 4 MiB or a lookup reply over 64 KiB is refused whole; multicast answers in the dump are ignored; a name is kept only if it is a hostname (253 bytes, letters, digits, `_` and `-`); an answer decides one thing, which addresses a name rule cuts: whoever controls a blocked name can make its rule cut other addresses, for that application only and at most 4096 |
 | polkit subject | A racing process borrows another's identity | The subject comes from the socket's pidfd, never from a bare pid |
 | eBPF programs | A flaw affects the kernel | The verifier bounds them; they only observe until F7; their links die with the process |
 | Process names in events | A process names itself to mislead | Identity comes from the cgroup and the executable, never from the command name alone; the views label which rule matched |
@@ -196,5 +196,5 @@ A change that breaks one of these is a defect, whatever its purpose.
 8. Every change records its inverse before it runs, and `calisto undo` and
    `calisto panic` work without the services.
 9. Calisto deletes no file of the user.
-10. Calisto makes no outbound request beyond the four in DESIGN.md and sends
+10. Calisto makes no outbound request beyond the five in DESIGN.md and sends
     nothing beyond what that table lists.

@@ -16,7 +16,8 @@ const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 /// The start of the action key; a random part follows, new for each notice.
 pub const UNPROFILED: &str = "unprofiled";
-pub const BARITA: &str = "barita";
+/// The key the shell opens Barita on, as in `calisto-session`'s notices.
+pub const BARITA: &str = "view";
 
 /// Shows the notice and waits for an answer. No server, or no answer in [`WAIT`]: [`Choice::Dismissed`].
 #[must_use]

@@ -79,7 +79,7 @@ and what it writes.
 - **Every block is undone from a terminal**, with `calisto undo`, with
   `calisto panic`, or with the plain system commands the documents list. Both
   commands work with the services stopped.
-- **Nothing leaves the machine.** No telemetry. The four outbound requests it
+- **Nothing leaves the machine.** No telemetry. The five outbound requests it
   can make are listed in [DESIGN.md](DESIGN.md) and each has a switch.
 - **It states its limits.** [THREAT_MODEL.md](THREAT_MODEL.md) lists what
   Calisto does not protect against.

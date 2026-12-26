@@ -42,7 +42,7 @@ Read when the trigger applies, before acting on that matter:
   disables, masks or blocks an entry of it.
 - Network rules live in the nftables table `inet calisto` and nowhere else.
   Its base chains keep policy `accept`.
-- No telemetry and no outbound request beyond the four in DESIGN.md.
+- No telemetry and no outbound request beyond the five in DESIGN.md.
 - Rules that judge a package or a connection are explicit and explainable:
   each warning names the rule and the evidence. No learned or opaque scoring.
 - Calisto does not repeat its neighbours: no package manager (paru), no

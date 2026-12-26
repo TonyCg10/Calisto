@@ -252,6 +252,7 @@ impl Enforcer {
         }
         self.elements.clear();
         self.addrs.clear();
+        self.asks.clear();
         self.dirty = true;
     }
 
@@ -347,6 +348,7 @@ impl Enforcer {
         self.rules.retain(|r| r.id != id);
         self.hits.remove(&id);
         self.addrs.remove(&id);
+        self.asks.remove(&id);
         let applied = if self.enforcing() {
             self.apply_app(&rule.app)
         } else {
@@ -434,6 +436,7 @@ impl Enforcer {
                 self.rules.retain(|r| r.id != id);
                 self.hits.remove(&id);
                 self.addrs.remove(&id);
+                self.asks.remove(&id);
                 if let Some(app) = app
                     && let Err(e) = self.apply_app(&app)
                 {

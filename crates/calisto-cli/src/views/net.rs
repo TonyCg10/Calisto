@@ -240,15 +240,16 @@ pub fn render_net(entries: &[NetRulesEntry], options: &RenderOptions) -> String 
         if rule.state == calisto_proto::RuleState::Pending || pending.contains(&rule.id.as_str()) {
             left = format!("{left}  ({})", copy::NET_PENDING_MARK);
         }
-        if rule.addresses == 0 && matches!(rule.dest, Some(RuleDest::Name(_))) {
-            left = format!("{left}  ({})", copy::NET_IDLE_MARK);
-        }
         let hits = rule.hits_today.unwrap_or(rule.hits).to_string();
         let left = truncate(&left, width.saturating_sub(hits.len() + 2).max(10));
         let pad = width
             .saturating_sub(left.chars().count() + hits.len())
             .max(1);
         out.push(format!("{left}{}{hits}", " ".repeat(pad)));
+        // Its own line: beside a long destination it would be the part cut off.
+        if rule.addresses == 0 && matches!(rule.dest, Some(RuleDest::Name(_))) {
+            out.push(format!("{:ID_WIDTH$}  {}", "", copy::NET_IDLE_MARK));
+        }
     }
     let undone: Vec<String> = entries
         .iter()
@@ -790,12 +791,12 @@ mod tests {
     fn a_name_rule_without_addresses_says_it_cuts_nothing_yet() {
         let rule: NetRulesEntry =
             serde_json::from_str(&RULE.replace(r#""addresses":2"#, r#""addresses":0"#)).unwrap();
-        let text = render_net(&[rule], &options(100));
+        let text = render_net(&[rule], &options(80));
         assert!(
             text.lines()
-                .nth(1)
+                .nth(2)
                 .unwrap()
-                .contains("(todavía no corta nada)")
+                .contains("todavía no corta nada")
         );
     }
 

@@ -174,11 +174,18 @@ fn start_net(options: &Options, disabled: bool) -> Net {
     }
 }
 
-fn resolved_thread(
-    socket: &std::path::Path,
-    names: &mpsc::Sender<Vec<(IpAddr, String)>>,
-    running: &AtomicBool,
-) {
+/// What the two resolved threads send the service.
+enum Learned {
+    /// From the monitor or the cache.
+    Seen(Vec<(IpAddr, String)>),
+    /// The answer to a name a rule asked for.
+    Asked {
+        name: String,
+        pairs: Vec<(IpAddr, String)>,
+    },
+}
+
+fn resolved_thread(socket: &std::path::Path, names: &mpsc::Sender<Learned>, running: &AtomicBool) {
     let mut wait = Duration::from_secs(1);
     while running.load(Ordering::Acquire) {
         if let Ok(mut monitor) = Monitor::connect(socket) {
@@ -187,7 +194,7 @@ fn resolved_thread(
             match resolved::cached(socket) {
                 Ok(pairs) if pairs.is_empty() => {}
                 Ok(pairs) => {
-                    if names.send(pairs).is_err() {
+                    if names.send(Learned::Seen(pairs)).is_err() {
                         return;
                     }
                 }
@@ -197,7 +204,7 @@ fn resolved_thread(
                 match monitor.poll() {
                     Ok(pairs) if pairs.is_empty() => {}
                     Ok(pairs) => {
-                        if names.send(pairs).is_err() {
+                        if names.send(Learned::Seen(pairs)).is_err() {
                             return;
                         }
                     }
@@ -216,19 +223,22 @@ fn resolved_thread(
     }
 }
 
-/// Asks resolved for the names the rules need, one at a time.
+/// Asks resolved for the names the rules need, one at a time. A name without an answer (it does not
+/// resolve, or there is no network yet) is asked again later by its rule.
 fn lookup_thread(
     socket: &std::path::Path,
     asks: &mpsc::Receiver<String>,
-    names: &mpsc::Sender<Vec<(IpAddr, String)>>,
+    names: &mpsc::Sender<Learned>,
 ) {
     while let Ok(name) = asks.recv() {
-        // A name that does not resolve, or no network yet: the rule asks again later.
-        if let Ok(pairs) = resolved::lookup(socket, &name)
-            && !pairs.is_empty()
-            && names.send(pairs).is_err()
-        {
-            return;
+        match resolved::lookup(socket, &name) {
+            Ok(pairs) if pairs.is_empty() => {}
+            Ok(pairs) => {
+                if names.send(Learned::Asked { name, pairs }).is_err() {
+                    return;
+                }
+            }
+            Err(e) => log::warn(&format!("cannot ask resolved for a rule's name: {e}")),
         }
     }
 }
@@ -236,7 +246,7 @@ fn lookup_thread(
 /// The two threads that talk to resolved; `monitor` is its monitor socket.
 fn spawn_resolved(
     monitor: &std::path::Path,
-    names: mpsc::Sender<Vec<(IpAddr, String)>>,
+    names: mpsc::Sender<Learned>,
     asks: mpsc::Receiver<String>,
     running: &Arc<AtomicBool>,
 ) {
@@ -340,8 +350,11 @@ pub fn run(options: &Options) -> i32 {
                 Err(_) => break,
             }
         }
-        while let Ok(pairs) = names_rx.try_recv() {
-            service.add_names(pairs);
+        while let Ok(learned) = names_rx.try_recv() {
+            match learned {
+                Learned::Seen(pairs) => service.add_names(pairs),
+                Learned::Asked { name, pairs } => service.add_asked(&name, pairs),
+            }
         }
         for name in service.names_to_ask(Instant::now()) {
             let _ = asks_tx.try_send(name);
@@ -356,6 +369,39 @@ pub fn run(options: &Options) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake resolved answers a lookup: the thread hands back the name with its address.
+    #[test]
+    fn the_lookup_thread_returns_the_name_it_was_given() {
+        use std::io::{Read, Write};
+        let dir = crate::testutil::TempDir::new("lookup");
+        let socket = dir.path().join(RESOLVE_SOCKET_NAME);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut byte = [1u8; 1];
+            while byte[0] != 0 {
+                stream.read_exact(&mut byte).unwrap();
+            }
+            stream
+                .write_all(b"{\"parameters\":{\"addresses\":[{\"address\":[1,2,3,4]}]}}\0")
+                .unwrap();
+        });
+        let (names, learned) = mpsc::channel();
+        let (asks, asked) = mpsc::channel();
+        asks.send("example.org".to_owned()).unwrap();
+        drop(asks);
+        lookup_thread(&socket, &asked, &names);
+        server.join().unwrap();
+        let Ok(Learned::Asked { name, pairs }) = learned.try_recv() else {
+            panic!("no answer");
+        };
+        assert_eq!(name, "example.org");
+        assert_eq!(
+            pairs,
+            [("1.2.3.4".parse().unwrap(), "example.org".to_owned())]
+        );
+    }
 
     #[test]
     fn flags_parse_and_unknown_ones_are_refused() {

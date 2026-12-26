@@ -731,7 +731,8 @@ application without its profile anyway.
 
 ## 10. Outbound requests
 
-Calisto makes four kinds of request, each with a switch in the configuration:
+Calisto makes five kinds of request. The first four have a switch in the configuration; removing the rule is
+the switch of the last:
 
 | Request | To | Sends |
 |---|---|---|
@@ -739,10 +740,7 @@ Calisto makes four kinds of request, each with a switch in the configuration:
 | AUR metadata | `aur.archlinux.org/rpc/v5/info` | The package base being reviewed, once per gate; paru does the git fetch |
 | AppImage update check | The image's own `zsync` host, `api.github.com` for `gh-releases-zsync`, and GitHub's asset hosts | The control file request, the release query (no token) and the download, only when asked; `[appimage] updates = false` turns it off |
 | Sources of an AUR build | The hosts in the approved `.SRCINFO` | What makepkg sends today |
-
-`calistod` opens no internet socket, but a rule by name makes it ask
-systemd-resolved for that name (section 6), and resolved asks the system's DNS
-server when its cache does not hold it. Removing the rule is the switch.
+| The name of a network rule | The system's DNS server, through systemd-resolved, when its cache does not hold it; `calistod` opens no internet socket | The rule's own name: when the rule is made, at each start, about every 50 minutes while the rule stays, and at most every minute while there is no answer. DNS only, never the local network's LLMNR or mDNS |
 
 ClamAV's signatures come from the system's `freshclam`, which Calisto does
 not start or configure.
@@ -773,7 +771,7 @@ Approved by the author on 2026-12-24.
 | D8 | Name of the Celestina window | Barita (barite, the shielding mineral) | Galena, Obsidiana |
 | D9 | ufw | Stays for inbound; Calisto shows its state | Replacing it |
 | D10 | Language of the command line | Spanish for people, English for `--json`, the protocol and diagnostics | English throughout |
-| D11 | Outbound requests | The four of section 10, each switchable | None proposed |
+| D11 | Outbound requests | The five of section 10, each switchable | None proposed |
 | D12 | Language of the kernel programs | C with CO-RE (`clang -target bpf`, a minimal `vmlinux_min.h`), loaded by aya from Rust | Rust eBPF: it cannot emit field relocations (the language side is a pre-RFC), so bindings fit one kernel and this machine's changes weekly. Checked 2026-12-24 |
 | D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
 | D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |

@@ -238,7 +238,17 @@ impl Service {
         }
     }
 
-    /// The names the network rules need asked now; the answers come back through `add_names`.
+    /// The answer to a name of `names_to_ask`.
+    pub fn add_asked(&mut self, name: &str, pairs: Vec<(std::net::IpAddr, String)>) {
+        if let Some(net) = self.net.as_mut() {
+            net.on_asked(name, &pairs, Instant::now());
+        }
+        for (address, name) in pairs {
+            self.names.insert(address, &name);
+        }
+    }
+
+    /// The names the network rules need asked now; the answers come back through `add_asked`.
     pub fn names_to_ask(&mut self, now: Instant) -> Vec<String> {
         self.net
             .as_mut()
@@ -335,7 +345,7 @@ impl Service {
                 if let Some(net) = self.net.as_mut() {
                     let cached: Vec<(std::net::IpAddr, String)> =
                         self.names.pairs().map(|(a, n)| (a, n.to_owned())).collect();
-                    net.on_remembered(&cached, now);
+                    net.on_answers(&cached, now);
                 }
                 self.publish_net();
                 Message::NetResult { change, rule }
