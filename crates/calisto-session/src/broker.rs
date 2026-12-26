@@ -213,13 +213,15 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
 
 /// Takes from an item what a peer at `version` must not see: the overview's `connections` below
 /// v3, the protected rule's and trigger fields of a `services` item below v5, the F7 fields
-/// (`blocked`, `cut`, `blockable`, `why`) below v6, the overview's `antivirus` below v7 and `profiles` below v8, and
+/// (`blocked`, `cut`, `blockable`, `why`) below v6, the overview's `antivirus` below v7, `profiles` below v8 and
+/// `appimages` below v9, and
 /// the journal items of a kind from v5 on that the peer does not have.
 fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
     let fields: &[&str] = match area {
-        Area::Overview if version < 3 => &["connections", "antivirus", "profiles"],
-        Area::Overview if version < 7 => &["antivirus", "profiles"],
-        Area::Overview if version < 8 => &["profiles"],
+        Area::Overview if version < 3 => &["connections", "antivirus", "profiles", "appimages"],
+        Area::Overview if version < 7 => &["antivirus", "profiles", "appimages"],
+        Area::Overview if version < 8 => &["profiles", "appimages"],
+        Area::Overview if version < 9 => &["appimages"],
         Area::Services if version < 5 => &[
             "protected_by",
             "protected_by_more",
@@ -228,7 +230,7 @@ fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
         ],
         Area::Destinations if version < 6 => &["blocked"],
         Area::Connections if version < 6 => &["cut", "blockable", "why"],
-        Area::Journal if version < 8 => {
+        Area::Journal if version < 9 => {
             items.retain(|item| !has_later_kind(item, version));
             if version < 5 {
                 for item in items.iter_mut() {

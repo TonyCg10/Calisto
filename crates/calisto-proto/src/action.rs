@@ -1,4 +1,4 @@
-//! Actions of protocols v2 to v8 (`act`), their results and effects.
+//! Actions of protocols v2 to v9 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
@@ -64,10 +64,26 @@ pub enum ActionKind {
     ProfileRemove,
     /// Protocol v8.
     Panic,
+    /// Protocol v9.
+    AppimageInstall,
+    /// Protocol v9.
+    AppimageUpdate,
+    /// Protocol v9.
+    AppimageRollback,
+    /// Protocol v9.
+    AppimageRemove,
+    /// Protocol v9.
+    AppimageKeyAccept,
+    /// Protocol v9.
+    AppimageKeyReject,
+    /// Protocol v9.
+    AppimageCancel,
+    /// Protocol v9.
+    AppimageDismiss,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 26] = [
+    pub const ALL: [ActionKind; 34] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -94,6 +110,14 @@ impl ActionKind {
         ActionKind::ProfileBus,
         ActionKind::ProfileRemove,
         ActionKind::Panic,
+        ActionKind::AppimageInstall,
+        ActionKind::AppimageUpdate,
+        ActionKind::AppimageRollback,
+        ActionKind::AppimageRemove,
+        ActionKind::AppimageKeyAccept,
+        ActionKind::AppimageKeyReject,
+        ActionKind::AppimageCancel,
+        ActionKind::AppimageDismiss,
     ];
 
     /// The first protocol version that accepts the kind.
@@ -114,6 +138,14 @@ impl ActionKind {
             | ActionKind::ProfileBus
             | ActionKind::ProfileRemove
             | ActionKind::Panic => 8,
+            ActionKind::AppimageInstall
+            | ActionKind::AppimageUpdate
+            | ActionKind::AppimageRollback
+            | ActionKind::AppimageRemove
+            | ActionKind::AppimageKeyAccept
+            | ActionKind::AppimageKeyReject
+            | ActionKind::AppimageCancel
+            | ActionKind::AppimageDismiss => 9,
             ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
             _ => 2,
         }
@@ -254,6 +286,53 @@ pub enum Action {
     Panic {
         on: bool,
     },
+    /// Protocol v9: `path` is absolute and `sha256` is the digest `appimage_inspect` gave.
+    AppimageInstall {
+        path: String,
+        sha256: String,
+        replace: bool,
+        grants: Grants,
+    },
+    /// Protocol v9.
+    AppimageUpdate {
+        name: String,
+    },
+    /// Protocol v9.
+    AppimageRollback {
+        name: String,
+    },
+    /// Protocol v9.
+    AppimageRemove {
+        name: String,
+    },
+    /// Protocol v9: pins `fingerprint` (null clears the pin) and installs the pending file;
+    /// `typed` must equal `name`.
+    AppimageKeyAccept {
+        name: String,
+        fingerprint: Option<String>,
+        typed: String,
+    },
+    /// Protocol v9: drops the pending file.
+    AppimageKeyReject {
+        name: String,
+    },
+    /// Protocol v9: stops the job before its switch.
+    AppimageCancel {
+        name: String,
+    },
+    /// Protocol v9: forgets `last_failure`.
+    AppimageDismiss {
+        name: String,
+    },
+}
+
+/// The grants an install writes into the new profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grants {
+    pub network: bool,
+    pub dri: bool,
+    pub pulseaudio: bool,
 }
 
 /// The unit-name check of protocol v5: at most 256 bytes of `[A-Za-z0-9:_.\@-]`, ending in
@@ -300,6 +379,29 @@ impl Action {
             Action::ProfileBus { .. } => ActionKind::ProfileBus,
             Action::ProfileRemove { .. } => ActionKind::ProfileRemove,
             Action::Panic { .. } => ActionKind::Panic,
+            Action::AppimageInstall { .. } => ActionKind::AppimageInstall,
+            Action::AppimageUpdate { .. } => ActionKind::AppimageUpdate,
+            Action::AppimageRollback { .. } => ActionKind::AppimageRollback,
+            Action::AppimageRemove { .. } => ActionKind::AppimageRemove,
+            Action::AppimageKeyAccept { .. } => ActionKind::AppimageKeyAccept,
+            Action::AppimageKeyReject { .. } => ActionKind::AppimageKeyReject,
+            Action::AppimageCancel { .. } => ActionKind::AppimageCancel,
+            Action::AppimageDismiss { .. } => ActionKind::AppimageDismiss,
+        }
+    }
+
+    /// The AppImage an action addresses, when it addresses one by name.
+    #[must_use]
+    pub fn appimage_name(&self) -> Option<&str> {
+        match self {
+            Action::AppimageUpdate { name }
+            | Action::AppimageRollback { name }
+            | Action::AppimageRemove { name }
+            | Action::AppimageKeyAccept { name, .. }
+            | Action::AppimageKeyReject { name }
+            | Action::AppimageCancel { name }
+            | Action::AppimageDismiss { name } => Some(name),
+            _ => None,
         }
     }
 
@@ -326,6 +428,8 @@ pub enum ResultStatus {
     Denied,
     NoAgent,
     Failed,
+    /// Protocol v9: a long job was started; see `ActionResult::job`.
+    Accepted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +463,28 @@ pub enum Reason {
     NotOffered,
     /// Protocol v8: the profile or its launcher file already exists.
     Exists,
+    /// Protocol v9: the file is not an AppImage.
+    NotAppimage,
+    /// Protocol v9: a type 1 image.
+    Type1,
+    /// Protocol v9: built for another machine.
+    WrongArch,
+    /// Protocol v9: the payload cannot be read safely.
+    PayloadUnsupported,
+    /// Protocol v9: the signature does not verify.
+    BadSignature,
+    /// Protocol v9: the signing key changed or vanished.
+    ReviewNeeded,
+    /// Protocol v9: the antivirus found something.
+    Detected,
+    /// Protocol v9: there is nothing to update to.
+    NoUpdate,
+    /// Protocol v9: the download failed.
+    DownloadFailed,
+    /// Protocol v9: the download or the new image is not what was announced.
+    Mismatch,
+    /// Protocol v9: an AppImage profile is removed as an AppImage.
+    Appimage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,6 +607,24 @@ pub enum Effect {
         before: bool,
         after: bool,
     },
+    /// Protocol v9: the versions an AppImage holds (`null` = not installed).
+    Appimage {
+        name: String,
+        before: Option<AppimageVersions>,
+        after: Option<AppimageVersions>,
+    },
+    /// Protocol v9: a file moved to the trash.
+    Trash {
+        path: String,
+        trashed_as: String,
+    },
+}
+
+/// The current and previous version of an installed AppImage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppimageVersions {
+    pub current: Option<String>,
+    pub previous: Option<String>,
 }
 
 /// The answer to `act` and `undo`.
@@ -496,6 +640,9 @@ pub struct ActionResult {
     /// Protocol v5, with reason `protected`: the protected entries the rule reaches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_by: Vec<String>,
+    /// Protocol v9, with status `accepted`: the name of the AppImage job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 
 impl ActionResult {
@@ -510,6 +657,7 @@ impl ActionResult {
             warnings: Vec::new(),
             effects: Vec::new(),
             protected_by: Vec::new(),
+            job: None,
         }
     }
 }

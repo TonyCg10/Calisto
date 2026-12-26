@@ -1,0 +1,5 @@
+{"version":9,"request":{"type":"appimage_check","name":null}}
+{"version":9,"request":{"type":"appimage_check","name":"krita"}}
+{"version":9,"message":{"type":"checked","results":[{"name":"krita","available":"5.2.10","error":null},{"name":"obsidian","available":null,"error":"download_failed"}]}}
+{"version":9,"message":{"type":"checked","results":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"disabled","warnings":[],"effects":[]}}

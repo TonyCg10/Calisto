@@ -1,0 +1,12 @@
+{"version":9,"request":{"type":"appimage_inspect","path":"/home/u/Descargas/krita-5.2.10-x86_64.AppImage"}}
+{"version":9,"message":{"type":"inspected","name":"krita","display":"Krita","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":"5.2.10","file_bytes":206000000,"tree_bytes_estimate":433000000,"signature":{"state":"signed","fingerprint":"7A1D0C3E9B5F4A2D8E6C1B0F3A5D7C9E2B4FA9B4","uid":"Krita (AppImage signing key)","pin":"same"},"update":{"kind":"zsync","line":"zsync|https://download.kde.org/krita.zsync","where":"download.kde.org"},"electron":false,"x11":null,"proposals":[{"key":"dri","why":"usr/lib/libGL.so.1"},{"key":"pulseaudio","why":"usr/lib/libpulse.so.0"}],"exists":{"version":"5.2.9","relation":"newer"}}}
+{"version":9,"message":{"type":"inspected","name":"obsidian","display":"Obsidian","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":null,"file_bytes":206000000,"tree_bytes_estimate":433000000,"signature":{"state":"unsigned","fingerprint":null,"uid":null,"pin":"none"},"update":{"kind":"none","line":null,"where":null},"electron":true,"x11":"loads_x11_only","proposals":[{"key":"network","why":"Electron"}],"exists":null}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"not_appimage","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"type1","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"wrong_arch","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"payload_unsupported","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"too_large","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"bad_signature","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"x11_required","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"shell_exec","warnings":[],"effects":[]}}
+{"version":9,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"flatpak_id","warnings":[],"effects":[]}}

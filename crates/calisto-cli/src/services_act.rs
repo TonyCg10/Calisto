@@ -256,7 +256,8 @@ pub fn result_text(act: &ServiceAct, batch: &Batch, result: &ActionResult) -> St
             lines.extend(commands(batch));
             with_leftover(lines.join("\n"), result)
         }
-        ResultStatus::Failed => match &result.undo_id {
+        // A unit action is never `accepted`: that status is for AppImage jobs.
+        ResultStatus::Accepted | ResultStatus::Failed => match &result.undo_id {
             Some(_) => with_leftover(copy::failed_partly(result.reason), result),
             None => copy::failed(result.reason),
         },

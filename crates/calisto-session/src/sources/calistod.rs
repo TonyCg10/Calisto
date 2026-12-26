@@ -442,7 +442,9 @@ impl Mirror {
             Message::Hello(_)
             | Message::Result(_)
             | Message::NetResult { .. }
-            | Message::FoundFolders { .. } => {
+            | Message::FoundFolders { .. }
+            | Message::Inspected(_)
+            | Message::Checked { .. } => {
                 return Applied::Nothing;
             }
         };
