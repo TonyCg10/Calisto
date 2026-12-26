@@ -19,7 +19,7 @@ F0 Documents (done)
           -> F6 First actions                  0.6
       -> F4 calistod: see the network          0.4
           -> F7 Block the network              0.7
-      -> F5-A Run isolated                     0.5
+      -> F5-A Run isolated                     0.9
           -> F5-B AppImage, on top of A
           -> F9 Mark isolated windows (niri fork)
       -> F8 Antivirus                          0.8
@@ -189,7 +189,7 @@ attribution.
   the resolved name.
 - The security review of this phase runs three rounds.
 
-## F5-A: Run isolated (0.5)
+## F5-A: Run isolated (0.9)
 
 **Status:** built on branch `f5-isolate`, not merged. Design, plan and evidence:
 `docs/superpowers/specs/2026-12-25-f5-isolate-design.md`, `docs/superpowers/plans/2026-12-25-f5a-calisto-0.5.md`,
@@ -207,7 +207,7 @@ portals, and `calisto panic` starts every application unprofiled again.
 - `calisto-run`, the profile model, launcher entries, the security-context
   connection, file arguments through the document portal.
 - Areas `profiles` and `profile_candidates` and their actions, `calisto
-  perfil …`, `calisto panic`; protocol version 4 for now.
+  perfil …`, `calisto panic`; protocol version 8.
 - The profile editor in Barita, sharing the Flatpak screen's categories.
 
 ### Out

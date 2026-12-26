@@ -90,7 +90,7 @@ pub trait PortalStore {
     fn known(&self) -> Option<&dyn KnownStore> {
         None
     }
-    /// The planner of the v4 profile and panic actions, when this service serves them.
+    /// The planner of the v8 profile and panic actions, when this service serves them.
     fn profiles(&self) -> Option<&dyn ProfilePlanner> {
         None
     }

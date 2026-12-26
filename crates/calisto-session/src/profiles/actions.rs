@@ -15,7 +15,7 @@ use super::candidates::{exec_words, is_visible_app, system_entries, system_entry
 use super::{MAX_PROFILES, MAX_SCANNED, ProfileEnv, name_of_entry, read_text, scan_hiders};
 use crate::desktop::main_group;
 
-/// Plans the v4 actions against the session's directories.
+/// Plans the v8 actions against the session's directories.
 pub(crate) struct SessionPlanner<'a> {
     pub(crate) env: &'a ProfileEnv,
 }

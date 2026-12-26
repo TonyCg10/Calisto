@@ -1,4 +1,4 @@
-//! The areas of protocols v1 to v4 and their wire names.
+//! The areas of protocols v1 to v8 and their wire names.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,9 +21,9 @@ pub enum Area {
     Connections,
     /// Protocol v3.
     Destinations,
-    /// Protocol v4.
+    /// Protocol v8.
     Profiles,
-    /// Protocol v4.
+    /// Protocol v8.
     ProfileCandidates,
 }
 
@@ -69,7 +69,7 @@ impl Area {
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
-            Area::Profiles | Area::ProfileCandidates => 4,
+            Area::Profiles | Area::ProfileCandidates => 8,
             Area::Connections | Area::Destinations => 3,
             Area::Flatpak | Area::Journal => 2,
             _ => 1,
@@ -109,8 +109,8 @@ mod tests {
         assert_eq!(Area::Journal.min_version(), 2);
         assert_eq!(Area::Connections.min_version(), 3);
         assert_eq!(Area::Destinations.min_version(), 3);
-        assert_eq!(Area::Profiles.min_version(), 4);
-        assert_eq!(Area::ProfileCandidates.min_version(), 4);
+        assert_eq!(Area::Profiles.min_version(), 8);
+        assert_eq!(Area::ProfileCandidates.min_version(), 8);
         assert_eq!(Area::Reviews.min_version(), 1);
     }
 }

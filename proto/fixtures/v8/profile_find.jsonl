@@ -1,0 +1,3 @@
+{"version":8,"request":{"type":"profile_find","name":"mpv"}}
+{"version":8,"message":{"type":"found_folders","folders":[{"path":"/home/u/.config/mpv","why":"name matches the entry name in ~/.config"},{"path":"/home/u/.cache/mpv","why":"name matches the binary name in ~/.cache"}]}}
+{"version":8,"message":{"type":"found_folders","folders":[]}}

@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v4: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v8: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -44,8 +44,8 @@ pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4];
-pub const LATEST_VERSION: u32 = 4;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+pub const LATEST_VERSION: u32 = 8;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Keys in one `destination_ack`.
@@ -82,7 +82,7 @@ mod fixture_tests {
     }
 
     fn fixture_dir_v4() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v4")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v8")
     }
 
     fn typed_round_trip(area: Area, item: &Value) {
@@ -151,18 +151,18 @@ mod fixture_tests {
         assert!(Area::for_version(3).contains(&Area::Connections));
         assert!(!Area::for_version(3).contains(&Area::Profiles));
         assert!(!Area::for_version(3).contains(&Area::ProfileCandidates));
-        assert!(Area::for_version(4).contains(&Area::ProfileCandidates));
+        assert!(Area::for_version(8).contains(&Area::ProfileCandidates));
         assert_eq!(
             ActionKind::ALL
                 .iter()
-                .filter(|k| k.min_version() == 4)
+                .filter(|k| k.min_version() == 8)
                 .count(),
             7
         );
     }
 
     fn v4_line(request: &str) -> String {
-        format!(r#"{{"version":4,"request":{request}}}"#)
+        format!(r#"{{"version":8,"request":{request}}}"#)
     }
 
     fn act_line(version: u32, action: &str) -> String {
@@ -190,7 +190,7 @@ mod fixture_tests {
                 "{action}"
             );
             assert!(
-                decode_request(act_line(4, action).as_bytes()).is_ok(),
+                decode_request(act_line(8, action).as_bytes()).is_ok(),
                 "{action}"
             );
         }
@@ -236,7 +236,7 @@ mod fixture_tests {
                 format!(r#"{{"kind":"profile_remove","name":"{name}"}}"#),
             ] {
                 assert_eq!(
-                    decode_request(act_line(4, &action).as_bytes())
+                    decode_request(act_line(8, &action).as_bytes())
                         .unwrap_err()
                         .code,
                     ErrorCode::InvalidRequest,
@@ -263,7 +263,7 @@ mod fixture_tests {
             r#"{"kind":"panic","on":true,"extra":1}"#,
         ] {
             assert_eq!(
-                decode_request(act_line(4, action).as_bytes())
+                decode_request(act_line(8, action).as_bytes())
                     .unwrap_err()
                     .code,
                 ErrorCode::InvalidRequest,

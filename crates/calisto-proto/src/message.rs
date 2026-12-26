@@ -90,7 +90,7 @@ pub enum Message {
     },
     /// Protocol v2: the answer to `act` and `undo`.
     Result(ActionResult),
-    /// Protocol v4: the answer to `profile_find`.
+    /// Protocol v8: the answer to `profile_find`.
     FoundFolders {
         folders: Vec<FoundFolder>,
     },

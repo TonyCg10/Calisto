@@ -72,7 +72,7 @@ impl From<(ResultStatus, Reason)> for PlanFail {
     }
 }
 
-/// Plans the v4 profile and panic actions. Only the session service has one; a service without it refuses them.
+/// Plans the v8 profile and panic actions. Only the session service has one; a service without it refuses them.
 pub trait ProfilePlanner {
     /// Reads and writes through `files`, so the actions of one batch see each other's changes.
     ///

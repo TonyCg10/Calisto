@@ -1,0 +1,12 @@
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_create","entry":"mpv.desktop"}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_set","name":"mpv","key":"network","value":true}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_set","name":"mpv","key":"look","value":false}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_path","name":"mpv","path":"xdg-videos","mode":"ro"}]}}
+{"version":8,"request":{"type":"act","dry_run":true,"actions":[{"kind":"profile_path","name":"mpv","path":"~/Música","mode":null}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_portal","name":"mpv","portal":"screencast","on":true}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_portal","name":"mpv","portal":"open-uri","on":false}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_bus","name":"mpv","bus_name":"org.mpris.MediaPlayer2.mpv","policy":"own"}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_bus","name":"mpv","bus_name":"org.example.Talk","policy":null}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_remove","name":"mpv"}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"panic","on":true}]}}
+{"version":8,"request":{"type":"act","dry_run":false,"actions":[{"kind":"panic","on":false},{"kind":"profile_remove","name":"foot"}]}}

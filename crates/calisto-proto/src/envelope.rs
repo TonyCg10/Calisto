@@ -33,7 +33,7 @@ pub enum Request {
     Undo {
         id: String,
     },
-    /// Protocol v4: folders an application of that name keeps; changes nothing.
+    /// Protocol v8: folders an application of that name keeps; changes nothing.
     ProfileFind {
         name: String,
     },
@@ -201,8 +201,8 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             Request::Undo { id }
         }
         RawRequest::ProfileFind { name } => {
-            if version < 4 {
-                return Err(invalid("profile_find needs protocol version 4"));
+            if version < 8 {
+                return Err(invalid("profile_find needs protocol version 8"));
             }
             if !is_valid_profile_name(&name) {
                 return Err(invalid("profile name must match [a-z0-9][a-z0-9-]{0,62}"));
@@ -233,7 +233,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]

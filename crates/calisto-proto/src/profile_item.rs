@@ -1,4 +1,4 @@
-//! The `profiles` and `profile_candidates` areas (protocol v4) and the words their actions share.
+//! The `profiles` and `profile_candidates` areas (protocol v8) and the words their actions share.
 
 use serde::{Deserialize, Serialize};
 

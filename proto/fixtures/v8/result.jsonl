@@ -1,0 +1,10 @@
+{"version":8,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000060","warnings":[],"effects":[{"target":"profile","name":"mpv","path":"/home/u/.config/calisto/profiles/mpv.toml","before":null,"after":"format = 1\nid = \"org.calisto.run.mpv\"\n"},{"target":"desktop_entry","path":"/home/u/.local/share/applications/org.calisto.run.mpv.desktop","before":null,"after":"[Desktop Entry]\nName=mpv\nExec=calisto-run mpv -- /usr/bin/mpv %U\n"},{"target":"desktop_entry","path":"/home/u/.local/share/applications/mpv.desktop","before":"[Desktop Entry]\nName=mpv\n","after":"[Desktop Entry]\nHidden=true\nX-Calisto-Hides=org.calisto.run.mpv\n"}]}}
+{"version":8,"message":{"type":"result","status":"applied","dry_run":true,"undo_id":null,"warnings":[],"effects":[{"target":"panic","before":false,"after":true}]}}
+{"version":8,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000061","warnings":[],"effects":[{"target":"panic","before":true,"after":false}]}}
+{"version":8,"message":{"type":"result","status":"already","dry_run":false,"undo_id":null,"warnings":[],"effects":[]}}
+{"version":8,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"x11_required","warnings":[],"effects":[]}}
+{"version":8,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"shell_exec","warnings":[],"effects":[]}}
+{"version":8,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"flatpak_id","warnings":[],"effects":[]}}
+{"version":8,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"forbidden_path","warnings":[],"effects":[]}}
+{"version":8,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"not_offered","warnings":[],"effects":[]}}
+{"version":8,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"exists","warnings":[],"effects":[]}}

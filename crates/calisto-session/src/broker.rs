@@ -210,9 +210,9 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
     app.filter(|_| area == Area::Destinations)
 }
 
-/// Takes from an overview what a peer at `version` must not see: `connections` below 3, `profiles` below 4.
+/// Takes from an overview what a peer at `version` must not see: `connections` below 3, `profiles` below 8.
 fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    if version >= 4 || area != Area::Overview {
+    if version >= 8 || area != Area::Overview {
         return;
     }
     for item in items {
@@ -280,7 +280,7 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            if version < 4 && *area == Area::Overview {
+            if version < 8 && *area == Area::Overview {
                 for change in &mut changes {
                     if let Change::Upsert { item, .. } = change
                         && let Some(object) = item.as_object_mut()
@@ -1054,9 +1054,12 @@ mod tests {
     #[test]
     fn the_overview_loses_what_the_peer_version_does_not_know() {
         let item = serde_json::json!({"key": "overview", "connections": null, "profiles": null});
-        for (version, connections, profiles) in
-            [(2, false, false), (3, true, false), (4, true, true)]
-        {
+        for (version, connections, profiles) in [
+            (2, false, false),
+            (3, true, false),
+            (7, true, false),
+            (8, true, true),
+        ] {
             let mut items = vec![item.clone()];
             super::strip_overview(version, Area::Overview, &mut items);
             assert_eq!(

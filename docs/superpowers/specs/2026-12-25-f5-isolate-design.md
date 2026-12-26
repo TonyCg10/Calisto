@@ -1,5 +1,7 @@
 # F5 design, delivery A: run isolated (Calisto 0.5) and Barita's profile editor
 
+> Landed as Calisto 0.9 and protocol v8 (F6, F7 and F8 merged first); 0.5 and v4 below are the numbers planned.
+
 Status: approved by the author, 2026-12-25 (preview approved the same day with P1–P4 as recommended; M1–M6 accepted with the document). Implements ROADMAP F5 minus the AppImage half, DESIGN.md 6.3, 7, 8, 9.
 Spike: `CODIGO/docs/estudios/2026-12-24-calisto-f5-portales-spike.md` (D7, option B). Look:
 `CODIGO/docs/planes/2026-12-25-calisto-f5-preview-artefactos/index.html` (server `calisto-f5-preview`, port 8819).

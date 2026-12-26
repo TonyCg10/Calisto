@@ -386,12 +386,12 @@ mod tests {
         )
         .expect("service");
 
-        let Message::Hello(v4) = ask_at(&service, 4, Request::Hello) else {
+        let Message::Hello(v8) = ask_at(&service, 8, Request::Hello) else {
             panic!("hello")
         };
         assert!(
-            v4.areas.contains_key(&Area::Profiles)
-                && v4.areas.contains_key(&Area::ProfileCandidates)
+            v8.areas.contains_key(&Area::Profiles)
+                && v8.areas.contains_key(&Area::ProfileCandidates)
         );
         let Message::Hello(v3) = ask_at(&service, 3, Request::Hello) else {
             panic!("hello")
@@ -401,7 +401,7 @@ mod tests {
         let mut watcher = connect(&service);
         send_at(
             &mut watcher,
-            4,
+            8,
             Request::Subscribe {
                 areas: vec![Area::Profiles, Area::ProfileCandidates],
                 app: None,
@@ -421,7 +421,7 @@ mod tests {
 
         let Message::FoundFolders { folders } = ask_at(
             &service,
-            4,
+            8,
             Request::ProfileFind {
                 name: "mpv".to_owned(),
             },
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(folders.len(), 1);
         let Message::Error(error) = ask_at(
             &service,
-            4,
+            8,
             Request::ProfileFind {
                 name: "nobody".to_owned(),
             },
@@ -442,7 +442,7 @@ mod tests {
 
         let Message::Result(result) = ask_at(
             &service,
-            4,
+            8,
             Request::Act {
                 dry_run: false,
                 actions: vec![Action::ProfileCreate {

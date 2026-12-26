@@ -601,7 +601,7 @@ Approved by the author on 2026-12-24.
 | D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
 | D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |
 | D15 | What the session relays | `listeners` unchanged except display names; `connections` and `destinations` are built in the session from `calistod`'s raw area | Naming applications in `calistod`: it would read desktop files of the home and run `pacman` |
-| D16 | Deliveries of F5 | Two: A runs isolated (0.5), B is AppImage on top of it | One: the AppImage half has no real file to try and doubles the review surface |
+| D16 | Deliveries of F5 | Two: A runs isolated (0.9), B is AppImage on top of it | One: the AppImage half has no real file to try and doubles the review surface |
 | D17 | A new profile | Own empty home; no network, GPU, sound or devices; restricted Wayland; file chooser and notifications | Own home plus guessed folders ticked; templates per kind |
 | D18 | Launcher files | Menu entry `<id>.desktop` plus a hiding `<entry>.desktop`; the person's own entry is kept for undo | One same-name file: the portal's access dialog finds no `<id>.desktop` |
 | D19 | A box that cannot start | Refuse with a one-click «Abrir sin perfil esta vez»; `calisto panic` makes every launcher start unprofiled | Fall back unprofiled on its own; a partial profile |

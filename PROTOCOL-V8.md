@@ -1,4 +1,4 @@
-# Calisto local protocol v4
+# Calisto local protocol v8
 
 **Status: draft.** Version 4 extends [PROTOCOL-V3.md](PROTOCOL-V3.md) and repeats none of it: transport,
 envelope, state messages, errors, actions and the v1 to v3 areas are as there. `calisto-session` speaks 1 to 4;
@@ -7,10 +7,10 @@ envelope, state messages, errors, actions and the v1 to v3 areas are as there. `
 
 ## 1. Negotiation
 
-- A client sends `"version":4` on every request. `hello.supported_versions` of `calisto-session` is `[1,2,3,4]`.
+- A client sends `"version":8` on every request. `hello.supported_versions` of `calisto-session` is `[1,2,3,4,5,6,7,8]`.
   A service answers each request at the version the request used.
-- A peer at 1 to 3 never sees a v4 addition: its `hello` lists no v4 area and no v4 action kind, and `get` or
-  `subscribe` on `profiles` or `profile_candidates`, the request `profile_find` and every v4 action kind are
+- A peer at 1 to 7 never sees a v8 addition: its `hello` lists no v8 area and no v8 action kind, and `get` or
+  `subscribe` on `profiles` or `profile_candidates`, the request `profile_find` and every v8 action kind are
   `invalid_request`. Its `overview` has no `profiles` field.
 
 | Addition | Shape |
@@ -26,7 +26,7 @@ envelope, state messages, errors, actions and the v1 to v3 areas are as there. `
 ## 2. Hello
 
 ```json
-{"version":4,"message":{"type":"hello","service":"calisto-session","calisto_version":"0.5.0","supported_versions":[1,2,3,4],
+{"version":8,"message":{"type":"hello","service":"calisto-session","calisto_version":"0.9.0","supported_versions":[1,2,3,4,5,6,7,8],
  "mode":"manage","areas":{"profiles":{"state":"ready"},"profile_candidates":{"state":"ready"}},
  "actions":["profile_create","profile_set","profile_path","profile_portal","profile_bus","profile_remove","panic"]}}
 ```
@@ -90,14 +90,14 @@ One item per visible system entry that has no profile; key = the entry's file na
 {"key":"overview", "...":"v1 to v3 fields", "profiles":{"count":2,"running":1,"panic":false,"errors":1}}
 ```
 
-`profiles` exists at v4 only and is `null` while its areas are not ready. `panic` is the state of the panic flag.
+`profiles` exists at v8 only and is `null` while its areas are not ready. `panic` is the state of the panic flag.
 `errors` counts profiles with an `error`.
 
 ## 4. Requests
 
 ```json
-{"version":4,"request":{"type":"profile_find","name":"mpv"}}
-{"version":4,"message":{"type":"found_folders","folders":[{"path":"/home/u/.config/mpv","why":"name matches the entry name in ~/.config"}]}}
+{"version":8,"request":{"type":"profile_find","name":"mpv"}}
+{"version":8,"message":{"type":"found_folders","folders":[{"path":"/home/u/.config/mpv","why":"name matches the entry name in ~/.config"}]}}
 ```
 
 `profile_find` lists, without changing anything, the folders under `~/.config`, `~/.local/share`,
@@ -151,6 +151,6 @@ there now, `after` = what Calisto wrote), and nothing is touched.
 
 ## 6. Fixtures
 
-`proto/fixtures/v4/` holds `hello`, `profiles`, `profile_candidates`, `profile_find`, `act`, `result`,
+`proto/fixtures/v8/` holds `hello`, `profiles`, `profile_candidates`, `profile_find`, `act`, `result`,
 `overview` and `errors`, one JSON message or request per line, in the same format as the earlier fixtures.
 Tests parse every line and serialise it back to the same value.

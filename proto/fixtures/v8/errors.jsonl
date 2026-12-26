@@ -1,0 +1,8 @@
+{"version":8,"message":{"type":"error","code":"invalid_request","message":"profile name must match [a-z0-9][a-z0-9-]{0,62}"}}
+{"version":8,"message":{"type":"error","code":"invalid_request","message":"profile_find needs protocol version 4"}}
+{"version":8,"message":{"type":"error","code":"invalid_request","message":"area profiles needs protocol version 4"}}
+{"version":8,"message":{"type":"error","code":"unauthorized","message":"polkit refused the request"}}
+{"version":8,"message":{"type":"error","code":"busy","message":"too many connections"}}
+{"version":8,"message":{"type":"error","code":"unavailable","message":"area profiles is not ready"}}
+{"version":8,"message":{"type":"error","code":"unknown_area","message":"no area named profile"}}
+{"version":8,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 7; supported version is 1, 2, 3, 4","supported_versions":[1,2,3,4,5,6,7,8]}}

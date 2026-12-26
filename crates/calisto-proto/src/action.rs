@@ -1,4 +1,4 @@
-//! Actions of protocols v2 to v4 (`act`), their results and effects.
+//! Actions of protocols v2 to v8 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,19 +29,19 @@ pub enum ActionKind {
     ConnectionNotify,
     /// Protocol v3.
     DestinationAck,
-    /// Protocol v4.
+    /// Protocol v8.
     ProfileCreate,
-    /// Protocol v4.
+    /// Protocol v8.
     ProfileSet,
-    /// Protocol v4.
+    /// Protocol v8.
     ProfilePath,
-    /// Protocol v4.
+    /// Protocol v8.
     ProfilePortal,
-    /// Protocol v4.
+    /// Protocol v8.
     ProfileBus,
-    /// Protocol v4.
+    /// Protocol v8.
     ProfileRemove,
-    /// Protocol v4.
+    /// Protocol v8.
     Panic,
 }
 
@@ -75,7 +75,7 @@ impl ActionKind {
             | ActionKind::ProfilePortal
             | ActionKind::ProfileBus
             | ActionKind::ProfileRemove
-            | ActionKind::Panic => 4,
+            | ActionKind::Panic => 8,
             ActionKind::ConnectionNotify | ActionKind::DestinationAck => 3,
             _ => 2,
         }
@@ -131,39 +131,39 @@ pub enum Action {
         app: String,
         keys: Option<Vec<String>>,
     },
-    /// Protocol v4: a profile for a visible system entry (`entry` is its file name).
+    /// Protocol v8: a profile for a visible system entry (`entry` is its file name).
     ProfileCreate {
         entry: String,
     },
-    /// Protocol v4.
+    /// Protocol v8.
     ProfileSet {
         name: String,
         key: ProfileKey,
         value: bool,
     },
-    /// Protocol v4: `mode` null removes the path.
+    /// Protocol v8: `mode` null removes the path.
     ProfilePath {
         name: String,
         path: String,
         mode: Option<PathMode>,
     },
-    /// Protocol v4.
+    /// Protocol v8.
     ProfilePortal {
         name: String,
         portal: PortalKey,
         on: bool,
     },
-    /// Protocol v4: `policy` null removes the name.
+    /// Protocol v8: `policy` null removes the name.
     ProfileBus {
         name: String,
         bus_name: String,
         policy: Option<ProfileBusPolicy>,
     },
-    /// Protocol v4: keeps the profile's home.
+    /// Protocol v8: keeps the profile's home.
     ProfileRemove {
         name: String,
     },
-    /// Protocol v4: `on` sets or lifts the panic flag.
+    /// Protocol v8: `on` sets or lifts the panic flag.
     Panic {
         on: bool,
     },
@@ -226,17 +226,17 @@ pub enum Reason {
     ChangedSince,
     Io,
     Bus,
-    /// Protocol v4: the entry needs X11, so it gets no profile.
+    /// Protocol v8: the entry needs X11, so it gets no profile.
     X11Required,
-    /// Protocol v4: the entry's `Exec` is a shell line.
+    /// Protocol v8: the entry's `Exec` is a shell line.
     ShellExec,
-    /// Protocol v4: the id would equal an installed Flatpak id.
+    /// Protocol v8: the id would equal an installed Flatpak id.
     FlatpakId,
-    /// Protocol v4: the path is on the forbidden list.
+    /// Protocol v8: the path is on the forbidden list.
     ForbiddenPath,
-    /// Protocol v4: the portal, bus name or value is not offered.
+    /// Protocol v8: the portal, bus name or value is not offered.
     NotOffered,
-    /// Protocol v4: the profile or its launcher file already exists.
+    /// Protocol v8: the profile or its launcher file already exists.
     Exists,
 }
 
@@ -266,20 +266,20 @@ pub enum Effect {
     Drift {
         key: String,
     },
-    /// Protocol v4: the profile file's whole text.
+    /// Protocol v8: the profile file's whole text.
     Profile {
         name: String,
         path: String,
         before: Option<String>,
         after: Option<String>,
     },
-    /// Protocol v4: a launcher file in `~/.local/share/applications`.
+    /// Protocol v8: a launcher file in `~/.local/share/applications`.
     DesktopEntry {
         path: String,
         before: Option<String>,
         after: Option<String>,
     },
-    /// Protocol v4: the panic flag.
+    /// Protocol v8: the panic flag.
     Panic {
         before: bool,
         after: bool,

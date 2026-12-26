@@ -55,7 +55,7 @@ pub struct ActionsBackend {
     roots: Roots,
     portal: Arc<dyn PortalStore + Send + Sync>,
     kill_switch: PathBuf,
-    /// Where the v4 profile actions and `profile_find` work; without it they are refused.
+    /// Where the v8 profile actions and `profile_find` work; without it they are refused.
     profiles: Option<ProfileEnv>,
 }
 
