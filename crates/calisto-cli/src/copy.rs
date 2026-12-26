@@ -1052,12 +1052,26 @@ pub fn block_kept(rule: &str) -> String {
     format!("Mantenido: regla {rule}.")
 }
 
-pub fn block_undone(name: &str, dest: Option<&calisto_proto::RuleDest>, window: u64) -> String {
+pub fn block_undone(
+    name: &str,
+    dest: Option<&calisto_proto::RuleDest>,
+    answer: crate::views::net::Answer,
+    window: u64,
+) -> String {
+    use crate::views::net::Answer;
     let back = match dest {
         None => format!("{name} vuelve a tener red."),
         Some(_) => format!("{name} vuelve a conectarse a {}.", net_dest(dest)),
     };
-    format!("Deshecho: no lo mantuviste en {window} s. {back}")
+    match answer {
+        Answer::Undo => format!("Lo has deshecho. {back}"),
+        Answer::NoTerminal => {
+            format!("Deshecho: no hay terminal donde preguntarte si lo mantienes. {back}")
+        }
+        Answer::Expired | Answer::Keep => {
+            format!("Deshecho: no lo mantuviste en {window} s. {back}")
+        }
+    }
 }
 
 pub fn rule_removed(id: &str) -> String {

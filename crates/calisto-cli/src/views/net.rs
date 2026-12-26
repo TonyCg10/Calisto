@@ -59,11 +59,26 @@ impl Backend for Live {
     }
 }
 
-/// The keep question of `block`.
-pub trait Confirm {
-    /// `true` only for an explicit yes within `secs`.
-    fn confirm(&mut self, secs: u64) -> bool;
+/// How the keep question ended. Only an explicit yes in time keeps the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Keep,
+    /// The person answered anything else, or closed the input.
+    Undo,
+    /// Nobody answered and the window is over.
+    Expired,
+    /// There is no terminal to ask on.
+    NoTerminal,
 }
+
+/// The keep question of `block` and `resume`.
+pub trait Confirm {
+    /// Asks for at most `secs`.
+    fn confirm(&mut self, secs: u64) -> Answer;
+}
+
+/// `calistod`'s window may end up to two seconds after the countdown, which rounds down twice.
+const WINDOW_SLACK: Duration = Duration::from_secs(2);
 
 /// Asks on the terminal with a countdown; with no terminal the answer is no.
 pub struct TerminalConfirm {
@@ -78,9 +93,9 @@ fn is_yes(line: &str) -> bool {
 }
 
 impl Confirm for TerminalConfirm {
-    fn confirm(&mut self, secs: u64) -> bool {
+    fn confirm(&mut self, secs: u64) -> Answer {
         if !self.tty {
-            return false;
+            return Answer::NoTerminal;
         }
         let (tx, rx) = mpsc::channel();
         // The reader may outlive the countdown; the process ends right after.
@@ -97,14 +112,17 @@ impl Confirm for TerminalConfirm {
             let _ = std::io::stdout().flush();
             if left.is_zero() {
                 println!();
-                return false;
+                // Let the window end by itself: a revert sent before that counts as the person's.
+                thread::sleep(WINDOW_SLACK);
+                return Answer::Expired;
             }
             match rx.recv_timeout(left.min(Duration::from_secs(1))) {
-                Ok(line) => return is_yes(&line),
+                Ok(line) if is_yes(&line) => return Answer::Keep,
+                Ok(_) => return Answer::Undo,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     println!();
-                    return false;
+                    return Answer::Undo;
                 }
             }
         }
@@ -173,10 +191,16 @@ fn dest_of(word: &str, subdomains: bool) -> RuleDest {
     }
 }
 
+/// The display name, or the application's key without its kind when the service knows none (it then
+/// sends nothing or the key itself).
+fn short_name(name: Option<&str>, key: &str) -> String {
+    name.filter(|name| *name != key)
+        .unwrap_or_else(|| key.rsplit(':').next().unwrap_or(key))
+        .to_owned()
+}
+
 fn rule_name(item: &NetRuleItem) -> String {
-    item.name
-        .clone()
-        .unwrap_or_else(|| item.app.rsplit(':').next().unwrap_or(&item.app).to_owned())
+    short_name(item.name.as_deref(), &item.app)
 }
 
 /// The rule list, undone changes after it, and the notes of the preview's lámina 8.
@@ -228,7 +252,7 @@ pub fn render_net(entries: &[NetRulesEntry], options: &RenderOptions) -> String 
         .filter_map(|e| match e {
             NetRulesEntry::Reverted(r) => Some(
                 copy::net_undone_row(
-                    r.name.as_deref().unwrap_or(&r.app),
+                    &short_name(r.name.as_deref(), &r.app),
                     &copy::net_dest(r.dest.as_ref()),
                     r.why,
                 ) + &format!(" · {}", relative(&r.at, options.now)),
@@ -342,7 +366,8 @@ pub fn run_block(
         say(&copy::block_resolved(found.addresses));
     }
     say(&copy::block_applied(secs));
-    if confirm.confirm(secs) {
+    let mut answer = confirm.confirm(secs);
+    if answer == Answer::Keep {
         return match backend
             .net(&Request::NetKeep { change })
             .map_err(|e| client_text(&e))?
@@ -362,13 +387,18 @@ pub fn run_block(
         .net(&Request::NetRevert { change })
         .map_err(|e| client_text(&e))?
     {
-        // `InvalidRequest`: the window ended by itself first, which is the same outcome.
         Message::NetResult { .. } => {}
-        Message::Error(e) if e.code == ErrorCode::InvalidRequest => {}
+        // The window ended by itself first, whatever the answer was.
+        Message::Error(e) if e.code == ErrorCode::InvalidRequest => answer = Answer::Expired,
         Message::Error(e) => return Err(net_error(&e, &name, &dest_text)),
         _ => return Err(copy::net_failed("respuesta inesperada")),
     }
-    say(&copy::block_undone(&name, rule_dest.as_ref(), WINDOW_SECS));
+    say(&copy::block_undone(
+        &name,
+        rule_dest.as_ref(),
+        answer,
+        WINDOW_SECS,
+    ));
     Ok(())
 }
 
@@ -461,7 +491,7 @@ pub fn run_resume(
         .unwrap_or_default();
     let secs = seconds_left(&rules, RESUME, clock());
     say(&copy::resume_applied(secs));
-    let keep = confirm.confirm(secs);
+    let keep = confirm.confirm(secs) == Answer::Keep;
     let request = if keep {
         Request::NetKeep { change }
     } else {
@@ -521,10 +551,10 @@ mod tests {
         }
     }
 
-    struct Answer(bool);
+    struct Fixed(Answer);
 
-    impl Confirm for Answer {
-        fn confirm(&mut self, _: u64) -> bool {
+    impl Confirm for Fixed {
+        fn confirm(&mut self, _: u64) -> Answer {
             self.0
         }
     }
@@ -592,9 +622,62 @@ mod tests {
                 change: CHANGE.to_owned()
             })
         );
-        assert!(said.iter().any(|l| l.starts_with("Deshecho:")), "{said:?}");
+        let last = said.last().unwrap();
+        assert!(
+            last.contains("no hay terminal") && !last.contains("60 s"),
+            "{last}"
+        );
         assert!(said.iter().any(|l| l.contains("51 s")), "{said:?}");
         assert!(said[0].contains("mozilla.com y subdominios"));
+    }
+
+    #[test]
+    fn an_undone_block_says_who_undid_it() {
+        let ended = || Message::Error(ProtocolError::new(ErrorCode::InvalidRequest, "no change"));
+        let undone = || Message::NetResult {
+            change: None,
+            rule: None,
+        };
+        for (answer, reply, said_so, not_so) in [
+            (Answer::Undo, undone(), "Lo has deshecho.", "60 s"),
+            (
+                Answer::Expired,
+                ended(),
+                "no lo mantuviste en 60 s",
+                "Lo has",
+            ),
+            // The answer came after the window had ended by itself.
+            (Answer::Undo, ended(), "no lo mantuviste en 60 s", "Lo has"),
+        ] {
+            let mut fake = block_fake();
+            fake.nets.pop_back();
+            fake.nets.push_back(reply);
+            let mut said = Vec::new();
+            run_block(
+                &mut fake,
+                &mut Fixed(answer),
+                &mut |l| said.push(l.to_owned()),
+                "Floorp",
+                Some("mozilla.com"),
+                false,
+                &now,
+            )
+            .unwrap();
+            let last = said.last().unwrap();
+            assert!(last.contains(said_so) && !last.contains(not_so), "{last}");
+            assert!(last.contains("Floorp vuelve a conectarse a mozilla.com."));
+        }
+    }
+
+    #[test]
+    fn an_undone_change_without_a_name_shows_no_raw_key() {
+        assert_eq!(short_name(Some("Berilo"), "desktop:org.x.B"), "Berilo");
+        assert_eq!(short_name(None, "desktop:org.x.B"), "org.x.B");
+        assert_eq!(
+            short_name(Some("desktop:org.x.B"), "desktop:org.x.B"),
+            "org.x.B"
+        );
+        assert_eq!(short_name(None, "unit:system:a.service"), "a.service");
     }
 
     #[test]
@@ -603,7 +686,7 @@ mod tests {
         let mut said = Vec::new();
         run_block(
             &mut fake,
-            &mut Answer(true),
+            &mut Fixed(Answer::Keep),
             &mut |l| said.push(l.to_owned()),
             "Floorp",
             None,
@@ -630,7 +713,7 @@ mod tests {
         fake.nets = VecDeque::from([Message::Error(ProtocolError::refused("duplicate", "x"))]);
         let err = run_block(
             &mut fake,
-            &mut Answer(true),
+            &mut Fixed(Answer::Keep),
             &mut |_| {},
             "Floorp",
             None,
@@ -826,7 +909,7 @@ mod tests {
         let mut said = Vec::new();
         let out = run_resume(
             &mut fake,
-            &mut Answer(true),
+            &mut Fixed(Answer::Keep),
             &mut |l| said.push(l.to_owned()),
             &now,
         )
