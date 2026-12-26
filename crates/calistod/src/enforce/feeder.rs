@@ -14,23 +14,101 @@ use crate::log;
 /// Live addresses one name rule may hold: answers come from a resolver an adversary can steer, and
 /// each element lives an hour. New addresses past this are dropped; known ones still refresh.
 pub const MAX_ADDRS_PER_RULE: usize = 4096;
+/// A name is asked again this long before the addresses of its last answer leave the sets.
+const ASK_BEFORE: Duration = Duration::from_secs(600);
+/// Wait between two asks of one rule that brought nothing; it doubles up to the second value.
+const ASK_WAIT: Duration = Duration::from_secs(60);
+const ASK_WAIT_MAX: Duration = Duration::from_secs(600);
+
+/// What is known of a name rule's own name. An application with a DNS of its own never makes resolved
+/// answer for it, so calistod asks by itself before the sets run empty.
+#[derive(Debug)]
+pub(super) struct Ask {
+    /// When the elements of the last answer for the exact name expire.
+    covered: Option<Instant>,
+    next: Instant,
+    wait: Duration,
+}
 
 impl Enforcer {
-    /// Answers from resolved's monitor: `(address, question name)`.
+    /// Current answers of resolved: `(address, question name)`.
     pub fn on_answers(&mut self, pairs: &[(IpAddr, String)], now: Instant) {
-        let ids: Vec<RuleId> = self
-            .rules
-            .iter()
-            .filter(|r| matches!(r.dest, Dest::Name { .. }))
-            .map(|r| r.id)
-            .collect();
-        for id in ids {
+        for id in self.name_rules() {
+            self.feed(id, pairs, now);
+            self.note_covered(id, pairs, now);
+        }
+    }
+
+    /// Addresses calistod remembers from any time ago: they join the sets, but the name is still asked.
+    pub fn on_remembered(&mut self, pairs: &[(IpAddr, String)], now: Instant) {
+        for id in self.name_rules() {
             self.feed(id, pairs, now);
         }
     }
 
-    /// Feeds one rule; used at creation with the addresses the name cache already holds.
-    pub fn feed(&mut self, id: RuleId, pairs: &[(IpAddr, String)], now: Instant) {
+    fn name_rules(&self) -> Vec<RuleId> {
+        self.rules
+            .iter()
+            .filter(|r| matches!(r.dest, Dest::Name { .. }))
+            .map(|r| r.id)
+            .collect()
+    }
+
+    fn note_covered(&mut self, id: RuleId, pairs: &[(IpAddr, String)], now: Instant) {
+        let Some(Dest::Name { name, .. }) = self.rules.iter().find(|r| r.id == id).map(|r| &r.dest)
+        else {
+            return;
+        };
+        // Only what reached the kernel counts: a refused batch leaves the rule to be asked again.
+        let covered = pairs
+            .iter()
+            .filter(|(_, answer)| name_matches(name, false, answer))
+            .filter_map(|(addr, _)| self.addrs.get(&id)?.get(&canonical(*addr)).copied())
+            .max()
+            .filter(|until| *until > now);
+        if covered.is_some() {
+            self.asks.insert(
+                id,
+                Ask {
+                    covered,
+                    next: now,
+                    wait: ASK_WAIT,
+                },
+            );
+        }
+    }
+
+    /// The names to ask resolved for now: those of name rules whose own addresses are missing or about to
+    /// expire. Each call counts as an ask.
+    pub fn names_to_ask(&mut self, now: Instant) -> Vec<String> {
+        if !self.enforcing() {
+            return Vec::new();
+        }
+        let ids = self.name_rules();
+        self.asks.retain(|id, _| ids.contains(id));
+        let mut names = Vec::new();
+        for rule in &self.rules {
+            let Dest::Name { name, .. } = &rule.dest else {
+                continue;
+            };
+            let ask = self.asks.entry(rule.id).or_insert(Ask {
+                covered: None,
+                next: now,
+                wait: ASK_WAIT,
+            });
+            if ask.next > now || ask.covered.is_some_and(|until| until > now + ASK_BEFORE) {
+                continue;
+            }
+            ask.next = now + ask.wait;
+            ask.wait = (ask.wait * 2).min(ASK_WAIT_MAX);
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    fn feed(&mut self, id: RuleId, pairs: &[(IpAddr, String)], now: Instant) {
         if !self.enforcing() {
             return;
         }

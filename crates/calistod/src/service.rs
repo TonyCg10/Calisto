@@ -238,6 +238,14 @@ impl Service {
         }
     }
 
+    /// The names the network rules need asked now; the answers come back through `add_names`.
+    pub fn names_to_ask(&mut self, now: Instant) -> Vec<String> {
+        self.net
+            .as_mut()
+            .map(|net| net.names_to_ask(now))
+            .unwrap_or_default()
+    }
+
     pub fn handle(&mut self, command: Command, now: Instant) {
         match command {
             Command::Hello { reply } => {
@@ -327,7 +335,7 @@ impl Service {
                 if let Some(net) = self.net.as_mut() {
                     let cached: Vec<(std::net::IpAddr, String)> =
                         self.names.pairs().map(|(a, n)| (a, n.to_owned())).collect();
-                    net.on_answers(&cached, now);
+                    net.on_remembered(&cached, now);
                 }
                 self.publish_net();
                 Message::NetResult { change, rule }

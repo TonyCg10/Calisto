@@ -365,3 +365,70 @@ fn an_answer_feeds_the_rule_set() {
     e.tick(now + Duration::from_secs(3601));
     assert!(matches!(&e.items()[0], NetRulesEntry::Rule(r) if r.addresses == 0));
 }
+
+/// The defect of 0.10.2: a kept name rule came back from a restart with empty sets and cut nothing.
+#[test]
+fn a_kept_name_rule_asks_for_its_name_after_a_restart_and_before_it_expires() {
+    let dir = TempDir::new("enf");
+    let now = Instant::now();
+    let secs = Duration::from_secs;
+    let (mut e, _) = start(&dir, now);
+    let (change, _) = e
+        .add(FIREFOX, name("example.org"), None, [1; 16], now)
+        .unwrap();
+    e.keep(&change).unwrap();
+    drop(e);
+
+    let (mut e, table) = start(&dir, now);
+    assert_eq!(e.names_to_ask(now), ["example.org"]);
+    // No answer (the network is not up yet): asked again, each time later.
+    assert!(e.names_to_ask(now + secs(59)).is_empty());
+    assert_eq!(e.names_to_ask(now + secs(60)), ["example.org"]);
+    assert!(e.names_to_ask(now + secs(179)).is_empty());
+    assert_eq!(e.names_to_ask(now + secs(180)), ["example.org"]);
+
+    let answered = now + secs(200);
+    let addr: IpAddr = "104.20.26.136".parse().unwrap();
+    e.on_answers(&[(addr, "example.org".into())], answered);
+    assert!(
+        calls(&table)
+            .iter()
+            .any(|c| matches!(c, Call::AddAddrs(..)))
+    );
+    assert!(e.names_to_ask(answered + secs(2999)).is_empty());
+    // An application with its own DNS never renews them: asked while they still cut.
+    assert_eq!(e.names_to_ask(answered + secs(3000)), ["example.org"]);
+    assert!(matches!(&e.items()[0], NetRulesEntry::Rule(r) if r.addresses == 1));
+}
+
+#[test]
+fn a_subdomain_or_an_old_answer_does_not_stand_in_for_the_name() {
+    let dir = TempDir::new("enf");
+    let now = Instant::now();
+    let (mut e, _) = start(&dir, now);
+    let dest = Dest::Name {
+        name: "example.org".into(),
+        subdomains: true,
+    };
+    e.add(FIREFOX, dest, None, [1; 16], now).unwrap();
+    let addr: IpAddr = "1.2.3.4".parse().unwrap();
+    e.on_remembered(&[(addr, "example.org".into())], now);
+    e.on_answers(&[(addr, "www.example.org".into())], now);
+    assert!(matches!(&e.items()[0], NetRulesEntry::Rule(r) if r.addresses == 1));
+    assert_eq!(e.names_to_ask(now), ["example.org"]);
+}
+
+#[test]
+fn only_name_rules_that_are_enforced_are_asked() {
+    let dir = TempDir::new("enf");
+    let now = Instant::now();
+    let (mut e, _) = start(&dir, now);
+    let (change, _) = e.add(FIREFOX, Dest::All, None, [1; 16], now).unwrap();
+    assert!(e.names_to_ask(now).is_empty());
+    e.revert(&change).unwrap();
+    let (change, _) = e
+        .add(FIREFOX, name("example.org"), None, [2; 16], now)
+        .unwrap();
+    e.revert(&change).unwrap();
+    assert!(e.names_to_ask(now).is_empty());
+}

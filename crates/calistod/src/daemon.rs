@@ -14,7 +14,7 @@ use crate::loader::Kernel;
 use crate::log;
 use crate::nft::NetlinkRuleset;
 use crate::polkit::{Authority, PolkitAuthority};
-use crate::resolved::Monitor;
+use crate::resolved::{self, Monitor};
 use crate::service::{Net, Paths, Service};
 use crate::socket::{self, Command};
 
@@ -23,6 +23,10 @@ pub const DEFAULT_STATE_DIR: &str = "/var/lib/calisto";
 const RESOLVED_SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve.Monitor";
 /// `CAP_NET_ADMIN` in `CapEff` of `/proc/self/status`.
 const CAP_NET_ADMIN_BIT: u32 = 12;
+/// resolved's public socket, beside its monitor.
+const RESOLVE_SOCKET_NAME: &str = "io.systemd.Resolve";
+/// Names waiting for the lookup thread; one that does not fit is asked again later.
+const MAX_ASKS: usize = 256;
 const LOOP_TICK: Duration = Duration::from_millis(100);
 const MAX_COMMANDS_PER_TICK: usize = 64;
 
@@ -179,6 +183,16 @@ fn resolved_thread(
     while running.load(Ordering::Acquire) {
         if let Ok(mut monitor) = Monitor::connect(socket) {
             wait = Duration::from_secs(1);
+            // After the subscription, so an answer between the two is not lost.
+            match resolved::cached(socket) {
+                Ok(pairs) if pairs.is_empty() => {}
+                Ok(pairs) => {
+                    if names.send(pairs).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => log::warn(&format!("cannot read resolved's cache: {e}")),
+            }
             while running.load(Ordering::Acquire) {
                 match monitor.poll() {
                     Ok(pairs) if pairs.is_empty() => {}
@@ -200,6 +214,41 @@ fn resolved_thread(
         }
         wait = (wait * 2).min(Duration::from_secs(30));
     }
+}
+
+/// Asks resolved for the names the rules need, one at a time.
+fn lookup_thread(
+    socket: &std::path::Path,
+    asks: &mpsc::Receiver<String>,
+    names: &mpsc::Sender<Vec<(IpAddr, String)>>,
+) {
+    while let Ok(name) = asks.recv() {
+        // A name that does not resolve, or no network yet: the rule asks again later.
+        if let Ok(pairs) = resolved::lookup(socket, &name)
+            && !pairs.is_empty()
+            && names.send(pairs).is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// The two threads that talk to resolved; `monitor` is its monitor socket.
+fn spawn_resolved(
+    monitor: &std::path::Path,
+    names: mpsc::Sender<Vec<(IpAddr, String)>>,
+    asks: mpsc::Receiver<String>,
+    running: &Arc<AtomicBool>,
+) {
+    let resolve = monitor.with_file_name(RESOLVE_SOCKET_NAME);
+    let answers = names.clone();
+    let _ = thread::Builder::new()
+        .name("calistod-lookup".to_owned())
+        .spawn(move || lookup_thread(&resolve, &asks, &answers));
+    let (monitor, flag) = (monitor.to_owned(), Arc::clone(running));
+    let _ = thread::Builder::new()
+        .name("calistod-resolved".to_owned())
+        .spawn(move || resolved_thread(&monitor, &names, &flag));
 }
 
 /// Runs until the accept loop ends. Returns the exit code.
@@ -248,6 +297,7 @@ pub fn run(options: &Options) -> i32 {
     let running = Arc::new(AtomicBool::new(true));
     let (tx, rx) = mpsc::channel::<Command>();
     let (names_tx, names_rx) = mpsc::channel();
+    let (asks_tx, asks_rx) = mpsc::sync_channel::<String>(MAX_ASKS);
     if let Some(mut source) = cgroup_source {
         let (cgroups_tx, flag) = (tx.clone(), Arc::clone(&running));
         let _ = thread::Builder::new()
@@ -262,11 +312,7 @@ pub fn run(options: &Options) -> i32 {
             });
     }
     if !disabled {
-        let flag = Arc::clone(&running);
-        let socket = options.resolved_socket.clone();
-        let _ = thread::Builder::new()
-            .name("calistod-resolved".to_owned())
-            .spawn(move || resolved_thread(&socket, &names_tx, &flag));
+        spawn_resolved(&options.resolved_socket, names_tx, asks_rx, &running);
     }
     {
         let (listening, flag) = (Arc::clone(&bound), Arc::clone(&running));
@@ -296,6 +342,9 @@ pub fn run(options: &Options) -> i32 {
         }
         while let Ok(pairs) = names_rx.try_recv() {
             service.add_names(pairs);
+        }
+        for name in service.names_to_ask(Instant::now()) {
+            let _ = asks_tx.try_send(name);
         }
         service.tick(Instant::now(), unix_now());
     }

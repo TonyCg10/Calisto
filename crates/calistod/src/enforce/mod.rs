@@ -89,6 +89,7 @@ pub struct Enforcer {
     hits: BTreeMap<RuleId, u64>,
     /// Addresses fed to each name rule, with when their element expires.
     addrs: BTreeMap<RuleId, BTreeMap<IpAddr, Instant>>,
+    asks: BTreeMap<RuleId, feeder::Ask>,
     started: Instant,
     healthy_written: bool,
     last_counters: Option<Instant>,
@@ -171,6 +172,7 @@ impl Enforcer {
             elements: BTreeMap::new(),
             hits: BTreeMap::new(),
             addrs: BTreeMap::new(),
+            asks: BTreeMap::new(),
             started: now,
             healthy_written: false,
             last_counters: None,

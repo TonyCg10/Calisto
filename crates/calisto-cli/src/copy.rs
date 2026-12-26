@@ -992,6 +992,8 @@ pub const NET_NEVER: &str = "Nunca se bloquean: lo que no sale del equipo, el DN
 pub const NET_IF_WRONG: &str =
     "Si algo va mal: sudo systemctl stop calistod quita todos los bloqueos al momento.";
 pub const NET_PENDING_MARK: &str = "sin confirmar";
+/// A name rule whose address sets are empty.
+pub const NET_IDLE_MARK: &str = "todavía no corta nada";
 pub const NET_HITS_HEADER: &str = "intentos hoy";
 pub const NET_UNDONE_HEADER: &str = "Deshechos hace poco:";
 pub const NET_WHOLE_NETWORK: &str = "toda su red";
@@ -1096,7 +1098,8 @@ pub fn block_applied(secs: u64) -> String {
 
 pub fn block_resolved(addresses: u32) -> String {
     match addresses {
-        0 => "Por nombre; hoy no resuelve a ninguna dirección.".to_owned(),
+        0 => "Por nombre; todavía sin direcciones: no corta nada hasta que Calisto las averigüe."
+            .to_owned(),
         1 => "Por nombre; hoy 1 dirección.".to_owned(),
         n => format!("Por nombre; hoy {n} direcciones."),
     }

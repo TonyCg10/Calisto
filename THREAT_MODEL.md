@@ -95,9 +95,11 @@ failed, so every design choice prefers an open failure to a closed one.
 - Blocking is a list of explicit rejections over an open default. It is not an
   allow-list firewall.
 - A name rule blocks the addresses resolved returned for that name. An
-  application that resolves names itself (DNS over HTTPS) escapes a name rule
-  until something on the machine asks resolved; a whole-network or address rule
-  still applies. DNS itself is never blocked, so a blocked application can still
+  application that resolves names itself (DNS over HTTPS) can reach the name at
+  an address resolved did not return; a whole-network or address rule still
+  applies. `calistod` asks resolved for the rule's own name, never for its
+  subdomains: those are blocked once something on the machine asks for them. A
+  name rule without addresses cuts nothing, and `calisto net` says so. DNS itself is never blocked, so a blocked application can still
   ask names and send data inside the questions.
 - An address shared by several names (a CDN) is blocked for all of them while
   it sits in a name rule's set, up to 3600 s after resolved last returned it.
@@ -140,7 +142,7 @@ The design keeps those two apart.
 |---|---|---|
 | `calistod` | A flaw there is a flaw with root's capabilities | Three capabilities (`CAP_BPF`, `CAP_PERFMON`, `CAP_NET_ADMIN`), `NoNewPrivileges`, a read-only system, no home access, a system-call filter, `AF_UNIX` and `AF_NETLINK` only, no internet socket, no child process; it writes only `/var/lib/calisto` and parses kernel records, netlink acknowledgements and resolved's messages, all bounded. Its netlink messages are written by hand and checked byte for byte against `nft`'s |
 | System socket | A local process sends malformed or oversized requests | One line per connection, 64 KiB bound, a 10 s read deadline, strict schema with unknown fields refused, at most 8 connections per uid and 32 in all, every request authorised |
-| systemd-resolved's monitor | Root reads a stream another service writes; a hostile answer names a host | Messages over 64 KiB are skipped; a name is kept only if it is a hostname (253 bytes, letters, digits, `_` and `-`); the stream is data for display and decides nothing |
+| systemd-resolved's monitor | Root reads a stream another service writes; a hostile answer names a host | Messages over 64 KiB are skipped, and a cache dump over 4 MiB or a lookup reply over 64 KiB is refused whole; multicast answers in the dump are ignored; a name is kept only if it is a hostname (253 bytes, letters, digits, `_` and `-`); the stream is data for display and decides nothing |
 | polkit subject | A racing process borrows another's identity | The subject comes from the socket's pidfd, never from a bare pid |
 | eBPF programs | A flaw affects the kernel | The verifier bounds them; they only observe until F7; their links die with the process |
 | Process names in events | A process names itself to mislead | Identity comes from the cgroup and the executable, never from the command name alone; the views label which rule matched |

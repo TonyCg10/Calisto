@@ -240,6 +240,9 @@ pub fn render_net(entries: &[NetRulesEntry], options: &RenderOptions) -> String 
         if rule.state == calisto_proto::RuleState::Pending || pending.contains(&rule.id.as_str()) {
             left = format!("{left}  ({})", copy::NET_PENDING_MARK);
         }
+        if rule.addresses == 0 && matches!(rule.dest, Some(RuleDest::Name(_))) {
+            left = format!("{left}  ({})", copy::NET_IDLE_MARK);
+        }
         let hits = rule.hits_today.unwrap_or(rule.hits).to_string();
         let left = truncate(&left, width.saturating_sub(hits.len() + 2).max(10));
         let pad = width
@@ -784,6 +787,19 @@ mod tests {
     }
 
     #[test]
+    fn a_name_rule_without_addresses_says_it_cuts_nothing_yet() {
+        let rule: NetRulesEntry =
+            serde_json::from_str(&RULE.replace(r#""addresses":2"#, r#""addresses":0"#)).unwrap();
+        let text = render_net(&[rule], &options(100));
+        assert!(
+            text.lines()
+                .nth(1)
+                .unwrap()
+                .contains("(todavía no corta nada)")
+        );
+    }
+
+    #[test]
     fn net_lists_rules_with_hits_and_the_notes() {
         let ready = AreaStatus {
             state: AreaState::Ready,
@@ -808,6 +824,7 @@ mod tests {
         assert!(
             lines[2].contains("mozilla.com y subdominios") && lines[2].contains("sin confirmar")
         );
+        assert!(!text.contains("todavía no corta nada"));
         assert!(text.contains("calisto net protected"));
         assert!(text.contains("sudo systemctl stop calistod"));
         assert!(lines[..3].iter().all(|l| l.chars().count() <= 80));

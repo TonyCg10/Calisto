@@ -488,7 +488,11 @@ jumps to `rej`, which answers TCP with a reset and everything else with
 prefix, or a host name with or without its subdomains (D18). A name rule owns
 two address sets with timeouts, fed from resolved's monitor answers for that
 name; an answer carries no TTL, so an element lives 3600 s from its last
-answer (D17). A new cgroup of a blocked application joins its map from a
+answer (D17). At start `calistod` also reads resolved's cache, and it asks
+resolved for a name rule's own name when the rule is made, after a restart and
+ten minutes before its addresses expire: an application that already knows the
+address, or has a DNS of its own, would never make resolved answer. An ask
+without an answer repeats after 1, 2, 4 and 8 minutes and then every 10. A new cgroup of a blocked application joins its map from a
 `tp_btf/cgroup_mkdir` program before its first connection in the usual case;
 a 30 s walk of the cgroup tree catches what the ring missed. Kept rules live in
 `/var/lib/calisto/rules.json` and return at start, before the socket opens
@@ -735,6 +739,10 @@ Calisto makes four kinds of request, each with a switch in the configuration:
 | AUR metadata | `aur.archlinux.org/rpc/v5/info` | The package base being reviewed, once per gate; paru does the git fetch |
 | AppImage update check | The image's own `zsync` host, `api.github.com` for `gh-releases-zsync`, and GitHub's asset hosts | The control file request, the release query (no token) and the download, only when asked; `[appimage] updates = false` turns it off |
 | Sources of an AUR build | The hosts in the approved `.SRCINFO` | What makepkg sends today |
+
+`calistod` opens no internet socket, but a rule by name makes it ask
+systemd-resolved for that name (section 6), and resolved asks the system's DNS
+server when its cache does not hold it. Removing the rule is the switch.
 
 ClamAV's signatures come from the system's `freshclam`, which Calisto does
 not start or configure.
