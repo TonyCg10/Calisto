@@ -132,9 +132,20 @@ start_unit() {
         -p ProtectHostname=yes -p LockPersonality=yes -p RestrictRealtime=yes -p RestrictSUIDSGID=yes \
         -p RestrictNamespaces=yes -p RestrictAddressFamilies=AF_UNIX -p SystemCallArchitectures=native \
         -p "SystemCallFilter=@system-service bpf perf_event_open" -p MemoryMax=96M -p TasksMax=128 -p ProtectKernelTunables=yes -p MemoryDenyWriteExecute=yes -p UMask=0077 \
-        "$@" -- "$bin" --socket "$socket_path" --disabled-file "$dir/disabled"
+        "$@" -- "$bin" --socket "$socket_path" --disabled-file "$dir/disabled" \
+        --state-dir "$dir/state"
     i=0
     while [ ! -S "$socket_path" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+}
+
+# all_programs ASK...: ASK prints a hello; waits up to 5 s for the areas to leave `starting`.
+all_programs() {
+    i=0
+    until out=$("$@" 2>&1 | python3 "$repo_root/scripts/check-programs.py" 2>&1); do
+        i=$((i + 1)); [ "$i" -lt 10 ] || { echo "$out"; return 1; }
+        sleep 0.5
+    done
+    echo "$out"
 }
 
 stop_unit() {
@@ -147,7 +158,7 @@ stop_unit() {
 calisto_prog_ids() {
     bpftool -j prog list 2>/dev/null | python3 -c '
 import json, sys
-names = ("on_tcp_connect", "on_udp_sendmsg", "on_udpv6_sendms", "exe_by_task", "socks_by_task")
+names = ("on_tcp_connect", "on_udp_sendmsg", "on_udpv6_sendms", "on_cgroup_mkdi", "exe_by_task", "socks_by_task")
 try:
     progs = json.load(sys.stdin)
 except ValueError:
@@ -179,6 +190,9 @@ case "$hello" in
     *'"service":"calistod"'*'"destinations":{"state":"ready"'*) pass "calistod is up and destinations is ready";;
     *) fail "hello" "$hello";;
 esac
+if out=$(all_programs as_user python3 "$dir/ask.py" "$sock" "$HELLO"); then pass "every kernel program is attached on $(uname -r) ($out)"; else
+    fail "kernel programs on $(uname -r)" "$out"
+fi
 python3 "$dir/watch.py" 9 > "$dir/monitor.txt" 2>&1 &
 watch_pid=$!
 i=0
@@ -232,7 +246,7 @@ systemd-run --unit=calisto-test-http --collect --quiet -p User="$SUDO_USER" -p W
     python3 -m http.server 8099 --bind "$lan"
 sleep 1
 before=$(programs_attached)
-[ "$before" -ge 3 ] && pass "programs attached while running ($before)" || fail "programs attached while running" "$before"
+[ "$before" -ge 6 ] && pass "programs attached while running ($before)" || fail "programs attached while running (6 expected)" "$before"
 main_pid=$(systemctl show -p MainPID --value calistod-test.service)
 case "$main_pid" in
     ""|*[!0-9]*|0|1) fail "no main pid for calistod-test.service (got '$main_pid'); skipping the kill" ;;
@@ -269,12 +283,9 @@ stop_unit calistod-test "$sock"
 for extra in ProtectKernelTunables=yes MemoryDenyWriteExecute=yes; do
     echo "== extra: with $extra"
     start_unit calistod-test "$sock" -p "$extra"
-    sleep 1
-    hello=$(as_user python3 "$dir/ask.py" "$sock" "$HELLO" 2>&1)
-    case "$hello" in
-        *'"programs":["tcp_connect"'*|*'"programs":["udp_sendmsg"'*|*'"programs":["udpv6_sendmsg"'*) pass "$extra: programs load, keep it in the unit";;
-        *) fail "$extra: loading fails or nothing attached, leave it out of the unit" "$(printf '%s' "$hello" | cut -c1-300)";;
-    esac
+    if out=$(all_programs as_user python3 "$dir/ask.py" "$sock" "$HELLO"); then pass "$extra: every program loads, keep it in the unit"; else
+        fail "$extra: a program does not load, leave it out of the unit" "$out"
+    fi
     stop_unit calistod-test "$sock"
 done
 

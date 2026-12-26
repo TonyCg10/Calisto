@@ -21,4 +21,12 @@ for s in fentry/tcp_connect fentry/udp_sendmsg fentry/udpv6_sendmsg tp_btf/cgrou
 		exit 1
 	fi
 done
+# A loop reaches the verifier with its index and its pointer in separate registers, and kernel 7.4 refused the
+# write that came of it. Every program is straight-line code: a backward jump here is a load failure there.
+loops=$(llvm-objdump -d --no-show-raw-insn "$out" | grep -E 'goto -' || true)
+if [ -n "$loops" ]; then
+	echo "build-bpf: a loop is left in $out (write it out, see fill_exe):" >&2
+	printf '%s\n' "$loops" >&2
+	exit 1
+fi
 echo "build-bpf: $out"

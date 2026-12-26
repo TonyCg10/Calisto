@@ -147,7 +147,23 @@ static __always_inline void count_dropped(void)
 		__sync_fetch_and_add(n, 1);
 }
 
-/* Walk the dentry chain of the current task's executable, leaf first. */
+/* Store the name of `d` as component `i` and return its parent; NULL ends the walk. */
+static __always_inline struct dentry *fill_part(struct conn_event *e, int i, struct dentry *d)
+{
+	if (!d)
+		return NULL;
+	const unsigned char *name = BPF_CORE_READ(d, d_name.name);
+	bpf_probe_read_kernel_str(e->path[i], PART_LEN, name);
+	e->parts = i + 1;
+	struct dentry *parent = BPF_CORE_READ(d, d_parent);
+	return parent == d ? NULL : parent;
+}
+
+/* Walk the dentry chain of the current task's executable, leaf first.
+ *
+ * Written out, not a loop: each write must go to a constant offset of the record. In a loop clang keeps the
+ * index and the pointer in two registers, and the bound on the index says nothing of the pointer; kernel 7.4
+ * refuses that write. scripts/build-bpf.sh rejects an object with a backward jump. */
 static __always_inline void fill_exe(struct conn_event *e)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
@@ -156,17 +172,15 @@ static __always_inline void fill_exe(struct conn_event *e)
 		return;
 	e->exe_ino = BPF_CORE_READ(exe, f_inode, i_ino);
 	struct dentry *d = BPF_CORE_READ(exe, f_path.dentry);
-	for (int i = 0; i < PARTS; i++) {
-		if (!d)
-			break;
-		const unsigned char *name = BPF_CORE_READ(d, d_name.name);
-		bpf_probe_read_kernel_str(e->path[i], PART_LEN, name);
-		e->parts = i + 1;
-		struct dentry *parent = BPF_CORE_READ(d, d_parent);
-		if (parent == d)
-			break;
-		d = parent;
-	}
+	_Static_assert(PARTS == 8, "one fill_part call per component");
+	d = fill_part(e, 0, d);
+	d = fill_part(e, 1, d);
+	d = fill_part(e, 2, d);
+	d = fill_part(e, 3, d);
+	d = fill_part(e, 4, d);
+	d = fill_part(e, 5, d);
+	d = fill_part(e, 6, d);
+	fill_part(e, 7, d);
 }
 
 static __always_inline int emit(__u8 proto, __u16 family, const __u8 *addr, __u16 port)
