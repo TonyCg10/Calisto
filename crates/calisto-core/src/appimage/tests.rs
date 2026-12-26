@@ -482,7 +482,11 @@ fn an_instance_started_after_the_plan_keeps_its_files() {
     let app = f.app();
     assert_eq!(app.links().expect("links"), links(3, 2));
     assert!(app.file(Version(1)).is_file() && app.tree(Version(2)).is_dir());
-    assert_eq!(f.installed().state.cleanup_pending, [Version(1)]);
+    // v2 is `previous`: listed so the sweep runs, which keeps its file.
+    assert_eq!(
+        f.installed().state.cleanup_pending,
+        [Version(1), Version(2)]
+    );
 }
 
 fn remove_it(f: &Fixture) -> ActionResult {

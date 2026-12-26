@@ -16,10 +16,14 @@ use calisto_appimage::{ReadError, inspect_tree};
 const MAX_ADDRESS_SPACE: u64 = 2 << 30;
 
 fn main() -> ExitCode {
-    use rustix::process::{Resource, Rlimit, setrlimit};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    // A lower hard limit already set (`ulimit -v`) stays: raising it would fail.
+    let cap = getrlimit(Resource::As)
+        .maximum
+        .map_or(MAX_ADDRESS_SPACE, |hard| hard.min(MAX_ADDRESS_SPACE));
     let cap = Rlimit {
-        current: Some(MAX_ADDRESS_SPACE),
-        maximum: Some(MAX_ADDRESS_SPACE),
+        current: Some(cap),
+        maximum: Some(cap),
     };
     if setrlimit(Resource::As, cap).is_err() {
         return ExitCode::FAILURE;

@@ -408,7 +408,8 @@ impl Default for Settings {
         Settings {
             tick: Duration::from_millis(200),
             quiet_poll_running: Duration::from_secs(5),
-            quiet_poll_idle: Duration::from_secs(30),
+            // The shell suspends 4 min after idle starts and the pass may start after 1: look often.
+            quiet_poll_idle: Duration::from_secs(10),
             engine_down: Duration::from_secs(600),
             publish_every: Duration::from_millis(500),
             housekeeping: Duration::from_secs(5),

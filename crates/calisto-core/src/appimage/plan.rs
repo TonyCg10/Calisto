@@ -1157,9 +1157,8 @@ fn defer_in_use(cleanup: &[Cleanup], trees: &dyn AppimageTrees) -> Vec<Cleanup> 
     let mut kept = Vec::new();
     for item in cleanup {
         match item {
-            // The sweep deletes every tree but the current one.
-            Cleanup::Tree(dir) if dir.parent().and_then(running).is_some() => {}
-            Cleanup::Version(dir) => match (
+            // Listed so the sweep runs; it keeps the file of `previous`.
+            Cleanup::Tree(dir) | Cleanup::Version(dir) => match (
                 dir.parent().and_then(running),
                 dir.file_name()
                     .and_then(|n| n.to_str())
@@ -1175,7 +1174,8 @@ fn defer_in_use(cleanup: &[Cleanup], trees: &dyn AppimageTrees) -> Vec<Cleanup> 
     kept
 }
 
-/// Adds `versions` to the app's `cleanup_pending`; best effort, the start-up sweep reconciles from disk.
+/// Adds `versions` to the app's `cleanup_pending`. Best effort: if the state cannot be written, the files
+/// stay until the next change of the app deletes them.
 fn defer(app: &App, versions: impl IntoIterator<Item = Version>) {
     let Ok(Some(mut state)) = read_state(app) else {
         return;
