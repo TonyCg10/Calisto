@@ -336,12 +336,17 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     }
     let started = Instant::now();
     let mut ended = run_box(host, &mut spec, &env.bwrap);
-    // An AppImage Calisto already starts with Electron's flags is not the case the notice speaks of.
-    let flagged = profile.appimage.as_ref().is_some_and(|a| a.electron);
-    if !flagged
-        && matches!(ended, Ok(code) if ABORTED.contains(&code))
-        && started.elapsed() < AT_START
-    {
+    let at_start = started.elapsed() < AT_START;
+    if profile.appimage.is_some() {
+        // An AppImage that dies at once inside its box says so, whatever its exit (Obsidian with an
+        // Ozone flag its Electron no longer knew: exit 1, no window, nothing said).
+        if let Ok(code) = ended
+            && at_start
+            && died_by_itself(code)
+        {
+            ended = Err(Refusal::new(copy::appimage_failed(code)));
+        }
+    } else if matches!(ended, Ok(code) if ABORTED.contains(&code)) && at_start {
         let path = std::env::var("PATH").unwrap_or_default();
         let sign = program_file(&profile.exec, &env.profile.home, &resolved)
             .and_then(|program| profile::chromium_sign(&program.to_string_lossy(), &path));
@@ -353,6 +358,12 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
         leave_scope(host, &args.name);
     }
     ended
+}
+
+/// A failure exit or a crash; not 0, and not a stop someone sent (`SIGTERM`, `SIGKILL`, `SIGINT`, `SIGHUP`).
+fn died_by_itself(code: i32) -> bool {
+    const STOPPED: [i32; 4] = [128 + 1, 128 + 2, 128 + 9, 128 + 15];
+    code != 0 && !STOPPED.contains(&code)
 }
 
 fn run_box(host: &mut dyn Host, spec: &mut BoxSpec, program: &Path) -> Result<i32, Refusal> {

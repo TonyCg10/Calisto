@@ -301,8 +301,9 @@ Built in F5-B (0.10, protocol v9). Design: `docs/superpowers/specs/2026-12-26-ca
 - **Integrate.** An F5-A profile with an `[appimage]` table and `exec` in `current/tree/`; its menu entry
   `org.calisto.run.<name>.desktop` with the icon's absolute path, without `x-scheme-handler/http(s)`. The profile
   owns no bus name: the entry's name comes from the image, and `profile_bus` adds it when the app needs it. The box binds the current tree read-only at
-  `/app` by descriptor, sets `APPDIR=/app`, and adds `--no-sandbox --ozone-platform-hint=auto` after an Electron's
-  program inside the box only. Panic and «Abrir sin perfil esta vez» run the host tree with `APPDIR`.
+  `/app` by descriptor, sets `APPDIR=/app`, and adds `--no-sandbox --ozone-platform=wayland` after an Electron's
+  program inside the box only; every box sets `XDG_SESSION_TYPE=wayland`. An AppImage that exits on its own within
+  10 s gives the notice. Panic and «Abrir sin perfil esta vez» run the host tree with `APPDIR`.
 - **Update and rollback.** Only on request (`calisto appimage buscar`, Malaquita): `zsync|…` and
   `gh-releases-zsync|…` lines, the `.zsync` header (first 64 KiB), the whole file by curl, checked against its
   length and SHA-1, then read like a new file and against the pin. The current version is kept extracted with its
@@ -813,7 +814,7 @@ Approved by the author on 2026-12-24.
 | D53 | Portals | Filtered per interface in xdg-dbus-proxy; the profile's list is enforced | The whole `org.freedesktop.portal.Desktop` name, as Flatpak |
 | D54 | Who does AppImage (F5-B B1) | Calisto reads, checks, installs, updates, rolls back and removes over protocol v9; Malaquita is the door; Barita shows the profile and the key review | Everything in Barita; both install |
 | D55 | Permissions at install (B2) | The closed F5-A profile; proposals from the tree, never ticked | Proposals ticked; no proposals |
-| D56 | Electron (B3) | Detected; `--no-sandbox --ozone-platform-hint=auto` inside the box only, said out loud | Refusing Electron; dropping `--disable-userns` for it |
+| D56 | Electron (B3) | Detected; `--no-sandbox --ozone-platform=wayland` inside the box only, said out loud (0.10.1: the Ozone hint was gone from Electron 45); an AppImage that exits at once gives the notice | Refusing Electron; dropping `--disable-userns` for it |
 | D57 | Versions on disk (B4) | Current extracted with its file, previous as its file only | Both extracted |
 | D58 | Squashfs reader (N1) | `backhand`, pure Rust, bundled C for xz and zstd; 25 new crates (C0) | An own reader |
 | D59 | Signatures (N2) | `gpg --show-keys` and `gpgv` as boxed children, keys pinned on first use | An OpenPGP crate |

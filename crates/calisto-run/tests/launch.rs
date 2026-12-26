@@ -618,7 +618,7 @@ fn require_program_finds_the_host_tree() {
     let line = words(fake.bwrap_argv());
     assert!(line.contains(" --ro-bind-fd "), "{line}");
     assert!(
-        line.ends_with("-- /app/AppRun --no-sandbox --ozone-platform-hint=auto"),
+        line.ends_with("-- /app/AppRun --no-sandbox --ozone-platform=wayland"),
         "{line}"
     );
     assert!(
@@ -728,7 +728,37 @@ fn an_electron_appimage_abort_is_not_the_chromium_notice() {
     let (tree, args) = appimage(&fake, true, true);
     fs::write(tree.join("chrome-sandbox"), "").unwrap();
     fake.run = BoxRun::Runs(133, 0);
-    assert_eq!(run(&args, &mut fake), Outcome::Exited(133));
-    assert!(fake.notices.is_empty());
+    run(&args, &mut fake);
+    assert_eq!(fake.notices.len(), 1, "{:?}", fake.notices);
+    assert!(
+        !fake.notices[0].1.contains("Chromium"),
+        "{:?}",
+        fake.notices
+    );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_appimage_that_exits_at_once_says_so() {
+    for (code, said) in [(1, true), (139, true), (143, false), (0, false)] {
+        let root = temp();
+        let mut fake = Fake::new(&root);
+        let (_, args) = appimage(&fake, true, true);
+        fake.run = BoxRun::Runs(code, 0);
+        run(&args, &mut fake);
+        assert_eq!(
+            fake.notices.len(),
+            usize::from(said),
+            "{code}: {:?}",
+            fake.notices
+        );
+        if said {
+            assert!(
+                fake.notices[0].1.contains(&format!("código {code}")),
+                "{:?}",
+                fake.notices
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }

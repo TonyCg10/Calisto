@@ -470,7 +470,7 @@ fn an_appimage_tree_runs_in_the_box_read_only_at_app() {
     assert!(report.contains("appdir /app"), "{report}");
     assert!(report.contains("write denied"), "{report}");
     assert!(
-        report.contains("argv /app/AppRun --no-sandbox --ozone-platform-hint=auto app"),
+        report.contains("argv /app/AppRun --no-sandbox --ozone-platform=wayland app"),
         "{report}"
     );
     assert!(!store.join("v1/tree/written").exists());

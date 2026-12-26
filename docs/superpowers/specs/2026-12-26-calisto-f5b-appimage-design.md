@@ -20,7 +20,7 @@ app, and every step is undone from a terminal.
 |---|---|---|---|
 | B1 | Who does what | Calisto: read, signature and fingerprint, extract, integrate, profile, update, roll back, remove, all over protocol v9 and `calisto appimage`. Malaquita: install from a file or a double click, Instalados, «Actualizar todo», «Volver a la anterior», the stop «Calisto necesita tu revisión». Barita: the profile (F5-A editor), the «Origen» block and the review of a changed key (as the AUR review, Malaquita D5) | Everything in Barita; both install |
 | B2 | Permissions at install | The F5-A closed profile. Calisto proposes network, GPU and sound from what the image carries (5.6), ticks nothing; the install request takes the grants the person ticked | Proposals ticked; no proposals |
-| B3 | Electron | Detected (5.5); launched in the box with `--no-sandbox --ozone-platform-hint=auto` appended; Barita and the install answer say so | Refuse Electron; drop `--disable-userns` for them (reopens forgeable identity, F5-A D7 item 10) |
+| B3 | Electron | Detected (5.5); launched in the box with `--no-sandbox --ozone-platform=wayland` appended (corrected in 0.10.1: the spec had `--ozone-platform-hint=auto`, which Electron 45 no longer knows, so it picked X11 and exited 1); the box sets `XDG_SESSION_TYPE=wayland`; Barita and the install answer say so | Refuse Electron; drop `--disable-userns` for them (reopens forgeable identity, F5-A D7 item 10) |
 | B4 | Versions on disk | Current version extracted plus its `.AppImage`; the previous one only as its `.AppImage`; rollback re-extracts | Both extracted |
 | P1 | Where «Origen» goes | Top of the profile editor, before «Compartir» | After «Lanzador» |
 | P2 | Accepting a new key | Typing the app's name, as the AUR approval | One button |
@@ -213,7 +213,7 @@ $XDG_DATA_HOME/calisto/appimages/<name>/
   ```toml
   [appimage]
   name = "obsidian"          # the store directory
-  electron = true            # appends --no-sandbox --ozone-platform-hint=auto inside the box only
+  electron = true            # appends --no-sandbox --ozone-platform=wayland inside the box only
   ```
   `exec = ["<data>/calisto/appimages/obsidian/current/tree/<program>", <image args>]` (absolute host path; N12). The F5-A validator accepts this
   path as the program only for a profile with `[appimage]` whose `name` matches the store directory.
@@ -233,7 +233,7 @@ version directory it created and the files; undo of an update or rollback swaps 
 - `--ro-bind-fd <fd of current/tree opened at launch> /app` (the version cannot change under a running box);
   `APPDIR=/app`, `APPIMAGE` unset, `ARGV0` = the entry's name.
 - The command after `--` must start with the profile's `exec` (F5-A M4). `calisto-run` replaces the tree prefix of that
-  first word by `/app` inside the box and appends `--no-sandbox --ozone-platform-hint=auto` when `electron`, before the
+  first word by `/app` inside the box and appends `--no-sandbox --ozone-platform=wayland` when `electron`, before the
   remaining arguments. File arguments go through the document portal as F5-A 4.6.
 - Panic and «Abrir sin perfil esta vez»: exec the entry command on the host as written (`current/tree/AppRun …`,
   Chromium's sandbox works there). Before the exec, still without reading a profile, `calisto-run` sets
@@ -337,8 +337,9 @@ curl, gpg as in the session); the scan is skipped and said.
 - Electron apps run without Chromium's own sandbox; the box is the only barrier between their renderer and the rest.
 - Chromium or Electron apps installed by other means still do not start in an F5-A profile; F5-B does not change
   that.
-- A very old Electron that ignores `--ozone-platform-hint` starts without a window. The box did start, so no
-  notice appears: Calisto cannot tell "no window" from "still loading" (honest gap).
+- An `AppImage` that exits on its own within 10 s of the start (any code but 0 and a stop someone sent) gives the
+  notice «Se cerró nada más arrancar dentro de su perfil (código N)…» with «Abrir sin perfil esta vez» (0.10.1). One
+  that keeps running without a window still says nothing: Calisto cannot tell "no window" from "still loading".
 - Proposals read library names; an app that loads sound another way gets no proposal.
 - A flaw in the squashfs reader runs as the user inside bubblewrap (THREAT_MODEL T7); `gpg` parses the key and
   signature, also in bubblewrap.
@@ -386,7 +387,7 @@ block every launch.
 ## 14. Not checked while designing
 
 The exact signature digest rule and how many real images carry one (C0); backhand's dependency tree and its
-handling of the samples' compression (C0); Obsidian's start with `--no-sandbox --ozone-platform-hint=auto` inside an
+handling of the samples' compression (C0); Obsidian's start with `--no-sandbox --ozone-platform=wayland` inside an
 F5-A box (no session runs a sample: the author's VAL row); whether F8's engine scans a
 400 MB tree within its job bounds; the GitHub API's unauthenticated rate limit (60 requests per hour) with many
 AppImages; how Celestina's launcher shows an absolute `Icon=` path.

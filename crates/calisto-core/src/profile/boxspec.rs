@@ -105,8 +105,9 @@ pub struct BoxSpec {
 
 /// Where an `AppImage`'s tree is inside the box.
 pub const APP_DIR: &str = "/app";
-/// Chromium's own sandbox cannot start in the box; Wayland when the Electron knows the hint (F5-B B3).
-pub const ELECTRON_ARGS: [&str; 2] = ["--no-sandbox", "--ozone-platform-hint=auto"];
+/// Chromium's own sandbox cannot start in the box, and the box has only Wayland: newer Electrons dropped
+/// `--ozone-platform-hint` and fall back to X11 without it (F5-B B3, found in validation, Electron 45).
+pub const ELECTRON_ARGS: [&str; 2] = ["--no-sandbox", "--ozone-platform=wayland"];
 
 /// The box's command for an `[appimage]` profile: the tree prefix of the program becomes `/app`, and an
 /// Electron gets [`ELECTRON_ARGS`] right after it, before the profile's own arguments. Other profiles keep
@@ -309,6 +310,8 @@ impl BoxSpec {
         out.push(("PATH".into(), "/usr/local/bin:/usr/bin".into()));
         out.push(("XDG_RUNTIME_DIR".into(), rt.to_string()));
         out.push(("WAYLAND_DISPLAY".into(), "wayland-0".into()));
+        // The box has no X server: toolkits that ask the session type pick Wayland.
+        out.push(("XDG_SESSION_TYPE".into(), "wayland".into()));
         out.push((
             "DBUS_SESSION_BUS_ADDRESS".into(),
             format!("unix:path={rt}/bus"),
@@ -625,7 +628,7 @@ mod tests {
 --ro-bind-data 3 /.flatpak-info --chdir /home/me \
 --setenv HOME /home/me --setenv USER me --setenv LANG es_ES.UTF-8 --setenv LC_TIME C \
 --setenv TERM xterm --setenv PATH /usr/local/bin:/usr/bin --setenv XDG_RUNTIME_DIR /run/user/1000 \
---setenv WAYLAND_DISPLAY wayland-0 --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/run/user/1000/bus \
+--setenv WAYLAND_DISPLAY wayland-0 --setenv XDG_SESSION_TYPE wayland --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/run/user/1000/bus \
 --setenv XDG_CONFIG_HOME /home/me/.config --setenv XDG_CURRENT_DESKTOP niri -- /usr/bin/x --";
         assert_eq!(text, want);
         assert!(
@@ -678,7 +681,7 @@ mod tests {
         let spec = box_spec(&profile, &resolved(&[]), &env(), "1234567890");
         assert_eq!(
             line(&spec.command),
-            "/app/AppRun --no-sandbox --ozone-platform-hint=auto --flag"
+            "/app/AppRun --no-sandbox --ozone-platform=wayland --flag"
         );
         // The profile, and so the menu entry and every host launch, keep the words without them.
         assert!(!profile.exec.iter().any(|a| a.contains("sandbox")));

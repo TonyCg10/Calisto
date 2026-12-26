@@ -70,6 +70,14 @@ pub fn chromium_failed(sign: &str, name: &str) -> String {
     )
 }
 
+/// An `AppImage` that ended at once inside its profile; the cause is in its own output, which Calisto does not read.
+#[must_use]
+pub fn appimage_failed(code: i32) -> String {
+    format!(
+        "Se cerró nada más arrancar dentro de su perfil (código {code}). Puede que necesite algo que el perfil no le da."
+    )
+}
+
 /// Q1: an `AppImage` the antivirus found something in opens only without its profile, chosen on the notice.
 #[must_use]
 pub fn detected(signature: Option<&str>) -> String {

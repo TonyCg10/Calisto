@@ -42,7 +42,7 @@ pub struct Profile {
 pub struct AppimageTable {
     /// The store directory `$XDG_DATA_HOME/calisto/appimages/<name>`.
     pub name: String,
-    /// Chromium inside: `--no-sandbox --ozone-platform-hint=auto` go after the program, in the box only.
+    /// Chromium inside: `--no-sandbox --ozone-platform=wayland` go after the program, in the box only.
     pub electron: bool,
 }
 
