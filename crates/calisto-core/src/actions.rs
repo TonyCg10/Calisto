@@ -11,6 +11,8 @@ use calisto_proto::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::appimage::store::{Links, Version};
+use crate::appimage::{self, AppimageTrees};
 use crate::aur::{Approval, PayloadKind, RuleId, valid_pkgbase};
 use crate::drift::{acks_path, peek_state, read_acks, write_acks, write_state};
 use crate::flatpak::{KeyFile, effective, is_broad, is_valid_app_id, parse_keyfile, without_mode};
@@ -164,6 +166,11 @@ pub trait PortalStore {
     }
     /// The systemd managers, when this service can call them; without them unit actions are refused.
     fn units(&self) -> Option<&dyn UnitManager> {
+        None
+    }
+
+    /// The AppImage extractor and process check; without it an undo that moves an AppImage is refused.
+    fn appimages(&self) -> Option<&dyn AppimageTrees> {
         None
     }
 
@@ -340,6 +347,32 @@ pub(crate) enum JEffect {
         before: bool,
         after: bool,
     },
+    /// The `current` and `previous` links of one AppImage (`app` is its store directory).
+    AppimageSwitch {
+        app: PathBuf,
+        before: Links,
+        after: Links,
+        /// The version directory an install or update filled.
+        created: Option<Version>,
+        /// The older `previous` the change deleted; no link to it comes back once its file is gone.
+        dropped: Option<Version>,
+        labels: Vec<(Version, String)>,
+    },
+    /// A store file (whole text, or hex for `key.gpg`; `None` = absent).
+    AppimageFile {
+        path: PathBuf,
+        hex: bool,
+        before: Option<String>,
+        after: Option<String>,
+    },
+    /// An image moved to the trash (`into` on the `after` side) or back.
+    AppimageTrash {
+        path: PathBuf,
+        trashed_as: PathBuf,
+        info: String,
+        sha256: String,
+        into: bool,
+    },
 }
 
 impl JEffect {
@@ -347,7 +380,9 @@ impl JEffect {
     pub(crate) fn wire(&self) -> Vec<Effect> {
         match self {
             // The wire's effects describe files and the portal; this change is told by `status`.
-            JEffect::Known { .. } | JEffect::Home { .. } => return Vec::new(),
+            JEffect::Known { .. } | JEffect::Home { .. } | JEffect::AppimageFile { .. } => {
+                return Vec::new();
+            }
             JEffect::File {
                 kind,
                 path,
@@ -502,7 +537,29 @@ impl JEffect {
                 }
             }
             JEffect::AurPending { pkgbase, .. } => Effect::AurPending { pkgbase },
-            JEffect::File { .. } | JEffect::Home { .. } => Effect::Drift { key: String::new() },
+            JEffect::AppimageSwitch {
+                app,
+                before,
+                after,
+                labels,
+                ..
+            } => Effect::Appimage {
+                name: app
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                before: appimage::plan::wire_versions(before, &labels),
+                after: appimage::plan::wire_versions(after, &labels),
+            },
+            JEffect::AppimageTrash {
+                path, trashed_as, ..
+            } => Effect::Trash {
+                path: path.to_string_lossy().into_owned(),
+                trashed_as: trashed_as.to_string_lossy().into_owned(),
+            },
+            JEffect::File { .. } | JEffect::Home { .. } | JEffect::AppimageFile { .. } => {
+                Effect::Drift { key: String::new() }
+            }
         }
     }
 
@@ -651,6 +708,45 @@ impl JEffect {
                 review,
                 reversed: !reversed,
             },
+            JEffect::AppimageSwitch {
+                app,
+                before,
+                after,
+                created,
+                dropped,
+                labels,
+            } => JEffect::AppimageSwitch {
+                app,
+                before: after,
+                after: before,
+                created,
+                dropped,
+                labels,
+            },
+            JEffect::AppimageFile {
+                path,
+                hex,
+                before,
+                after,
+            } => JEffect::AppimageFile {
+                path,
+                hex,
+                before: after,
+                after: before,
+            },
+            JEffect::AppimageTrash {
+                path,
+                trashed_as,
+                info,
+                sha256,
+                into,
+            } => JEffect::AppimageTrash {
+                path,
+                trashed_as,
+                info,
+                sha256,
+                into: !into,
+            },
             // The links belong to the call that made them; the other direction reports its own.
             JEffect::Unit {
                 scope,
@@ -694,6 +790,23 @@ impl JEffect {
                 into: false,
                 held,
             },
+            // The effect then says that the deleted `previous` does not come back.
+            JEffect::AppimageSwitch {
+                app,
+                before,
+                after,
+                created,
+                dropped,
+                labels,
+            } => JEffect::AppimageSwitch {
+                after: appimage::store::App::from_dir(&app)
+                    .map_or(after, |a| appimage::store::reachable(&a, after, dropped)),
+                app,
+                before,
+                created,
+                dropped,
+                labels,
+            },
             other => other,
         }
     }
@@ -713,6 +826,10 @@ impl JEffect {
                 *before = None;
                 *after = None;
             }
+            JEffect::AppimageFile { before, after, .. } => {
+                *before = None;
+                *after = None;
+            }
             JEffect::Unit { links, .. } => links.clear(),
             JEffect::AurApproval { before, after, .. } => {
                 *before = None;
@@ -728,11 +845,14 @@ impl JEffect {
             | JEffect::Panic { .. }
             | JEffect::Quarantine { .. }
             | JEffect::ScanAllow { .. }
-            | JEffect::ScanPath { .. } => {}
+            | JEffect::ScanPath { .. }
+            | JEffect::AppimageSwitch { .. }
+            | JEffect::AppimageTrash { .. } => {}
         }
     }
 
     /// A record read back from disk is not trusted: its names must still be ones the service would write.
+    #[allow(clippy::too_many_lines)] // one arm per effect kind
     pub(crate) fn is_sane(&self) -> bool {
         match self {
             JEffect::Override {
@@ -818,6 +938,26 @@ impl JEffect {
                 ..
             } => file_is_sane(kind, path, before.as_ref(), after.as_ref()),
             JEffect::Home { path, .. } => home_is_sane(path),
+            JEffect::AppimageSwitch {
+                app,
+                before,
+                after,
+                labels,
+                ..
+            } => appimage::plan::switch_is_sane(app, *before, *after, labels),
+            JEffect::AppimageFile {
+                path,
+                before,
+                after,
+                ..
+            } => appimage::store::store_file_is_sane(path, [before.as_ref(), after.as_ref()]),
+            JEffect::AppimageTrash {
+                path,
+                trashed_as,
+                info,
+                sha256,
+                ..
+            } => appimage::store::trash_is_sane(path, trashed_as, info, sha256),
             JEffect::Panic { path, .. } => panic_is_sane(path),
         }
     }
@@ -1114,6 +1254,7 @@ fn set_acked(
 }
 
 /// Does the target hold the value this effect has on `side`?
+#[allow(clippy::too_many_lines)] // one arm per effect kind
 pub(crate) fn matches(
     effect: &JEffect,
     side: Side,
@@ -1185,6 +1326,31 @@ pub(crate) fn matches(
             let added = peek_added(&roots.scan.paths).contains(&PathBuf::from(path));
             Ok(added == *side.pick(before, after))
         }
+        JEffect::AppimageSwitch {
+            app,
+            before,
+            after,
+            dropped,
+            ..
+        } => appimage::store::switch_matches(app, *side.pick(before, after), *dropped),
+        JEffect::AppimageFile {
+            path,
+            hex,
+            before,
+            after,
+        } => appimage::store::store_file_matches(path, *hex, side.pick(before, after).as_ref()),
+        JEffect::AppimageTrash {
+            path,
+            trashed_as,
+            sha256,
+            into,
+            ..
+        } => Ok(appimage::store::trash_matches(
+            path,
+            trashed_as,
+            sha256,
+            (side == Side::After) == *into,
+        )),
         // The store reverts what is still there and leaves what left the set, and a review is put
         // back only when nothing newer took its place: both always hold. So does a home, which holds the
         // application's own files.
@@ -1394,6 +1560,31 @@ fn apply(
             before,
             after,
         } => apply_panic(path, *side.pick(before, after)),
+        JEffect::AppimageSwitch {
+            app,
+            before,
+            after,
+            dropped,
+            ..
+        } => appimage::store::apply_switch(
+            app,
+            *side.pick(before, after),
+            *dropped,
+            portal.appimages(),
+        ),
+        JEffect::AppimageFile {
+            path,
+            hex,
+            before,
+            after,
+        } => appimage::store::apply_store_file(path, *hex, side.pick(before, after).as_deref()),
+        JEffect::AppimageTrash {
+            path,
+            trashed_as,
+            info,
+            into,
+            ..
+        } => appimage::store::apply_trash(path, trashed_as, info, (side == Side::After) == *into),
         JEffect::Known { undo, on, reversed } => {
             let store = portal.known().ok_or(Reason::InvalidTarget)?;
             // Forward is the action itself; backward is its undo.

@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod advisories;
+pub mod appimage;
 pub mod aur;
 pub mod child;
 pub mod config;
