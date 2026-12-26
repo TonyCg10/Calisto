@@ -445,8 +445,7 @@ age of its data.
 
 F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
 
-- **Engine.** A `clamd` of the user's own inside `calisto-session`'s reach,
-  started on the first queued file and stopped after 60 s without one. It runs
+- **Engine.** A `clamd` of the user's own, started on the first queued file and stopped after 60 s without one. It runs
   under `nice 19`, `ionice -c 3` and bubblewrap with every namespace unshared
   (no network), nested user namespaces disabled, no home, no `/proc`, no
   session bus and no display socket; it sees `/usr`, the signature database
@@ -457,7 +456,11 @@ F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
   120 s per file. A dead engine restarts once per job; one that misses a
   deadline is stopped, that file counts as an error and the restart is free.
   Three files in a row without an answer, or three failed starts, make the
-  area `unavailable`. New signatures from the system's `freshclam` restart
+  area `unavailable`. `calisto-session` starts it with `systemd-run --user` as
+  the transient unit `calisto-clamd-<pid>.service`: the service's own
+  `RestrictNamespaces=yes` stops bubblewrap, and its `MemoryHigh=64M` would
+  cover the engine's 1 GB. The unit is bound to the service (`BindsTo=`), so it
+  ends with it, a crash included. New signatures from the system's `freshclam` restart
   it at the next job. A resident system `clamd` would hold about 1 GB, and
   on-access scanning with fanotify can block file opens; Calisto uses neither.
 - **On arrival.** inotify on the downloads, documents and AppImage directories
@@ -684,7 +687,7 @@ Approved by the author on 2026-12-24.
 | D35 | Scans the person starts | A quick scan and a scan of a chosen path | None |
 | D36 | Quiet hours | Once a day, the first time on mains and idle for 10 min; stop when that ends | A time window; manual only |
 | D37 | False positives | Restore offers «No volver a avisar», on by default: an exemption by SHA-256 and signature | No exemption; exemption by path |
-| D38 | Where the work runs | Inside `calisto-session`; `clamd` in bubblewrap with no home, scanning descriptors Calisto passes | systemd timer and user unit: no idle condition; `clamscan` per batch |
+| D38 | Where the work runs | Inside `calisto-session`; `clamd` in bubblewrap with no home, in a transient user unit bound to the service, scanning descriptors Calisto passes | Namespaces allowed in the service's unit: loosens the whole service for one child; systemd timer and user unit: no idle condition; `clamscan` per batch |
 | D39 | Sidebar in Barita | One entry «Antivirus», tabs Análisis and Cuarentena, the quarantine count on the entry | Two entries |
 | D40 | Notices | On a detection, and once when the daily pass is 3 days late | One per scan |
 | D41 | Restore from a notice | Never; the notice opens Barita | A button on the notice |

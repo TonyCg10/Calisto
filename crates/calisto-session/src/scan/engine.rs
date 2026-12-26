@@ -1,4 +1,4 @@
-//! The on-demand `clamd`: started in bubblewrap on first use, handed open descriptors, stopped when idle.
+//! The on-demand `clamd`: started in bubblewrap, in a transient systemd user unit, on first use; handed open descriptors, stopped when idle.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -10,20 +10,21 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use calisto_core::fsutil::{create_dir_mode, write_atomic_mode};
 use calisto_core::scan::{Verdict, parse_reply};
+use calisto_core::{ChildSpec, run_child};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
-use rustix::process::{Pid, Signal, kill_process_group};
 
 use super::clamd_conf::clamd_conf;
 
 /// An empty queue this long stops the engine (it holds about 1 GiB).
 pub const IDLE_STOP: Duration = Duration::from_secs(60);
-/// Between `SIGTERM` and `SIGKILL` of the engine's process group.
+/// Between `SIGTERM` and `SIGKILL` of the engine's unit.
 pub const TERM_GRACE: Duration = Duration::from_secs(5);
 pub const START_TRIES: u32 = 3;
 pub const START_RETRY: Duration = Duration::from_secs(10);
@@ -37,6 +38,8 @@ pub const STDERR_LINE: usize = 512;
 /// Loading the signatures took 3.2 to 3.7 s on the reference machine (C0); a loaded machine gets room.
 const READY_DEADLINE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(100);
+const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const DATABASE_ENTRIES: usize = 256;
 
 /// Where the engine lives and what it may see.
@@ -138,6 +141,50 @@ pub fn bwrap_argv(spec: &EngineSpec) -> Vec<OsString> {
     out
 }
 
+/// The unit this process runs in, from `/proc/self/cgroup`. `None` for a name `BindsTo=` could misread.
+fn own_unit(cgroup: &str) -> Option<&str> {
+    let unit = cgroup.trim_end().rsplit('/').next()?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.@:\\".contains(&b);
+    (unit.ends_with(".service") && unit.bytes().all(plain)).then_some(unit)
+}
+
+/// The sandbox as a transient user unit. As a child of `calisto-session` it could not start: the
+/// service has `RestrictNamespaces=yes`, and its `MemoryHigh=64M` would cover the engine's 1 GiB.
+/// No `RestrictSUIDSGID=`: it disables `openat2`, which bubblewrap 0.13 needs.
+/// `owner` is bound, so the engine ends with the service, crash included.
+fn unit_argv(spec: &EngineSpec, unit: &str, owner: Option<&str>) -> Vec<OsString> {
+    let mut out: Vec<OsString> = [
+        SYSTEMD_RUN,
+        "--user",
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        "--unit",
+        unit,
+    ]
+    .map(OsString::from)
+    .to_vec();
+    let mut set = |property: String| out.extend(["-p".into(), OsString::from(property)]);
+    for property in [
+        "Description=Calisto antivirus engine (clamd)",
+        "NoNewPrivileges=yes",
+        "LockPersonality=yes",
+        "RestrictRealtime=yes",
+        "SystemCallArchitectures=native",
+    ] {
+        set(property.to_owned());
+    }
+    set(format!("TimeoutStopSec={}", TERM_GRACE.as_secs()));
+    if let Some(owner) = owner {
+        set(format!("BindsTo={owner}"));
+        set(format!("After={owner}"));
+    }
+    out.push("--".into());
+    out.extend(bwrap_argv(spec));
+    out
+}
+
 /// Why the engine cannot scan at all. A file that fails to scan is `Verdict::Error` instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
@@ -173,18 +220,22 @@ pub trait Running: Send {
     fn last_error(&self) -> String;
 }
 
-/// The real launcher: `nice`, `ionice`, `bwrap`, `clamd`, in a process group of its own.
+/// The real launcher: `nice`, `ionice`, `bwrap`, `clamd`, in a systemd user unit of its own.
 pub struct SandboxLaunch;
 
 impl Launch for SandboxLaunch {
     fn launch(&self, spec: &EngineSpec) -> io::Result<Box<dyn Running>> {
-        let argv = bwrap_argv(spec);
+        let unit = format!("calisto-clamd-{}.service", std::process::id());
+        let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let argv = unit_argv(spec, &unit, own_unit(&cgroup));
         let Some((program, rest)) = argv.split_first() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
         };
         let mut child = Command::new(program)
             .args(rest)
             .env_clear()
+            // How `systemd-run` finds the user manager; `bwrap --clearenv` keeps it from `clamd`.
+            .envs(std::env::var_os("XDG_RUNTIME_DIR").map(|dir| ("XDG_RUNTIME_DIR", dir)))
             .stdin(Stdio::null())
             // `clamd` prints each scanned file's real path there; nothing reads it.
             .stdout(Stdio::null())
@@ -198,7 +249,7 @@ impl Launch for SandboxLaunch {
                 .name("calisto-clamd-stderr".to_owned())
                 .spawn(move || keep_last_line(stderr, &last));
         }
-        Ok(Box::new(SandboxChild { child, last }))
+        Ok(Box::new(SandboxChild { child, unit, last }))
     }
 }
 
@@ -229,17 +280,10 @@ fn keep_last_line(mut stream: impl Read, last: &Mutex<String>) {
 }
 
 struct SandboxChild {
+    /// `systemd-run --wait`: it ends when the unit does.
     child: Child,
+    unit: String,
     last: Arc<Mutex<String>>,
-}
-
-impl SandboxChild {
-    fn signal(&self, signal: Signal) {
-        // The group id is the child's pid (`process_group(0)`); `clamd` dies with `bwrap`.
-        if let Some(pid) = i32::try_from(self.child.id()).ok().and_then(Pid::from_raw) {
-            let _ = kill_process_group(pid, signal);
-        }
-    }
 }
 
 impl Running for SandboxChild {
@@ -251,15 +295,19 @@ impl Running for SandboxChild {
         if self.has_exited() {
             return;
         }
-        self.signal(Signal::TERM);
-        let until = Instant::now() + TERM_GRACE;
-        while Instant::now() < until {
-            if self.has_exited() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(50));
+        // Ending `systemd-run` would leave the unit running. `stop` returns once the unit is gone:
+        // systemd sends `SIGKILL` after `TERM_GRACE`.
+        let stopped = run_child(
+            &ChildSpec {
+                argv: &[SYSTEMCTL, "--user", "stop", &self.unit],
+                stdout_cap: REPLY_CAP,
+                deadline: TERM_GRACE * 2,
+            },
+            &AtomicBool::new(false),
+        );
+        if stopped.is_err() {
+            let _ = self.child.kill();
         }
-        self.signal(Signal::KILL);
         let _ = self.child.wait();
     }
 

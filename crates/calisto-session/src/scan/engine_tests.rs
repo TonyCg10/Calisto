@@ -113,6 +113,40 @@ fn the_sandbox_argv_has_no_home_and_no_network() {
 }
 
 #[test]
+fn the_engine_runs_in_a_unit_bound_to_the_service() {
+    let spec = EngineSpec::new(Path::new("/run/user/1000/calisto/clamd"), 1024);
+    let text = |owner| -> Vec<String> {
+        unit_argv(&spec, "calisto-clamd-7.service", owner)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    let argv = text(Some("calisto-session.service"));
+    let split = argv.iter().position(|a| a == "--").expect("separator");
+    assert_eq!(argv[0], "/usr/bin/systemd-run");
+    assert!(argv[..split].contains(&"BindsTo=calisto-session.service".to_owned()));
+    assert!(argv[..split].contains(&"NoNewPrivileges=yes".to_owned()));
+    let sandbox: Vec<String> = bwrap_argv(&spec)
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(argv[split + 1..], sandbox);
+    assert!(!text(None).iter().any(|a| a.starts_with("BindsTo=")));
+}
+
+#[test]
+fn the_own_unit_comes_from_the_cgroup() {
+    let base = "0::/user.slice/user-1000.slice/user@1000.service/app.slice";
+    assert_eq!(
+        own_unit(&format!("{base}/calisto-session.service\n")),
+        Some("calisto-session.service")
+    );
+    assert_eq!(own_unit(&format!("{base}/app-term.scope\n")), None);
+    assert_eq!(own_unit("0::/a b.service\n"), None);
+    assert_eq!(own_unit(""), None);
+}
+
+#[test]
 fn the_engine_starts_on_first_use_and_reads_verdicts() {
     let mut s = setup();
     assert!(!s.engine.is_running());

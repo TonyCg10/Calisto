@@ -611,7 +611,9 @@ fn origin(record: Option<&QRecord>) -> Origin {
             mtime: None,
         },
         |r| Origin {
-            mode: r.mode & 0o7777,
+            // Without setuid, setgid and sticky: the service's `RestrictSUIDSGID=yes` refuses the whole
+            // mode, and the file came out of quarantine.
+            mode: r.mode & 0o777,
             mtime: u64::try_from(r.mtime)
                 .ok()
                 .map(|s| SystemTime::UNIX_EPOCH + Duration::new(s, r.mtime_nsec)),
@@ -1477,6 +1479,20 @@ mod tests {
         let error = enter(&dir_of(root, "q-000001"), &path, &scanned, "0").unwrap_err();
         assert!(matches!(error, MoveError::Replaced), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), b"other");
+    }
+
+    #[test]
+    fn a_restored_file_comes_back_without_its_setuid_bit() {
+        let f = Fixture::new("qstore");
+        let path = download(&f, "a.bin", BODY);
+        let id = quarantined(&arrive(&f, &path));
+        let root = &f.roots.scan.quarantine;
+        let mut record = read_record(root, &id).unwrap();
+        record.mode = 0o4755;
+        write_record(root, &id, &record).unwrap();
+        let result = act(&f, restore_action(&id, false), false);
+        assert_eq!(result.status, ResultStatus::Applied);
+        assert_eq!(mode(&path), 0o755);
     }
 
     #[test]
