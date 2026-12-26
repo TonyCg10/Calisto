@@ -450,15 +450,15 @@ fn unknown_compression_names_itself() {
 }
 
 #[test]
-fn the_reader_prints_one_line_for_fd_3() {
+fn the_reader_prints_one_line_for_its_stdin() {
     let scratch = Scratch::new("bin");
     let run = |bytes: &[u8]| {
         let _ = fs::remove_dir_all(scratch.out());
         fs::create_dir(scratch.out()).unwrap();
         scratch.image(bytes);
-        // The shell only opens fd 3 for the reader; the image is data.
+        // The shell opens the image read-only on stdin; the image is data.
         let output = Command::new("sh")
-            .args(["-c", "exec \"$0\" --report --out \"$1\" 3<\"$2\""])
+            .args(["-c", "exec \"$0\" --report --out \"$1\" <\"$2\""])
             .arg(env!("CARGO_BIN_EXE_calisto-appimage-read"))
             .arg(scratch.out())
             .arg(scratch.0.join("image.AppImage"))

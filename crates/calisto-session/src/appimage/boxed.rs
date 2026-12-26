@@ -19,7 +19,7 @@ const SYSTEMCTL: &str = "/usr/bin/systemctl";
 pub(crate) struct Sandbox {
     /// `(writable, host path, path in the box)`.
     pub(crate) binds: Vec<(bool, PathBuf, &'static str)>,
-    /// The reader reopens its image through `/proc`.
+    /// Mount `/proc` in the box.
     pub(crate) proc: bool,
     pub(crate) program: Vec<OsString>,
 }

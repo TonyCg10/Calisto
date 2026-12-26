@@ -105,7 +105,7 @@ pub(crate) fn read_image(
             (true, out.to_owned(), "/out"),
             (false, env.tools.reader.clone(), READER_INSIDE),
         ],
-        proc: true,
+        proc: false,
         program: [READER_INSIDE, "--report", "--stdin"]
             .map(OsString::from)
             .to_vec(),

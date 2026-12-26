@@ -1172,7 +1172,8 @@ impl Worker {
     /// Ends a job: its line in the history, the pass bookkeeping, and the paused pass resumes.
     fn finish(&mut self, job: &Active, stopped: bool) {
         if let Some(tree) = &job.tree {
-            let _ = tree.answer.send(if stopped {
+            // A file the engine could not read whole leaves the tree unscanned, not clean.
+            let _ = tree.answer.send(if stopped || job.errors > 0 {
                 TreeScan::NotScanned
             } else {
                 TreeScan::Clean

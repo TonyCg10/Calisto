@@ -575,3 +575,19 @@ fn undo_of_remove_needs_both_trash_files() {
         assert_eq!(f.tree(), before);
     }
 }
+
+#[test]
+fn sandbox_off_switches_are_dropped_in_any_spelling() {
+    for arg in [
+        "--no-sandbox",
+        "--no-sandbox=1",
+        "--disable-gpu-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-seccomp-filter-sandbox=true",
+    ] {
+        assert!(turns_sandbox_off(arg), "{arg}");
+    }
+    for arg in ["--x", "--no-sandboxing", "--disable-gpu", "--sandbox"] {
+        assert!(!turns_sandbox_off(arg), "{arg}");
+    }
+}

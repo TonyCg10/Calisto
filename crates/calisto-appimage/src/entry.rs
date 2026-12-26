@@ -14,8 +14,6 @@ const MAX_VALUE: usize = 4096;
 const MAX_VERSION: usize = 64;
 /// What the runtime of an `AppImage` starts.
 const APP_RUN: &str = "AppRun";
-/// Switches that turn Chromium's sandbox off; a host launch keeps it (N12).
-const SANDBOX_SWITCHES: [&str; 2] = ["--no-sandbox", "--disable-gpu-sandbox"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopFacts {
@@ -149,7 +147,7 @@ pub(crate) fn program(tree: &Tree, exec: &[ExecArg]) -> Result<Program, ReadErro
         name,
         path,
         args: lits
-            .filter(|a| !SANDBOX_SWITCHES.contains(a))
+            .filter(|a| !calisto_core::appimage::plan::turns_sandbox_off(a))
             .map(str::to_owned)
             .collect(),
         field: exec.iter().find_map(|a| match a {

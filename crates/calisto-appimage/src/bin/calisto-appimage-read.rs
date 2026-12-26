@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -31,12 +32,11 @@ fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let mut report = false;
     let mut out = PathBuf::from("/out");
-    // Stdin is the one descriptor a caller can hand over without unsafe, also through `systemd-run --pipe`.
-    let mut fd = 3;
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--report") => report = true,
-            Some("--stdin") => fd = 0,
+            // The image is always stdin; the flag stays for callers that name it.
+            Some("--stdin") => {}
             Some("--out") => match arguments.next() {
                 Some(path) => out = path.into(),
                 None => return usage(),
@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         return usage();
     }
     // Exit 0 with a report, 1 with a refusal.
-    let (line, code) = match read(fd, &out) {
+    let (line, code) = match read(&out) {
         Ok(line) => (line, ExitCode::SUCCESS),
         Err(error) => match serde_json::to_string(&Refusal::from(&error)) {
             Ok(line) => (line, ExitCode::FAILURE),
@@ -61,10 +61,13 @@ fn main() -> ExitCode {
     code
 }
 
-fn read(fd: u32, out: &std::path::Path) -> Result<String, ReadError> {
-    // Reopened through /proc: taking over a raw descriptor needs unsafe.
-    let image = File::open(format!("/proc/self/fd/{fd}"))
-        .map_err(|e| ReadError::Io(format!("opening the image on fd {fd}: {e}")))?;
+fn read(out: &std::path::Path) -> Result<String, ReadError> {
+    // A duplicate keeps the caller's read-only open; reopening `/proc/self/fd/0` could open it for writing.
+    let image = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(File::from)
+        .map_err(|e| ReadError::Io(format!("taking the image on stdin: {e}")))?;
     let dir =
         Dir::open(out).map_err(|e| ReadError::Io(format!("opening the output directory: {e}")))?;
     let probe = elf::probe(&image)?;

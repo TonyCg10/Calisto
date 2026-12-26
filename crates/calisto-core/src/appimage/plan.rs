@@ -34,8 +34,14 @@ const MAX_DISPLAY_BYTES: usize = 512;
 const MAX_UPDATE_LINE_BYTES: usize = 1024;
 const MAX_PROPOSALS: usize = 32;
 const SUFFIX: &str = "-appimage";
-/// Chromium's sandbox works on the host; inside the box the launcher adds these back (N12).
-const HOST_DROPPED_ARGS: [&str; 2] = ["--no-sandbox", "--disable-gpu-sandbox"];
+/// A switch that turns a Chromium sandbox off, with or without a value: `--no-sandbox`, `--no-sandbox=1`,
+/// `--disable-gpu-sandbox`, `--disable-setuid-sandbox`. The sandbox works on the host; inside the box the
+/// launcher adds its own switches back (N12).
+#[must_use]
+pub fn turns_sandbox_off(arg: &str) -> bool {
+    let switch = arg.split_once('=').map_or(arg, |(name, _)| name);
+    switch == "--no-sandbox" || (switch.starts_with("--disable-") && switch.ends_with("-sandbox"))
+}
 
 /// The base directories every path of a plan derives from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -519,11 +525,7 @@ fn app_of(places: &Places, name: &str) -> Result<App, Stop> {
 fn exec_of(places: &Places, name: &str, image: &Image) -> Result<Vec<String>, Stop> {
     let program = appimage_tree(&places.data_home, name).join(&image.program);
     let program = program.to_str().ok_or(Reason::InvalidTarget)?.to_owned();
-    let args = image
-        .args
-        .iter()
-        .filter(|a| !HOST_DROPPED_ARGS.contains(&a.as_str()))
-        .cloned();
+    let args = image.args.iter().filter(|a| !turns_sandbox_off(a)).cloned();
     Ok(std::iter::once(program).chain(args).collect())
 }
 

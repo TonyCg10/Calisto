@@ -16,8 +16,9 @@ use crate::{MAX_DEPTH, MAX_INODES, MAX_NAME, MAX_TREE, ReadError, too_large, uns
 const METADATA: usize = 8 << 10;
 /// Per table: 128 MiB of inodes or of directory entries, far over what 200 000 of them need.
 const MAX_BLOCKS: u64 = 16 << 10;
-/// backhand keeps every fragment block it decompresses until the end.
-const MAX_FRAGMENTS: u64 = 2 << 30;
+/// backhand keeps every fragment block it decompresses until the end. Under the reader's 1 GiB memory
+/// cap, so a big fragment table is `too_large`, not a killed reader.
+const MAX_FRAGMENTS: u64 = 768 << 20;
 /// Sum of the path lengths of the listing, which lives in memory.
 const MAX_PATHS: usize = 64 << 20;
 const NOT_SET: u64 = u64::MAX;
