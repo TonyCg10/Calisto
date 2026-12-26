@@ -15,6 +15,8 @@ use crate::notify::{Bus, Notice};
 /// Detection notices in one window before the rest wait in Barita.
 const NOTICES_PER_WINDOW: u32 = 5;
 const WINDOW: Duration = Duration::from_secs(60);
+/// A pass past its move cap can hold files for hours; the person hears of it once in this long.
+const BURST_WINDOW: Duration = Duration::from_secs(6 * 3600);
 
 /// Where notices go; the session bus in the service, a list in tests.
 pub(crate) trait Notifier: Send {
@@ -178,7 +180,7 @@ impl OnFound for Quarantiner {
                 if fresh
                     && self
                         .burst_told
-                        .is_none_or(|t| now.duration_since(t) >= WINDOW)
+                        .is_none_or(|t| now.duration_since(t) >= BURST_WINDOW)
                 {
                     self.burst_told = Some(now);
                     self.tell(&notice(

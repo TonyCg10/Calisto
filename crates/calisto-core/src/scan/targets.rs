@@ -195,13 +195,25 @@ fn program_file(fs: &dyn TargetFs, path: PathBuf, home: &Path) -> Option<PathBuf
                 Some(dir) if target.is_relative() => dir.join(target),
                 _ => target,
             };
-            (target.starts_with(home)
-                && !target.components().any(|c| c == Component::ParentDir)
-                && is_regular(fs, &target))
-            .then_some(target)
+            let target = without_parents(&target);
+            (target.starts_with(home) && is_regular(fs, &target)).then_some(target)
         }
         Kind::Dir | Kind::Other => None,
     }
+}
+
+/// `..` taken out by name, as `ln -sr` writes it. A linked folder on the way can make this another path;
+/// the caller then finds no regular file, or holds one more file than it had to.
+fn without_parents(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out
 }
 
 struct Targets {
@@ -580,7 +592,7 @@ mod tests {
             .add("/home/u/.local/bin/rel", Node::LinkTo("x".into()))
             .add(
                 "/home/u/.local/bin/out",
-                Node::LinkTo("/opt/elsewhere".into()),
+                Node::LinkTo("../../../../opt/elsewhere".into()),
             );
         fs.units = vec![
             "%h/.local/bin/x --flag".into(),
@@ -601,8 +613,9 @@ mod tests {
                 ("/home/u/.local/bin/x".to_owned(), Place::Startup),
                 ("/home/u/.local/bin/bare".to_owned(), Place::Startup),
                 ("/home/u/100%/p".to_owned(), Place::Startup),
+                ("/home/u/src/build/tool".to_owned(), Place::Startup),
             ],
-            "a link out of the home or with `..` is not followed, `%t` is unknown"
+            "a link out of the home is not followed, `%t` is unknown"
         );
         fs.add(
             "/home/u/.local/bin/linked",

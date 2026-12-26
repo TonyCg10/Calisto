@@ -865,6 +865,7 @@ impl Worker {
         let total = Self::count_pass(&mut feed);
         let mut job = Active::new(ScanKind::Daily, "watched", Feed::Pass(feed), forced);
         job.total = Some(total);
+        job.moved = self.pass.moved;
         self.job = Some(job);
         self.next_quiet = Instant::now() + self.env.settings.quiet_poll_running;
     }
@@ -938,6 +939,10 @@ impl Worker {
                     FoundOutcome::Quarantined => {
                         job.moved += 1;
                         job.found += 1;
+                        if job.kind == ScanKind::Daily {
+                            self.pass.moved = job.moved;
+                            self.save_pass();
+                        }
                     }
                     FoundOutcome::Held => job.found += 1,
                 }
@@ -1061,6 +1066,7 @@ impl Worker {
             } else {
                 self.pass.last_complete = Some(unix_now());
                 self.pass.cursor = None;
+                self.pass.moved = 0;
                 self.save_pass();
                 self.queue_counts();
             }

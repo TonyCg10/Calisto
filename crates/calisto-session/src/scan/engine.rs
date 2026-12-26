@@ -29,6 +29,8 @@ pub const START_TRIES: u32 = 3;
 pub const START_RETRY: Duration = Duration::from_secs(10);
 /// One file's scan, reply included.
 pub const FILE_DEADLINE: Duration = Duration::from_secs(120);
+/// Unanswered files in a row before the engine counts as broken, not the files.
+const MAX_MISSED: u32 = 3;
 pub const REPLY_CAP: usize = 4096;
 /// The last stderr line kept for the `unavailable` state.
 pub const STDERR_LINE: usize = 512;
@@ -334,6 +336,8 @@ pub struct Engine {
     started_in_job: bool,
     /// The last stop was Calisto's own, of a live engine that missed its deadline: the restart is free.
     free_restart: bool,
+    /// Files in a row a live engine did not answer for.
+    missed: u32,
     retry: Duration,
     file_deadline: Duration,
 }
@@ -350,6 +354,7 @@ impl Engine {
             restart_left: true,
             started_in_job: false,
             free_restart: false,
+            missed: 0,
             retry: START_RETRY,
             file_deadline: FILE_DEADLINE,
         }
@@ -376,6 +381,8 @@ impl Engine {
     /// signatures are older than the database's newest file.
     pub fn begin_job(&mut self) {
         self.restart_left = true;
+        self.free_restart = false;
+        self.missed = 0;
         if self
             .loaded
             .zip(newest_signatures(&self.spec.database))
@@ -389,7 +396,8 @@ impl Engine {
     /// Scans one open file. A file the engine fails on is `Ok(Verdict::Error)`; the job goes on.
     ///
     /// # Errors
-    /// The engine is missing, does not start, or stopped twice in this job.
+    /// The engine is missing, does not start, stopped twice in this job, or left `MAX_MISSED` files in a
+    /// row without an answer.
     pub fn scan(&mut self, file: &File) -> Result<Verdict, EngineError> {
         if self.running.as_mut().is_some_and(|r| r.has_exited()) {
             self.discard();
@@ -409,13 +417,22 @@ impl Engine {
         let reply = self.send(file);
         self.last_used = Instant::now();
         match reply {
-            Ok(bytes) => Ok(parse_reply(&bytes)),
+            Ok(bytes) => {
+                self.missed = 0;
+                Ok(parse_reply(&bytes))
+            }
             Err(e) => {
                 // A dead engine uses the job's one restart. A live one that missed its deadline
                 // fails this file only (spec 4): it is stopped and the next file restarts it for free.
                 let died = self.exits_soon();
                 self.stop();
                 self.free_restart = !died;
+                self.missed = if died { 0 } else { self.missed + 1 };
+                if self.missed >= MAX_MISSED {
+                    return Err(EngineError::Unavailable(format!(
+                        "no answer for {MAX_MISSED} files in a row: {e}"
+                    )));
+                }
                 Ok(Verdict::Error(e.to_string()))
             }
         }

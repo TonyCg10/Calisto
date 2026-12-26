@@ -341,13 +341,13 @@ impl TargetFs for RealFs {
             .collect()
     }
 
-    /// Systemd is not asked: a user unit starts with the session when the symlink that enables it
-    /// sits in a `*.target.wants` directory of `~/.config/systemd/user`; its `ExecStart=` lines come
-    /// from the unit file there, or from the file the link names when that is under the home.
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         fs::read_link(path)
     }
 
+    /// Systemd is not asked: a user unit starts with the session when the symlink that enables it
+    /// sits in a `*.target.wants` directory of `~/.config/systemd/user`; its `ExecStart=` lines come
+    /// from the unit file there, or from the file the link names when that is under the home.
     fn session_exec_starts(&self) -> Vec<String> {
         let base = self.home.join(".config/systemd/user");
         let Ok(read) = fs::read_dir(&base) else {

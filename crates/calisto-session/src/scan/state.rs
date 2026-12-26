@@ -25,6 +25,8 @@ pub struct PassFile {
     /// When the service first looked, so a new install is not late on its first day.
     pub first_seen: Option<u64>,
     pub cursor: Option<Cursor>,
+    /// Files the unfinished pass moved on its own: a resumed pass goes on counting towards its cap.
+    pub moved: usize,
     /// The `late` marker a notice went out for: the last complete pass, or `never`.
     pub late_noticed: Option<String>,
 }
@@ -172,6 +174,7 @@ mod tests {
                 place: "quick".to_owned(),
                 path: "/x".to_owned(),
             }),
+            moved: 3,
             late_noticed: Some("never".to_owned()),
         };
         save_pass(&file, &pass).expect("save");

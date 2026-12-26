@@ -72,7 +72,7 @@ Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are his
 
 - `how`: `arrival`, `daily`, `quick` or `path`.
 - `state`: `quarantined`; `held` (detected in a running program's file, not moved; `quarantine_move` moves it);
-  `gone` (`data` was removed by hand).
+  `gone` (`data` was removed by hand, or a held file is no longer where it was detected).
 - `reason` (optional, absent when none): a short English diagnostic: why a detection was not moved, or, on a
   `quarantined` item, a fact about the move (other hard links still name the file).
 - Items `allow:<sha256>:<signature>` are the exemptions: a detection with that hash and signature is recorded

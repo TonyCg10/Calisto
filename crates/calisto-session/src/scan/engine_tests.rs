@@ -166,14 +166,25 @@ fn a_hung_or_garbled_engine_fails_that_file_only() {
 }
 
 #[test]
-fn deadlines_fail_the_file_and_never_end_the_job() {
+fn deadlines_fail_the_file_and_three_in_a_row_the_engine() {
     let mut s = setup();
     s.engine.begin_job();
     let hang = file(&s.tmp, "hang", "hang");
     let clean = file(&s.tmp, "clean", "clean");
-    for _ in 0..3 {
+    for _ in 0..2 {
+        for _ in 0..2 {
+            assert!(matches!(s.engine.scan(&hang), Ok(Verdict::Error(_))));
+        }
+        assert_eq!(s.engine.scan(&clean), Ok(Verdict::Clean));
+    }
+    for _ in 0..2 {
         assert!(matches!(s.engine.scan(&hang), Ok(Verdict::Error(_))));
     }
+    assert!(matches!(
+        s.engine.scan(&hang),
+        Err(EngineError::Unavailable(_))
+    ));
+    s.engine.begin_job();
     assert_eq!(s.engine.scan(&clean), Ok(Verdict::Clean));
 }
 

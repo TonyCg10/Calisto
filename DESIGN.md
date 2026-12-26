@@ -425,8 +425,10 @@ F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
   `$XDG_RUNTIME_DIR/calisto/clamd/` only. Calisto opens each file
   itself (`O_NOFOLLOW`, regular files) and hands the descriptor over
   `SCM_RIGHTS` with `zFILDES`; `clamd` never receives a path. Reply 4 KiB,
-  120 s per file. A dead engine restarts once per job; three failed starts make
-  the area `unavailable`. New signatures from the system's `freshclam` restart
+  120 s per file. A dead engine restarts once per job; one that misses a
+  deadline is stopped, that file counts as an error and the restart is free.
+  Three files in a row without an answer, or three failed starts, make the
+  area `unavailable`. New signatures from the system's `freshclam` restart
   it at the next job. A resident system `clamd` would hold about 1 GB, and
   on-access scanning with fanotify can block file opens; Calisto uses neither.
 - **On arrival.** inotify on the downloads, documents and AppImage directories
@@ -450,7 +452,13 @@ F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
   longer names the scanned inode; across filesystems Calisto copies from the
   scanned descriptor, verifies the SHA-256 and only then removes the source.
   A detection in a running program or one that starts with the session is
-  reported, not moved (`held`); «Mover a cuarentena» moves it. Restore checks
+  reported, not moved (`held`); «Mover a cuarentena» moves it. One job moves at
+  most 20 files on its own, and a resumed pass goes on with its count; the rest
+  are `held` until the person moves them. A file whose path is not UTF-8 or is
+  over 4096 bytes is `held` too, and neither Calisto nor «Mover a cuarentena»
+  can move it: the person deletes it by hand. If another file takes the path
+  during a move and cannot go back, it stays as `stray` in the quarantine
+  folder, never as `data`. Restore checks
   the hash, recreates a missing directory and never overwrites: an occupied
   path gets `name (devuelto).ext`. «No volver a avisar» adds an exemption keyed
   by SHA-256 and signature. Calisto deletes nothing.

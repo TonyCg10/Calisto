@@ -981,6 +981,29 @@ fn a_job_moves_at_most_its_cap_and_holds_the_rest() {
 }
 
 #[test]
+fn a_resumed_pass_goes_on_counting_towards_its_cap() {
+    let mut r = Rig::new();
+    r.outcome = FoundOutcome::Quarantined;
+    write_files(&r.places.documents, "virus", 4);
+    save_pass(
+        &r.places.pass_file(),
+        &PassFile {
+            moved: MAX_AUTO_MOVES_PER_JOB - 1,
+            ..PassFile::default()
+        },
+    )
+    .expect("save");
+    r.start();
+    wait_for("the pass", || {
+        load_pass(&r.places.pass_file()).last_complete.is_some()
+    });
+    let seen = r.seen.lock().expect("lock").clone();
+    let held = seen.iter().filter(|d| d.3 == Some(HeldKind::Burst)).count();
+    assert_eq!((seen.len(), held), (4, 3));
+    assert_eq!(load_pass(&r.places.pass_file()).moved, 0);
+}
+
+#[test]
 fn a_scan_of_the_home_never_enters_the_quarantine() {
     let mut r = Rig::new();
     let data = r.places.quarantine.join("q-000001/data");
