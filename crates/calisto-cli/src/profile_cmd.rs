@@ -3,7 +3,7 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use calisto_proto::{
     Action, ActionResult, CandidateItem, Message, ProfileItem, Request, ResultStatus,
@@ -266,9 +266,9 @@ impl Cmd<'_> {
         let Ok(item) = serde_json::from_value::<ProfileItem>(value.clone()) else {
             return Err(ClientError::BadMessage("profile item".to_owned()).into());
         };
-        let created = std::fs::metadata(self.env.profile_file(name))
-            .and_then(|meta| meta.modified())
-            .ok()
+        // The time Calisto wrote it first; the file's own time moves with every edit.
+        let created = calisto_core::created_at(&self.env.state_dir.join("profiles.json"), name)
+            .map(|secs| UNIX_EPOCH + Duration::from_secs(secs))
             .and_then(|time| views::stamp(time, self.env.now, self.env.utc_offset))
             .map(|s| words::created_at(&s.day, s.relative, &s.clock));
         let text = views::render_profile(&item, created.as_deref());
@@ -524,7 +524,6 @@ pub fn panic_since(env: &Env) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::time::{Duration, UNIX_EPOCH};
 
     use calisto_proto::{ActionResult, Area, Reason};
     use serde_json::json;
@@ -927,16 +926,17 @@ Se queda: ~/.local/share/calisto/homes/org.calisto.run.mpv
     }
 
     #[test]
-    fn view_prints_the_block_with_the_creation_time_of_the_file() {
+    fn view_prints_the_block_with_the_recorded_creation_time() {
         let tmp = Tmp::new("view");
         let env = tmp.env();
         let file = env.profile_file("mpv");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let written = std::fs::File::create(&file).unwrap();
+        std::fs::File::create(&file).unwrap();
         // 2026-12-23T22:10:00Z is 23:10 local one hour east.
-        written
-            .set_modified(UNIX_EPOCH + Duration::from_secs(1_798_113_600 - 13 * 3600 - 50 * 60))
-            .unwrap();
+        let record = env.state_dir.join("profiles-created.json");
+        std::fs::create_dir_all(&env.state_dir).unwrap();
+        let at = 1_798_113_600 - 13 * 3600 - 50 * 60;
+        std::fs::write(&record, format!("{{\"mpv\":{at}}}")).unwrap();
         let fake = Fake::new(
             Vec::new(),
             vec![mpv_profile(&env.home)],
@@ -949,6 +949,25 @@ Se queda: ~/.local/share/calisto/homes/org.calisto.run.mpv
             "{out}"
         );
         assert!(out.contains("  Sonido          sí · también puede usar el micrófono\n"));
+    }
+
+    #[test]
+    fn view_says_no_creation_time_it_does_not_know() {
+        let tmp = Tmp::new("view-unknown");
+        let env = tmp.env();
+        let file = env.profile_file("mpv");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::File::create(&file).unwrap();
+        let fake = Fake::new(
+            Vec::new(),
+            vec![mpv_profile(&env.home)],
+            result(ResultStatus::Applied, false, None),
+        );
+        let (_, out) = run(&env, Some(&fake), Flags::default(), "", |c| c.view("mpv"));
+        assert!(
+            out.starts_with("mpv · org.calisto.run.mpv · tapa mpv.desktop\n"),
+            "{out}"
+        );
     }
 
     #[allow(clippy::redundant_closure_for_method_calls)] // `Cmd::list` as a path fails higher-ranked lifetimes

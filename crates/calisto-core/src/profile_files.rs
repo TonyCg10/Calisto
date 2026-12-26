@@ -284,6 +284,48 @@ pub fn recorded_hashes(record: &Path) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// `profiles-created.json`, beside `profiles.json`: when Calisto first wrote each profile, Unix seconds. An
+/// edit changes the file's time, not this; a profile written before 0.10.2 has none.
+#[must_use]
+pub fn created_record(record: &Path) -> PathBuf {
+    record.with_file_name("profiles-created.json")
+}
+
+/// When Calisto created `name`, if it knows.
+#[must_use]
+pub fn created_at(record: &Path, name: &str) -> Option<u64> {
+    created_times(&created_record(record)).get(name).copied()
+}
+
+fn created_times(path: &Path) -> BTreeMap<String, u64> {
+    read_capped(path, MAX_RECORD_BYTES)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Best effort: a lost creation time only drops «creado» from `perfil ver`.
+fn update_created(record: &Path, name: &str, present: bool) {
+    let path = created_record(record);
+    let mut map = created_times(&path);
+    let changed = if present {
+        if map.contains_key(name) {
+            false
+        } else {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            map.insert(name.to_owned(), now);
+            true
+        }
+    } else {
+        map.remove(name).is_some()
+    };
+    if changed && let Ok(bytes) = serde_json::to_vec(&map) {
+        let _ = write_atomic_mode(&path, &bytes, PRIVATE_FILE);
+    }
+}
+
 fn update_record(record: &Path, name: &str, text: Option<&str>) -> Result<(), Reason> {
     let mut map = recorded_hashes(record);
     match text {
@@ -298,7 +340,9 @@ fn update_record(record: &Path, name: &str, text: Option<&str>) -> Result<(), Re
     if let Some(dir) = record.parent() {
         create_dir_mode(dir, PRIVATE_DIR).map_err(|_| Reason::Io)?;
     }
-    write_atomic_mode(record, &bytes, PRIVATE_FILE).map_err(|_| Reason::Io)
+    write_atomic_mode(record, &bytes, PRIVATE_FILE).map_err(|_| Reason::Io)?;
+    update_created(record, name, text.is_some());
+    Ok(())
 }
 
 /// Writes or removes one file as `side` of an effect says. `mode` is the mode the side holds, if the record kept one.
@@ -428,4 +472,33 @@ pub(crate) fn panic_is_sane(path: &Path) -> bool {
     plain_absolute(path)
         && name_of(path) == Some("panic")
         && path.parent().and_then(name_of) == Some("calisto")
+}
+
+#[cfg(test)]
+mod created_tests {
+    use super::*;
+
+    #[test]
+    fn the_creation_time_survives_edits_and_goes_with_the_profile() {
+        let dir = std::env::temp_dir().join(format!("calisto-created-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let record = dir.join("state/profiles.json");
+        let kind = FileKind::Profile {
+            name: "mpv".into(),
+            record: record.clone(),
+        };
+        let path = dir.join("mpv.toml");
+        apply_file(&kind, &path, Some("a"), None).expect("create");
+        let first = created_at(&record, "mpv").expect("recorded");
+        std::fs::write(
+            created_record(&record),
+            format!("{{\"mpv\":{}}}", first - 600),
+        )
+        .expect("older");
+        apply_file(&kind, &path, Some("b"), None).expect("edit");
+        assert_eq!(created_at(&record, "mpv"), Some(first - 600));
+        apply_file(&kind, &path, None, None).expect("remove");
+        assert_eq!(created_at(&record, "mpv"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

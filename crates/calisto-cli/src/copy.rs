@@ -1205,8 +1205,23 @@ pub const PANIC_NO_CALISTOD: &str =
 pub const PANIC_STOPPED: &str =
     "calistod parado: la tabla de bloqueos murió con él y no queda ningún bloqueo.";
 pub const PANIC_MARKED: &str = "Escrito /etc/calisto/disabled: calistod no aplicará reglas al arrancar y Calisto no hará cambios (tampoco en los perfiles) hasta que lo quites.";
-pub const PANIC_UNDO: &str =
-    "Para volver: sudo rm /etc/calisto/disabled && sudo systemctl enable --now calistod";
+pub const PANIC_UNDO: &str = "Para volver: calisto panic --off (pide tu contraseña).";
+pub const PANIC_ASK_OFF: &str = "\nVolver a poner los bloqueos de red necesita tu contraseña. Si la cancelas, las aplicaciones aisladas ya han vuelto, pero los bloqueos siguen quitados.";
+pub const PANIC_CMD_CLEAR: &str = "sudo rm -f /etc/calisto/disabled /etc/calisto/panic-left-off";
+pub const PANIC_CMD_START: &str = "sudo systemctl start calistod";
+pub const PANIC_CLEARED: &str = "Quitado /etc/calisto/disabled: Calisto vuelve a hacer cambios.";
+pub const PANIC_STARTED: &str = "calistod en marcha: tus bloqueos de red vuelven a aplicarse.";
+pub const PANIC_LEFT_OFF: &str = "calistod sigue parado, como estaba antes del pánico.";
+pub const PANIC_OFF_ROOT_DRY: &str = "Prueba hecha: se quitaría /etc/calisto/disabled y se arrancaría calistod. No se ha cambiado nada.";
+pub const PANIC_OFF_ROOT_DRY_LEFT_OFF: &str = "Prueba hecha: se quitaría /etc/calisto/disabled; calistod seguiría parado, como estaba antes del pánico. No se ha cambiado nada.";
+
+pub fn panic_clear_failed(why: &str) -> String {
+    format!("no se pudo quitar /etc/calisto/disabled: {why}; prueba: {PANIC_CMD_CLEAR}")
+}
+
+pub fn panic_start_failed(why: &str) -> String {
+    format!("no se pudo arrancar calistod ({why}); prueba: {PANIC_CMD_START}")
+}
 
 pub fn panic_mark_failed(why: &str) -> String {
     format!("no se pudo escribir /etc/calisto/disabled: {why}")
@@ -1216,8 +1231,7 @@ pub fn panic_stop_failed(why: &str) -> String {
     format!("no se pudo parar calistod ({why}); prueba: {PANIC_CMD_STOP}")
 }
 pub const PANIC_ROOT_DRY: &str = "Prueba hecha: se escribiría /etc/calisto/disabled y se pararía calistod. No se ha cambiado nada.";
-pub const PANIC_NETWORK_STILL_OFF: &str =
-    "La red sigue sin los bloqueos y Calisto no hace cambios: /etc/calisto/disabled está puesto.";
+pub const PANIC_NETWORK_STILL_OFF: &str = "\nLas aplicaciones aisladas ya han vuelto. La red sigue sin los bloqueos y Calisto no hace cambios: /etc/calisto/disabled está puesto. Para terminar, corre:";
 pub const PANIC_NO_PERSON: &str = "No está claro qué usuario pidió esto (SUDO_UID falta o no vale): sus aplicaciones aisladas no se han tocado. Corre como ese usuario calisto panic, sin sudo.";
 pub const PANIC_PARTIAL: &str = "panic no terminó: queda por hacer lo que se dice arriba";
 

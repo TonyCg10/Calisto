@@ -64,7 +64,9 @@ pub use overview::overview;
 pub use pipewire::{Graph, SensorUse, parse_stream};
 pub use portal::{PORTAL_TABLES, portal_items};
 pub use procnet::{BoundSocket, exposure, listener_items, parse_tcp, parse_udp};
-pub use profile_files::{FileKind, Overlay, PlanFail, ProfilePlanner, recorded_hashes};
+pub use profile_files::{
+    FileKind, Overlay, PlanFail, ProfilePlanner, created_at, created_record, recorded_hashes,
+};
 pub use protected::{is_network_protected, is_protected, is_protected_with};
 pub use store::{AreaStore, Replaced, to_entries};
 pub use time::{parse_rfc3339, rfc3339};

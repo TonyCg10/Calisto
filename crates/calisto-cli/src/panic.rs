@@ -23,6 +23,19 @@ const MARK_ARGV: [&str; 6] = [
     "/dev/null",
     DISABLED_PATH,
 ];
+/// Written by panic when `calistod` was not running before it: `--off` then leaves it stopped.
+const LEFT_OFF_PATH: &str = "/etc/calisto/panic-left-off";
+const LEFT_OFF_ARGV: [&str; 6] = [
+    "/usr/bin/install",
+    "-D",
+    "-m",
+    "0644",
+    "/dev/null",
+    LEFT_OFF_PATH,
+];
+const CLEAR_ARGV: [&str; 4] = ["/usr/bin/rm", "-f", DISABLED_PATH, LEFT_OFF_PATH];
+const START_ARGV: [&str; 3] = ["/usr/bin/systemctl", "start", "calistod"];
+const ACTIVE_ARGV: [&str; 4] = ["/usr/bin/systemctl", "is-active", "--quiet", "calistod"];
 const SUDO: &str = "/usr/bin/sudo";
 const UNIT_FILES: [&str; 2] = [
     "/etc/systemd/system/calistod.service",
@@ -56,6 +69,12 @@ pub trait Runner {
     fn calistod_installed(&self) -> bool;
     /// Whether the kill switch is there.
     fn is_disabled(&self) -> bool;
+    /// Whether `calistod` runs now; asked before panic stops it.
+    fn calistod_active(&mut self) -> bool;
+    /// Whether panic found `calistod` stopped ([`LEFT_OFF_PATH`]).
+    fn left_off(&self) -> bool;
+    /// `argv` with root's rights, when this process has them.
+    fn root(&mut self, argv: &[&str]) -> Result<(), String>;
     /// Who ran `sudo`; `None` when that is not clear.
     fn person(&mut self) -> Option<Person>;
     /// The person's half, run as that person: root never writes in their home.
@@ -85,6 +104,18 @@ impl Runner for System {
 
     fn is_disabled(&self) -> bool {
         calisto_session::kill_switch_present(Path::new(DISABLED_PATH))
+    }
+
+    fn calistod_active(&mut self) -> bool {
+        run_as_root(&ACTIVE_ARGV, MARK_DEADLINE).is_ok()
+    }
+
+    fn left_off(&self) -> bool {
+        std::fs::symlink_metadata(LEFT_OFF_PATH).is_ok()
+    }
+
+    fn root(&mut self, argv: &[&str]) -> Result<(), String> {
+        run_as_root(argv, STOP_DEADLINE)
     }
 
     fn person(&mut self) -> Option<Person> {
@@ -251,6 +282,12 @@ pub fn as_root(
     if dry_run {
         if on {
             say(copy::PANIC_ROOT_DRY);
+        } else if runner.is_disabled() {
+            say(if runner.calistod_installed() && !runner.left_off() {
+                copy::PANIC_OFF_ROOT_DRY
+            } else {
+                copy::PANIC_OFF_ROOT_DRY_LEFT_OFF
+            });
         }
         let apps = if let Some(person) = &person {
             say(&copy::panic_apps_dry(on, &person.name));
@@ -283,10 +320,51 @@ pub fn as_root(
     let network = if on {
         network_as_root(runner, say)
     } else {
-        "unchanged"
+        network_back_as_root(runner, say)
     };
-    tell_way_back(on, network, runner, say);
+    if on && matches!(network, "applied" | "failed") && runner.is_disabled() {
+        say(copy::PANIC_UNDO);
+    }
     Report { apps, network }
+}
+
+/// `--off` as root: the switch goes, and `calistod` starts again unless panic found it stopped.
+fn network_back_as_root(runner: &mut dyn Runner, say: &mut dyn FnMut(&str)) -> &'static str {
+    if !runner.is_disabled() {
+        return "unchanged";
+    }
+    let restart = runner.calistod_installed() && !runner.left_off();
+    let cleared = runner.root(&CLEAR_ARGV);
+    tell_cleared(&cleared, say);
+    let started = if cleared.is_ok() && restart {
+        let started = runner.root(&START_ARGV);
+        tell_started(&started, say);
+        started
+    } else {
+        if cleared.is_ok() && runner.calistod_installed() {
+            say(copy::PANIC_LEFT_OFF);
+        }
+        Ok(())
+    };
+    if cleared.is_ok() && started.is_ok() {
+        "applied"
+    } else {
+        "failed"
+    }
+}
+
+fn tell_cleared(cleared: &Result<(), String>, say: &mut dyn FnMut(&str)) {
+    match cleared {
+        Ok(()) => say(copy::PANIC_CLEARED),
+        Err(why) => say(&copy::panic_clear_failed(why)),
+    }
+}
+
+fn tell_started(started: &Result<(), String>, say: &mut dyn FnMut(&str)) {
+    match started {
+        Ok(()) => say(copy::PANIC_STARTED),
+        Err(why) => say(&copy::panic_start_failed(why)),
+    }
 }
 
 /// Root writes the switch first, so a failed stop still keeps the rules off at the next start.
@@ -294,6 +372,10 @@ fn network_as_root(runner: &mut dyn Runner, say: &mut dyn FnMut(&str)) -> &'stat
     if !runner.calistod_installed() {
         say(copy::PANIC_NO_CALISTOD);
         return "absent";
+    }
+    // Remembered first, so `--off` puts calistod back only as it was.
+    if !runner.calistod_active() {
+        let _ = runner.root(&LEFT_OFF_ARGV);
     }
     let marked = runner.mark_disabled();
     match &marked {
@@ -316,15 +398,6 @@ fn tell_stopped(stopped: &Result<(), String>, say: &mut dyn FnMut(&str)) {
     }
 }
 
-fn tell_way_back(on: bool, network: &str, runner: &dyn Runner, say: &mut dyn FnMut(&str)) {
-    if !on && runner.is_disabled() {
-        say(copy::PANIC_NETWORK_STILL_OFF);
-        say(copy::PANIC_UNDO);
-    } else if matches!(network, "applied" | "failed") && runner.is_disabled() {
-        say(copy::PANIC_UNDO);
-    }
-}
-
 /// How the network half stands, for the person's `--json`: it asks for nothing and changes nothing.
 pub fn for_json(on: bool, dry_run: bool, runner: &mut dyn Runner) -> &'static str {
     if std::env::var_os(APPS_ONLY).is_some() {
@@ -342,8 +415,7 @@ pub fn network_as_person(
     say: &mut dyn FnMut(&str),
 ) -> &'static str {
     if !on {
-        tell_way_back(false, "unchanged", runner, say);
-        return "unchanged";
+        return network_back_as_person(dry_run, ask, runner, say);
     }
     if !runner.calistod_installed() {
         say(copy::PANIC_NO_CALISTOD);
@@ -356,6 +428,9 @@ pub fn network_as_person(
     if ask {
         say(copy::PANIC_ASK);
         if runner.authorise() {
+            if !runner.calistod_active() {
+                let _ = runner.sudo(&LEFT_OFF_ARGV);
+            }
             let marked = runner.sudo(&MARK_ARGV);
             match &marked {
                 Ok(()) => say(copy::PANIC_MARKED),
@@ -368,7 +443,9 @@ pub fn network_as_person(
             } else {
                 "failed"
             };
-            tell_way_back(true, network, runner, say);
+            if runner.is_disabled() {
+                say(copy::PANIC_UNDO);
+            }
             return network;
         }
     }
@@ -376,6 +453,56 @@ pub fn network_as_person(
     say("");
     say(&format!("  {}", copy::PANIC_CMD_DISABLE));
     say(&format!("  {}", copy::PANIC_CMD_STOP));
+    "needs_root"
+}
+
+/// `--off` without root: the isolated applications are already back; the network half asks for the password.
+fn network_back_as_person(
+    dry_run: bool,
+    ask: bool,
+    runner: &mut dyn Runner,
+    say: &mut dyn FnMut(&str),
+) -> &'static str {
+    if !runner.is_disabled() {
+        return "unchanged";
+    }
+    let restart = runner.calistod_installed() && !runner.left_off();
+    if dry_run {
+        say(if restart {
+            copy::PANIC_OFF_ROOT_DRY
+        } else {
+            copy::PANIC_OFF_ROOT_DRY_LEFT_OFF
+        });
+        return "dry_run";
+    }
+    if ask {
+        say(copy::PANIC_ASK_OFF);
+        if runner.authorise() {
+            let cleared = runner.sudo(&CLEAR_ARGV);
+            tell_cleared(&cleared, say);
+            let started = if cleared.is_ok() && restart {
+                let started = runner.sudo(&START_ARGV);
+                tell_started(&started, say);
+                started
+            } else {
+                if cleared.is_ok() && runner.calistod_installed() {
+                    say(copy::PANIC_LEFT_OFF);
+                }
+                Ok(())
+            };
+            return if cleared.is_ok() && started.is_ok() {
+                "applied"
+            } else {
+                "failed"
+            };
+        }
+    }
+    say(copy::PANIC_NETWORK_STILL_OFF);
+    say("");
+    say(&format!("  {}", copy::PANIC_CMD_CLEAR));
+    if restart {
+        say(&format!("  {}", copy::PANIC_CMD_START));
+    }
     "needs_root"
 }
 
@@ -394,9 +521,26 @@ mod tests {
         fail_apps: bool,
         wrong_password: bool,
         person: Option<Person>,
+        inactive: bool,
+        left_off: bool,
     }
 
     impl Fake {
+        fn apply(&mut self, argv: &[&str]) -> Result<(), String> {
+            if argv == STOP_ARGV {
+                return self.stop();
+            }
+            if argv == MARK_ARGV {
+                self.disabled = true;
+            } else if argv == LEFT_OFF_ARGV {
+                self.left_off = true;
+            } else if argv == CLEAR_ARGV {
+                self.disabled = false;
+                self.left_off = false;
+            }
+            Ok(())
+        }
+
         fn stop(&mut self) -> Result<(), String> {
             if self.fail_stop {
                 Err("estado 5".to_owned())
@@ -422,6 +566,16 @@ mod tests {
         fn is_disabled(&self) -> bool {
             self.disabled
         }
+        fn calistod_active(&mut self) -> bool {
+            !self.inactive
+        }
+        fn left_off(&self) -> bool {
+            self.left_off
+        }
+        fn root(&mut self, argv: &[&str]) -> Result<(), String> {
+            self.calls.push(format!("root {}", argv.join(" ")));
+            self.apply(argv)
+        }
         fn person(&mut self) -> Option<Person> {
             self.person.clone()
         }
@@ -439,12 +593,7 @@ mod tests {
         }
         fn sudo(&mut self, argv: &[&str]) -> Result<(), String> {
             self.calls.push(format!("sudo {}", argv.join(" ")));
-            if argv == STOP_ARGV {
-                self.stop()
-            } else {
-                self.disabled = true;
-                Ok(())
-            }
+            self.apply(argv)
         }
     }
 
@@ -517,16 +666,81 @@ mod tests {
     }
 
     #[test]
-    fn off_with_sudo_lifts_the_flag_and_tells_how_the_network_comes_back() {
+    fn off_with_sudo_undoes_both_halves() {
         let mut fake = Fake {
             person: ana(),
             disabled: true,
             ..Fake::default()
         };
         let (said, report) = root(false, false, &mut fake);
-        assert_eq!(fake.calls, ["apps 1000 false"]);
+        assert_eq!(
+            fake.calls,
+            [
+                "apps 1000 false",
+                "root /usr/bin/rm -f /etc/calisto/disabled /etc/calisto/panic-left-off",
+                "root /usr/bin/systemctl start calistod"
+            ]
+        );
+        assert!(report.complete() && !fake.disabled);
+        assert!(said.contains(copy::PANIC_STARTED));
+    }
+
+    #[test]
+    fn a_calistod_stopped_before_panic_stays_stopped_after_it() {
+        let mut fake = Fake {
+            person: ana(),
+            inactive: true,
+            ..Fake::default()
+        };
+        root(true, false, &mut fake);
+        assert!(fake.left_off && fake.disabled);
+        fake.calls.clear();
+        let (said, report) = root(false, false, &mut fake);
         assert!(report.complete());
-        assert!(said.contains(copy::PANIC_UNDO));
+        assert!(
+            !fake.calls.iter().any(|c| c.contains("start")),
+            "{:?}",
+            fake.calls
+        );
+        assert!(said.contains(copy::PANIC_LEFT_OFF) && !fake.left_off);
+    }
+
+    #[test]
+    fn off_as_the_person_asks_once_and_says_what_is_left_when_cancelled() {
+        let mut fake = Fake {
+            disabled: true,
+            ..Fake::default()
+        };
+        let (said, network) = person(false, false, true, &mut fake);
+        assert_eq!(network, "applied");
+        assert_eq!(
+            fake.calls,
+            [
+                "password",
+                "sudo /usr/bin/rm -f /etc/calisto/disabled /etc/calisto/panic-left-off",
+                "sudo /usr/bin/systemctl start calistod"
+            ]
+        );
+        assert!(said.contains(copy::PANIC_STARTED));
+
+        let mut fake = Fake {
+            disabled: true,
+            wrong_password: true,
+            ..Fake::default()
+        };
+        let (said, network) = person(false, false, true, &mut fake);
+        assert_eq!(network, "needs_root");
+        assert!(fake.disabled);
+        assert!(said.contains(copy::PANIC_NETWORK_STILL_OFF));
+        assert!(said.contains(copy::PANIC_CMD_CLEAR) && said.contains(copy::PANIC_CMD_START));
+
+        let mut fake = Fake {
+            disabled: true,
+            ..Fake::default()
+        };
+        let (said, network) = person(false, true, true, &mut fake);
+        assert_eq!(network, "dry_run");
+        assert!(fake.calls.is_empty() && said.contains(copy::PANIC_OFF_ROOT_DRY));
     }
 
     #[test]
