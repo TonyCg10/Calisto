@@ -317,6 +317,7 @@ dependencies = [
 name = "calisto-session"
 version = "0.9.0"
 dependencies = [
+ "calisto-appimage",
  "calisto-aur",
  "calisto-core",
  "calisto-proto",

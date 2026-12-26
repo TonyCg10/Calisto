@@ -21,6 +21,7 @@ use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 pub(crate) use actions::{SessionPlanner, find_folders};
 pub(crate) use area::ProfilesSource;
 pub(crate) use candidates::CandidatesSource;
+pub(crate) use running::Scopes;
 
 use crate::Context;
 use crate::sources::flatpak::app_ids;

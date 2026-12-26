@@ -209,6 +209,14 @@ fn remove(env: &ProfileEnv, name: &str, files: &mut Overlay) -> Result<(), PlanF
     let id = profile::id_of(name);
     let profile_path = env.profile_path(name);
     let profile_text = files.read(&profile_path)?;
+    // An AppImage's profile goes with its store and its image: `appimage_remove` (N15).
+    if profile_text
+        .as_deref()
+        .and_then(|t| profile::parse(t).ok())
+        .is_some_and(|p| p.appimage.is_some())
+    {
+        return Err(refused(Reason::Appimage));
+    }
     let menu_path = env.menu_path(&id);
     let menu_text = files.read(&menu_path)?;
     let entry = profile_text

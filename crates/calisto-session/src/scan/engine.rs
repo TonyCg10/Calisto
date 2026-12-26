@@ -146,7 +146,7 @@ pub fn bwrap_argv(spec: &EngineSpec) -> Vec<OsString> {
 
 /// The unit this process runs in, from `/proc/self/cgroup`. `None` for a name with a `\\`,
 /// which `systemd-run -p` unescapes into another name.
-fn own_unit(cgroup: &str) -> Option<&str> {
+pub(crate) fn own_unit(cgroup: &str) -> Option<&str> {
     let unit = cgroup.trim_end().rsplit('/').next()?;
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b);
     (unit.ends_with(".service") && unit.bytes().all(plain)).then_some(unit)

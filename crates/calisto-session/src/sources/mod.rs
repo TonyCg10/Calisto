@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use crate::Source;
 use crate::actions::{KILL_SWITCH, user_roots};
+use crate::appimage::{self, AppimagesSource, Hub};
 use crate::notify::Bus;
 use crate::scan::jobs::{CountOnly, Jobs, OnFound};
 use crate::scan::move_::Quarantiner;
@@ -62,8 +63,13 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
     // quarantine:  files moved by the antivirus, held detections, exemptions
     // overview:    folds the others; added last
     let filed = Arc::new(AtomicU64::new(0));
-    let found = detection_seam(config, &filed);
-    vec![
+    let appimages = state
+        .as_deref()
+        .and_then(|dir| appimage::Env::discover(config, dir));
+    let found = detection_seam(config, &filed, appimages.as_ref());
+    let scans = Jobs::new(config.antivirus.enabled);
+    let appimages = appimages.map(|env| Hub::new(env, Some(scans.clone())));
+    let mut sources: Vec<Box<dyn Source>> = vec![
         Box::new(flatpak::PermissionsSource),
         Box::new(flatpak_apps::FlatpakAppsSource),
         Box::new(journal::JournalSource),
@@ -80,31 +86,42 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
         Box::new(aur_pending::AurPendingSource::new(state.as_deref())),
-        Box::new(scans::ScansSource::with_found(
-            Jobs::new(config.antivirus.enabled),
-            found,
-        )),
+        Box::new(scans::ScansSource::with_found(scans, found)),
         Box::new(quarantine::QuarantineSource::new(filed)),
         Box::new(crate::profiles::ProfilesSource::new()),
         Box::new(crate::profiles::CandidatesSource::new()),
-        Box::new(overview::OverviewSource),
-    ]
+    ];
+    if let Some(hub) = appimages {
+        sources.push(Box::new(AppimagesSource::new(hub)));
+    }
+    sources.push(Box::new(overview::OverviewSource));
+    sources
 }
 
 /// What happens to a detection: the quarantine files it. Without a home or data directory nothing can
 /// be moved or written, and detections are only counted.
-fn detection_seam(config: &Config, filed: &Arc<AtomicU64>) -> Box<dyn OnFound> {
+fn detection_seam(
+    config: &Config,
+    filed: &Arc<AtomicU64>,
+    appimages: Option<&appimage::Env>,
+) -> Box<dyn OnFound> {
     let roots = crate::state_dir()
         .and_then(|dir| user_roots(&dir, config.actions.enabled))
         .filter(|roots| roots.scan.ready());
     match roots {
-        Some(roots) => Box::new(Quarantiner::new(
-            roots,
-            PathBuf::from(KILL_SWITCH),
-            config.antivirus.notify,
-            Box::new(Bus::new()),
-            Arc::clone(filed),
-        )),
+        Some(roots) => {
+            let quarantiner = Quarantiner::new(
+                roots,
+                PathBuf::from(KILL_SWITCH),
+                config.antivirus.notify,
+                Box::new(Bus::new()),
+                Arc::clone(filed),
+            );
+            Box::new(match appimages {
+                Some(env) => quarantiner.with_appimages(env.store()),
+                None => quarantiner,
+            })
+        }
         None => Box::new(CountOnly),
     }
 }

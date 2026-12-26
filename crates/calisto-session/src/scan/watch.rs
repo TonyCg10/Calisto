@@ -14,7 +14,7 @@ use calisto_core::scan::is_partial;
 use calisto_proto::WatchKind;
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
-use super::places::{KeepOut, MAX_DEPTH, valid_watch};
+use super::places::{KeepOut, MAX_DEPTH, is_store_tree, valid_watch};
 
 /// Watches the session holds at most (spec 5.1); past it, files wait for the daily pass.
 pub const MAX_WATCHES: usize = 8192;
@@ -262,7 +262,7 @@ impl Watcher {
         let mut stack = vec![(top.to_path_buf(), 0_usize)];
         let mut queued = 0;
         while let Some((dir, depth)) = stack.pop() {
-            if self.wds.contains_key(&dir) || self.keep_out.covers(&dir) {
+            if self.wds.contains_key(&dir) || self.keep_out.covers(&dir) || is_store_tree(&dir) {
                 continue;
             }
             if self.dirs.len() >= self.cap {

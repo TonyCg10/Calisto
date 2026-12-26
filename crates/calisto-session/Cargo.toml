@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 calisto-proto = { path = "../calisto-proto" }
 calisto-core = { path = "../calisto-core" }
+# calisto-appimage: the ELF probe, update information, zsync and SHA-1; its reader binary runs in a sandbox.
+calisto-appimage = { path = "../calisto-appimage" }
 # calisto-aur: the approval record the `reviews` area publishes.
 calisto-aur = { path = "../calisto-aur" }
 # serde_json: area items travel between sources and the broker as JSON values.
@@ -24,6 +26,8 @@ zbus.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+# testkit: fixture AppImages the tests build and never run.
+calisto-appimage = { path = "../calisto-appimage", features = ["testkit"] }
 # p2p: the permission store tests serve a fake store on a private peer connection, never on a bus.
 zbus = { workspace = true, features = ["p2p"] }
 

@@ -51,13 +51,13 @@ pub(super) fn count_scopes<'a>(names: impl IntoIterator<Item = &'a str>) -> Runn
 
 /// The user manager over the session bus; the connection is made on first use and dropped on an error.
 #[derive(Default)]
-pub(super) struct Scopes {
+pub(crate) struct Scopes {
     connection: Mutex<Option<Connection>>,
 }
 
 impl Scopes {
     /// Instances alive now. A failure counts none.
-    pub(super) fn count(&self) -> Running {
+    pub(crate) fn count(&self) -> Running {
         let Ok(mut guard) = self.connection.lock() else {
             return Running::new();
         };

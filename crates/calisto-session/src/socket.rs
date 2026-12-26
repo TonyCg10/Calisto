@@ -20,6 +20,7 @@ use calisto_proto::{
 };
 
 use crate::actions::{Job, Lanes};
+use crate::appimage;
 use crate::broker::{Command, Line};
 use crate::log;
 use crate::relay::Relay;
@@ -408,6 +409,7 @@ fn serve(
             })
             .ok()
             .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
+            .map(|message| for_version(message, version))
         }
         Request::Scan { what, path } => Some(Message::Result(match scans {
             None => refused(Reason::Disabled),
@@ -418,12 +420,23 @@ fn serve(
                 Err(Refusal::InvalidTarget) => refused(Reason::InvalidTarget),
             },
         })),
-        Request::AppimageInspect { .. } | Request::AppimageCheck { .. } => {
-            Some(Message::Error(ProtocolError::new(
-                ErrorCode::Unavailable,
-                "AppImage support is not implemented yet",
-            )))
-        }
+        Request::AppimageInspect { path } => Some(match lanes.appimages.as_deref() {
+            None => unavailable_appimages(),
+            Some(hub) => match hub.inspect(&path) {
+                Ok(found) => Message::Inspected(Box::new(found)),
+                Err(failure) => Message::Result(refused(failure.reason)),
+            },
+        }),
+        Request::AppimageCheck { name } => Some(match lanes.appimages.as_deref() {
+            None => unavailable_appimages(),
+            Some(hub) => match appimage::check(&hub.env, name.as_deref()) {
+                Ok(results) => {
+                    hub.touch();
+                    Message::Checked { results }
+                }
+                Err(failure) => Message::Result(refused(failure.reason)),
+            },
+        }),
         Request::ScanStop => {
             if let Some(scans) = scans {
                 scans.stop();
@@ -439,6 +452,24 @@ fn serve(
     });
     let _ = write_message(stream, version, &message);
     let _ = stream.shutdown(Shutdown::Both);
+}
+
+fn unavailable_appimages() -> Message {
+    Message::Error(ProtocolError::new(
+        ErrorCode::Unavailable,
+        "AppImage support is not available",
+    ))
+}
+
+/// A word a peer's version does not have is sent as the closest one it does (N15).
+fn for_version(mut message: Message, version: u32) -> Message {
+    if version < 9
+        && let Message::Result(result) = &mut message
+        && result.reason == Some(Reason::Appimage)
+    {
+        result.reason = Some(Reason::InvalidTarget);
+    }
+    message
 }
 
 fn applied() -> ActionResult {
@@ -591,7 +622,14 @@ mod tests {
         let (tx, _commands) = mpsc::channel();
         let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let accept = thread::spawn({
-            let (lanes, running) = (Lanes { apply, dry }, Arc::clone(&running));
+            let (lanes, running) = (
+                Lanes {
+                    apply,
+                    dry,
+                    appimages: None,
+                },
+                Arc::clone(&running),
+            );
             let relay = Arc::new(Relay::system(tmp.path().join("calistod.sock")));
             move || accept_loop(&bound.listener, &tx, &lanes, &relay, None, &running)
         });

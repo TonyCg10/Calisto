@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -50,6 +51,24 @@ pub enum Job {
     Path(PathBuf),
 }
 
+/// What the antivirus said of one new tree (7.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TreeScan {
+    Clean,
+    /// The signature name.
+    Detected(String),
+    /// Off, no engine, or the job was cut.
+    NotScanned,
+}
+
+/// A tree waiting for, or under, the engine.
+struct TreeRequest {
+    root: PathBuf,
+    answer: Sender<TreeScan>,
+    /// The asker stopped waiting.
+    abandoned: Arc<AtomicBool>,
+}
+
 /// A scan the person asked for is already queued or running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Busy;
@@ -82,6 +101,9 @@ struct Inbox {
     stop: bool,
     quiet_changed: bool,
     woken: bool,
+    trees: VecDeque<TreeRequest>,
+    /// No worker will answer: it could not start, or it has stopped.
+    closed: bool,
 }
 
 struct Shared {
@@ -150,6 +172,44 @@ impl Jobs {
         drop(inbox);
         self.wake();
         Ok(())
+    }
+
+    /// Queues a new tree with the arrivals' priority. The answer is `NotScanned` at once when nothing can scan.
+    /// Raise the flag to give up.
+    pub(crate) fn submit_tree(&self, root: PathBuf) -> (Receiver<TreeScan>, Arc<AtomicBool>) {
+        let (answer, receiver) = mpsc::channel();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let mut inbox = self.inbox();
+        if self.shared.enabled && !inbox.closed {
+            inbox.trees.push_back(TreeRequest {
+                root,
+                answer,
+                abandoned: Arc::clone(&abandoned),
+            });
+            drop(inbox);
+            self.wake();
+        } else {
+            drop(inbox);
+            let _ = answer.send(TreeScan::NotScanned);
+        }
+        (receiver, abandoned)
+    }
+
+    /// Answers every waiting tree `NotScanned`; with `for_good`, every later one too.
+    pub(crate) fn refuse_trees(&self, for_good: bool) {
+        let mut inbox = self.inbox();
+        inbox.closed |= for_good;
+        for request in inbox.trees.drain(..) {
+            let _ = request.answer.send(TreeScan::NotScanned);
+        }
+    }
+
+    fn waiting_trees(&self) -> bool {
+        !self.inbox().trees.is_empty()
+    }
+
+    fn pop_tree(&self) -> Option<TreeRequest> {
+        self.inbox().trees.pop_front()
     }
 
     /// The `scan` request: checks it, then queues it.
@@ -302,6 +362,12 @@ pub enum FoundOutcome {
 /// What happens to a detection. C4 only counts; the quarantine takes over the seam.
 pub trait OnFound: Send {
     fn found(&mut self, detection: Detection) -> FoundOutcome;
+
+    /// Did the person exempt this file for this signature? Asked for a new tree, where nothing is filed: a
+    /// detection deletes it.
+    fn allowed(&self, _detection: &Detection) -> bool {
+        false
+    }
 }
 
 /// Counts and moves nothing.
@@ -441,6 +507,8 @@ struct Active {
     moved: usize,
     /// What runs now and what starts with the session, read at the job's first detection.
     programs: Option<HashMap<PathBuf, HeldKind>>,
+    /// The new tree this job was started for; taken when answered.
+    tree: Option<TreeRequest>,
 }
 
 impl Active {
@@ -461,6 +529,7 @@ impl Active {
             cursor_saved_at: 0,
             moved: 0,
             programs: None,
+            tree: None,
         }
     }
 }
@@ -586,6 +655,7 @@ impl Worker {
         self.last_publish = Some(Instant::now());
         self.dirty = false;
         if !self.env.config.enabled {
+            self.jobs.refuse_trees(true);
             return;
         }
         while !shutdown.load(Ordering::Acquire) {
@@ -598,6 +668,7 @@ impl Worker {
             }
         }
         self.stop_all();
+        self.jobs.refuse_trees(true);
         self.engine_stop();
     }
 
@@ -652,8 +723,40 @@ impl Worker {
         }
     }
 
+    fn start_tree(&mut self, request: TreeRequest) {
+        self.env.engine.begin_job();
+        let keep_out = self.env.places.keep_out();
+        let root = request.root.clone();
+        let mut job = Active::new(
+            ScanKind::Arrival,
+            &root.to_string_lossy(),
+            Feed::Walk(Walk::new(&root, None, MAX_FILES, &keep_out)),
+            false,
+        );
+        job.tree = Some(request);
+        self.job = Some(job);
+        self.dirty = true;
+    }
+
     fn drive(&mut self, now: Instant) -> bool {
+        if !self.engine_usable(now) {
+            self.jobs.refuse_trees(false);
+        }
+        let trees = self.jobs.waiting_trees();
         let arrivals = self.jobs.waiting_arrivals() > 0 && self.engine_usable(now);
+        // A tree goes before arrivals and interrupts a pass as they do.
+        if trees
+            && self.paused.is_none()
+            && self
+                .job
+                .as_ref()
+                .is_none_or(|j| j.kind != ScanKind::Arrival)
+        {
+            self.paused = self.job.take();
+            if let Some(request) = self.jobs.pop_tree() {
+                self.start_tree(request);
+            }
+        }
         if self.job.is_none() {
             if arrivals {
                 self.env.engine.begin_job();
@@ -896,6 +999,13 @@ impl Worker {
     }
 
     fn step(&mut self, job: &mut Active) -> Step {
+        if job
+            .tree
+            .as_ref()
+            .is_some_and(|t| t.abandoned.load(Ordering::Acquire))
+        {
+            return Step::Done;
+        }
         let uid = self.env.places.uid;
         let Some(item) = next_item(&mut job.feed, &self.jobs, uid) else {
             return Step::Done;
@@ -919,6 +1029,26 @@ impl Worker {
         job.scanned += 1;
         match self.env.engine.scan(&file) {
             Ok(Verdict::Clean) => {}
+            Ok(Verdict::Found(signature)) if job.tree.is_some() => {
+                let detection = Detection {
+                    file,
+                    path: item.path,
+                    shown: item.shown,
+                    signature,
+                    how: job.kind,
+                    held: None,
+                    engine: None,
+                };
+                if self.env.found.allowed(&detection) {
+                    job.allowed += 1;
+                } else {
+                    job.found += 1;
+                    if let Some(tree) = job.tree.take() {
+                        let _ = tree.answer.send(TreeScan::Detected(detection.signature));
+                    }
+                    return Step::Done;
+                }
+            }
             Ok(Verdict::Found(signature)) => {
                 let held = self.hold(job, &item);
                 let outcome = self.env.found.found(Detection {
@@ -949,6 +1079,9 @@ impl Worker {
             }
             Ok(Verdict::NotFullyScanned(_) | Verdict::Error(_)) => job.errors += 1,
             Err(error) => {
+                if let Some(tree) = job.tree.take() {
+                    let _ = tree.answer.send(TreeScan::NotScanned);
+                }
                 job.done -= 1;
                 job.scanned -= 1;
                 if matches!(job.feed, Feed::Arrivals) {
@@ -973,6 +1106,8 @@ impl Worker {
             }
         }
         let env = &self.env;
+        // The AppImage store is report-only: nothing in it is moved (N14).
+        let stored = item.shown.starts_with(&env.places.appimages);
         let programs = job.programs.get_or_insert_with(|| {
             held_targets(env.fs.as_ref(), &env.places.home, env.places.uid)
                 .into_iter()
@@ -992,6 +1127,9 @@ impl Worker {
             .or_else(|| real.and_then(|r| programs.get(&r)))
         {
             return Some(*kind);
+        }
+        if stored {
+            return Some(HeldKind::Unsafe);
         }
         (job.moved >= MAX_AUTO_MOVES_PER_JOB).then_some(HeldKind::Burst)
     }
@@ -1032,6 +1170,13 @@ impl Worker {
 
     /// Ends a job: its line in the history, the pass bookkeeping, and the paused pass resumes.
     fn finish(&mut self, job: &Active, stopped: bool) {
+        if let Some(tree) = &job.tree {
+            let _ = tree.answer.send(if stopped {
+                TreeScan::NotScanned
+            } else {
+                TreeScan::Clean
+            });
+        }
         let kind = job.kind;
         let worth_recording = if kind == ScanKind::Arrival {
             job.scanned > 0

@@ -1,6 +1,7 @@
 //! Calisto session service: area sources, the ordering broker and the session socket.
 
 mod actions;
+pub mod appimage;
 mod broker;
 use calisto_core::child;
 mod copy;
@@ -65,6 +66,10 @@ pub trait Source {
     fn spawn(self: Box<Self>, ctx: Context) -> JoinHandle<()>;
     /// The handle the socket routes `scan` and `scan_stop` to; only the `scans` source has one.
     fn scan_jobs(&self) -> Option<scan::jobs::Jobs> {
+        None
+    }
+    /// The AppImage jobs the actions and requests go to; only the `appimages` source has them.
+    fn appimages(&self) -> Option<Arc<appimage::Hub>> {
         None
     }
 }
@@ -157,10 +162,18 @@ impl Service {
         let publisher = Publisher::new(tx.clone());
         let (apply, apply_rx) = mpsc::channel();
         let (dry, dry_rx) = mpsc::channel();
-        let backend = backend.map(Arc::new);
+        let appimages = sources.iter().find_map(|source| source.appimages());
+        let backend = backend.map(|mut backend| {
+            backend.appimages.clone_from(&appimages);
+            Arc::new(backend)
+        });
         actions::spawn(apply_rx, backend.clone(), publisher.clone());
         actions::spawn_dry(dry_rx, backend);
-        let lanes = Lanes { apply, dry };
+        let lanes = Lanes {
+            apply,
+            dry,
+            appimages,
+        };
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut covered = Vec::new();
         let mut scans = None;

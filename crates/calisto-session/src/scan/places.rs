@@ -17,6 +17,33 @@ use super::engine::open_target;
 /// Files one pass may scan, and the depth below a root it may descend (spec 5.2).
 pub const MAX_FILES: usize = 200_000;
 pub const MAX_DEPTH: usize = 32;
+/// Deeper in the AppImage store: a tree may nest 64 levels, below `<name>/v<k>/tree`.
+const STORE_DEPTH: usize = 72;
+
+/// Where `path` enters the AppImage store, as the components below `…/calisto/appimages`.
+fn below_store(path: &Path) -> Option<std::path::Components<'_>> {
+    let mut components = path.components();
+    let mut calisto = false;
+    for component in components.by_ref() {
+        let name = component.as_os_str();
+        if calisto && name == "appimages" {
+            return Some(components);
+        }
+        calisto = name == "calisto";
+    }
+    None
+}
+
+/// `<store>/<name>/v<k>/tree` (or the one being extracted): covered by its install's job and the daily pass,
+/// not watched.
+pub(crate) fn is_store_tree(path: &Path) -> bool {
+    let Some(rest) = below_store(path) else {
+        return false;
+    };
+    let parts: Vec<_> = rest.map(Component::as_os_str).collect();
+    matches!(parts.as_slice(), [_, version, tree]
+        if version.as_bytes().starts_with(b"v") && (*tree == "tree" || *tree == "tree.tmp"))
+}
 const MAX_DIR_ENTRIES: usize = 100_000;
 const MAX_PROCESSES: usize = 65_536;
 const MAX_WANTS_DIRS: usize = 64;
@@ -176,9 +203,11 @@ impl Walk {
             .take(MAX_DIR_ENTRIES)
             .map(|e| (e.file_name(), kind_of(e.file_type().ok())))
             .collect();
-        if entries
-            .iter()
-            .any(|(name, kind)| *kind == Kind::File && name.as_bytes() == CACHE_TAG.as_bytes())
+        // An image's own files must not hide its tree from the scan.
+        if below_store(&dir).is_none()
+            && entries
+                .iter()
+                .any(|(name, kind)| *kind == Kind::File && name.as_bytes() == CACHE_TAG.as_bytes())
         {
             return;
         }
@@ -237,7 +266,9 @@ impl Iterator for Walk {
             let path = frame.dir.join(name);
             let depth = frame.depth;
             match kind {
-                Kind::Dir if depth < MAX_DEPTH => {
+                Kind::Dir
+                    if depth < MAX_DEPTH || depth < STORE_DEPTH && below_store(&path).is_some() =>
+                {
                     if !self.before_resume(&path) && !self.keep_out.covers(&path) {
                         self.push_dir(path, depth + 1);
                     }

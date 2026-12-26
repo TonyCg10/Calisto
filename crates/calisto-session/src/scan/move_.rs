@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use calisto_core::qstore::{self, Found, HeldKind, Intake};
-use calisto_core::{Roots, rfc3339};
+use calisto_core::scan::allow::Allow;
+use calisto_core::{Roots, rfc3339, sha256};
 
 use super::jobs::{Detection, FoundOutcome, OnFound};
 use crate::copy;
@@ -93,6 +94,8 @@ pub struct Quarantiner {
     burst_told: Option<Instant>,
     /// Bumped after every filed detection; the `quarantine` area re-reads when it moves.
     changed: Arc<AtomicU64>,
+    /// The AppImage store: a detection held in an app's current version is flagged there (Q1).
+    store: Option<std::path::PathBuf>,
 }
 
 impl Quarantiner {
@@ -113,7 +116,13 @@ impl Quarantiner {
             limiter: Limiter::new(),
             burst_told: None,
             changed,
+            store: None,
         }
+    }
+
+    pub(crate) fn with_appimages(mut self, store: std::path::PathBuf) -> Quarantiner {
+        self.store = Some(store);
+        self
     }
 
     fn tell(&mut self, notice: &Notice) {
@@ -158,6 +167,15 @@ fn folder_of(path: &Path) -> String {
 }
 
 impl OnFound for Quarantiner {
+    fn allowed(&self, detection: &Detection) -> bool {
+        let Ok(allow) = Allow::load(&self.roots.scan.allow) else {
+            return false;
+        };
+        !allow.entries().is_empty()
+            && sha256::hash_file(&detection.file, u64::MAX)
+                .is_ok_and(|(sha, _)| allow.matches(&sha, &detection.signature))
+    }
+
     fn found(&mut self, detection: Detection) -> FoundOutcome {
         let mut roots = self.roots.clone();
         // The only automatic change Calisto makes obeys both switches.
@@ -165,6 +183,11 @@ impl OnFound for Quarantiner {
         let now = rfc3339(SystemTime::now());
         let filed = quarantine_file(&roots, &detection, &now);
         self.changed.fetch_add(1, Ordering::Release);
+        if let Some(store) = &self.store
+            && !matches!(filed, Intake::Allowed)
+        {
+            crate::appimage::flag::detected(store, &detection.shown, &detection.signature);
+        }
         let (name, folder) = (name_of(&detection.shown), folder_of(&detection.shown));
         let signature = detection.signature.as_str();
         match filed {

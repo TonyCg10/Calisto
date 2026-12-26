@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
+use calisto_core::appimage::AppimageTrees;
 use calisto_core::aur::LogEvent;
 use calisto_core::{
     AurStore, Config, IdState, KnownStore, PortalStore, ProfilePlanner, Roots, ScanRoots, Stored,
@@ -18,6 +19,7 @@ use calisto_proto::{
 };
 use zbus::blocking::Connection;
 
+use crate::appimage::{Hub, Trees};
 use crate::broker::Publisher;
 use crate::log::warn;
 use crate::netstate::{self, NetState};
@@ -44,6 +46,8 @@ pub(crate) struct Job {
 pub(crate) struct Lanes {
     pub(crate) apply: Sender<Job>,
     pub(crate) dry: Sender<Job>,
+    /// `appimage_inspect` and `appimage_check` are answered on the connection's thread.
+    pub(crate) appimages: Option<Arc<Hub>>,
 }
 
 /// The user's Flatpak directories and Calisto's state under `state_dir`. `None` without a data
@@ -90,6 +94,8 @@ pub struct ActionsBackend {
     /// Where the v8 profile actions and `profile_find` work; without it they are refused.
     profiles: Option<ProfileEnv>,
     units: Option<DbusUnitManager>,
+    /// The AppImage jobs: `appimage_*` actions, and the trees an undo rebuilds. Set by the service.
+    pub(crate) appimages: Option<Arc<Hub>>,
 }
 
 impl ActionsBackend {
@@ -119,6 +125,7 @@ impl ActionsBackend {
             kill_switch,
             profiles: None,
             units: None,
+            appimages: None,
         }
     }
 
@@ -217,6 +224,7 @@ struct WithKnown<'a> {
     aur: Option<&'a SessionAur>,
     units: Option<&'a dyn UnitManager>,
     profiles: Option<&'a dyn ProfilePlanner>,
+    appimages: Option<&'a dyn AppimageTrees>,
 }
 
 impl PortalStore for WithKnown<'_> {
@@ -234,6 +242,10 @@ impl PortalStore for WithKnown<'_> {
 
     fn units(&self) -> Option<&dyn UnitManager> {
         self.units
+    }
+
+    fn appimages(&self) -> Option<&dyn AppimageTrees> {
+        self.appimages
     }
 
     fn id_state(&self, table: &str, id: &str) -> Result<Option<IdState>, Reason> {
@@ -281,12 +293,36 @@ fn handle(backend: &ActionsBackend, request: &Request, peer: Option<u32>) -> Act
     let aur = state.map(SessionAur::new);
     let units = backend.units.as_ref().map(|units| units.with_peer(peer));
     let planner = backend.profiles.as_ref().map(|env| SessionPlanner { env });
+    let hub = backend.appimages.as_ref();
+    if let Request::Act { dry_run, actions } = request
+        && actions.iter().any(is_appimage)
+    {
+        // Their own path, one at a time: they are not planned with the other actions.
+        let refuse = |reason| ActionResult::failure(ResultStatus::Refused, reason, *dry_run);
+        return match (hub, actions.as_slice()) {
+            (Some(hub), [action]) => {
+                if !roots.enabled && !dry_run {
+                    refuse(Reason::Disabled)
+                } else {
+                    hub.act(action, *dry_run)
+                }
+            }
+            (None, _) => refuse(Reason::Disabled),
+            _ => refuse(Reason::InvalidTarget),
+        };
+    }
+    let running = |name: &str| hub.is_some_and(|hub| hub.running(name));
+    let trees = hub.map(|hub| Trees {
+        env: &hub.env,
+        running: &running,
+    });
     let store = WithKnown {
         portal: backend.portal.as_ref(),
         known: known.as_deref(),
         aur: aur.as_ref(),
         units: units.as_ref().map(|units| units as &dyn UnitManager),
         profiles: planner.as_ref().map(|p| p as &dyn ProfilePlanner),
+        appimages: trees.as_ref().map(|trees| trees as &dyn AppimageTrees),
     };
     let portal: &dyn PortalStore = &store;
     match request {
@@ -305,6 +341,20 @@ fn handle(backend: &ActionsBackend, request: &Request, peer: Option<u32>) -> Act
         Request::Undo { id } => undo_journal(id, &roots, portal, &now),
         _ => disabled(),
     }
+}
+
+fn is_appimage(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::AppimageInstall { .. }
+            | Action::AppimageUpdate { .. }
+            | Action::AppimageRollback { .. }
+            | Action::AppimageRemove { .. }
+            | Action::AppimageKeyAccept { .. }
+            | Action::AppimageKeyReject { .. }
+            | Action::AppimageCancel { .. }
+            | Action::AppimageDismiss { .. }
+    )
 }
 
 /// The pending review of each package base an `aur_approve` or `aur_reject` names.

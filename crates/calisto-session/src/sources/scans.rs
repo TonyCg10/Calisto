@@ -126,10 +126,13 @@ impl Source for ScansSource {
     fn spawn(self: Box<Self>, ctx: Context) -> JoinHandle<()> {
         let ScansSource { jobs, build } = *self;
         thread::spawn(move || match build(&ctx) {
-            Ok(env) => Worker::new(env, jobs).run(&ctx.shutdown, |snapshot| {
+            Ok(env) => Worker::new(env, jobs.clone()).run(&ctx.shutdown, |snapshot| {
                 ctx.publisher.publish(&items(snapshot));
             }),
-            Err(why) => ctx.publisher.unavailable(Area::Scans, &why),
+            Err(why) => {
+                jobs.refuse_trees(true);
+                ctx.publisher.unavailable(Area::Scans, &why);
+            }
         })
     }
 }
