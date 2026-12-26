@@ -1287,6 +1287,35 @@ pub fn gone_previous(roots: &Roots, id: &str) -> Option<String> {
     })
 }
 
+/// Does a journal record's switch name `version` of the store directory `app`? Start-up recovery
+/// deletes a version directory no link points at only when no record does either.
+#[must_use]
+pub fn recorded(roots: &Roots, app: &Path, version: Version) -> bool {
+    journal::records(roots).any(|record| {
+        record.effects.iter().any(|effect| {
+            let JEffect::AppimageSwitch {
+                app: dir,
+                before,
+                after,
+                created,
+                ..
+            } = effect
+            else {
+                return false;
+            };
+            dir == app
+                && [
+                    before.current,
+                    before.previous,
+                    after.current,
+                    after.previous,
+                    *created,
+                ]
+                .contains(&Some(version))
+        })
+    })
+}
+
 /// A record's `app` names a store directory with sane versions.
 pub(crate) fn switch_is_sane(
     app: &Path,

@@ -44,7 +44,7 @@ pub use child::{
     run_child_with_input,
 };
 pub use config::{
-    ActionsConfig, AvConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig,
+    ActionsConfig, AppimageConfig, AvConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig,
     ProtectedConfig, SensorConfig, VulnConfig, load_config, parse_config,
 };
 pub use drift::{

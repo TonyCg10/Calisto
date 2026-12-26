@@ -30,3 +30,6 @@ lookup = true         # false: no request to the AUR at a review; the gate says 
 [connections]
 learning_days = 7     # 0 to 30: days from an application's first destination in which
                       # every destination counts as known; later ones are marked new
+
+[appimage]
+updates = true        # false: no request about new AppImage versions; appimage_check answers disabled

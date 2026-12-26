@@ -68,9 +68,16 @@ pub struct RunAs<'a> {
     pub env: &'a [(&'a str, &'a str)],
 }
 
+/// What the child finds on stdin.
+enum Input<'a> {
+    Null,
+    Bytes(&'a [u8]),
+    File(std::fs::File),
+}
+
 fn spawn_child(
     argv: &[&str],
-    input: Option<&[u8]>,
+    input: Input,
     run_as: Option<&RunAs>,
 ) -> Result<(Child, Receiver<Vec<u8>>), ChildError> {
     let Some((program, rest)) = argv.split_first() else {
@@ -95,14 +102,15 @@ fn spawn_child(
         command = Command::new(program);
         command.process_group(0);
     }
+    let (stdin, input) = match input {
+        Input::Null => (Stdio::null(), None),
+        Input::Bytes(bytes) => (Stdio::piped(), Some(bytes)),
+        Input::File(file) => (Stdio::from(file), None),
+    };
     let mut child = command
         .args(rest)
         .env("LC_ALL", "C")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -177,7 +185,20 @@ fn terminate(child: &mut Child) {
 /// # Errors
 /// `Missing`, `TooLarge`, `TimedOut`, `Interrupted` or `Io`; the group is gone when it returns.
 pub fn run_child_output(spec: &ChildSpec, shutdown: &AtomicBool) -> Result<Output, ChildError> {
-    run_output(spec, None, None, shutdown)
+    run_output(spec, Input::Null, None, shutdown)
+}
+
+/// Like [`run_child_output`], with `file` as the child's stdin: how a read-only file reaches a
+/// sandboxed reader, through `systemd-run --pipe` too.
+///
+/// # Errors
+/// Those of [`run_child_output`].
+pub fn run_child_reading(
+    spec: &ChildSpec,
+    file: std::fs::File,
+    shutdown: &AtomicBool,
+) -> Result<Output, ChildError> {
+    run_output(spec, Input::File(file), None, shutdown)
 }
 
 /// Like [`run_child_output`], as another user; only root can.
@@ -189,7 +210,7 @@ pub fn run_child_as(
     who: &RunAs,
     shutdown: &AtomicBool,
 ) -> Result<Output, ChildError> {
-    run_output(spec, None, Some(who), shutdown)
+    run_output(spec, Input::Null, Some(who), shutdown)
 }
 
 /// Like [`run_child`], with `input` written to the child's stdin, which then closes.
@@ -201,7 +222,7 @@ pub fn run_child_with_input(
     input: &[u8],
     shutdown: &AtomicBool,
 ) -> Result<Vec<u8>, ChildError> {
-    let output = run_output(spec, Some(input), None, shutdown)?;
+    let output = run_output(spec, Input::Bytes(input), None, shutdown)?;
     if output.code == Some(0) {
         Ok(output.stdout)
     } else {
@@ -211,7 +232,7 @@ pub fn run_child_with_input(
 
 fn run_output(
     spec: &ChildSpec,
-    input: Option<&[u8]>,
+    input: Input,
     run_as: Option<&RunAs>,
     shutdown: &AtomicBool,
 ) -> Result<Output, ChildError> {
@@ -289,7 +310,7 @@ impl StreamChild {
     /// # Errors
     /// `Missing` or `Io`.
     pub fn spawn(argv: &[&str]) -> Result<Self, ChildError> {
-        let (child, pieces) = spawn_child(argv, None, None)?;
+        let (child, pieces) = spawn_child(argv, Input::Null, None)?;
         Ok(StreamChild { child, pieces })
     }
 

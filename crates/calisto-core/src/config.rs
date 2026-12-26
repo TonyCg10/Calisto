@@ -83,6 +83,19 @@ impl Default for AurConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct AppimageConfig {
+    /// Off: nothing asks a server about new versions; `appimage_check` answers `disabled`.
+    pub updates: bool,
+}
+
+impl Default for AppimageConfig {
+    fn default() -> Self {
+        AppimageConfig { updates: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ActionsConfig {
     /// Off: `act` and `undo` over the protocol answer `refused`/`disabled`.
     pub enabled: bool,
@@ -157,6 +170,7 @@ pub struct Config {
     pub sensors: SensorConfig,
     pub connections: ConnectionsConfig,
     pub antivirus: AvConfig,
+    pub appimage: AppimageConfig,
 }
 
 #[derive(Debug)]

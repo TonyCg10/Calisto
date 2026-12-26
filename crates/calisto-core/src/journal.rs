@@ -260,6 +260,14 @@ fn summary(action: &Action) -> JournalSummary {
     }
 }
 
+/// Every readable record, oldest first.
+pub(crate) fn records(roots: &Roots) -> impl Iterator<Item = Record> + '_ {
+    numbers(roots)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|n| read_record(roots, n))
+}
+
 /// The newest 256 records, oldest first. A broken file is skipped.
 #[must_use]
 pub fn list(roots: &Roots) -> Vec<JournalItem> {

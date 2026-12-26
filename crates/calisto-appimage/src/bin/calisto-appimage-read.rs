@@ -1,5 +1,5 @@
-//! `calisto-appimage-read --report [--out <dir>]`: reads the AppImage on fd 3, extracts it into `/out` and prints one
-//! JSON line. The session runs it inside bubblewrap, with `/proc` mounted.
+//! `calisto-appimage-read --report [--stdin] [--out <dir>]`: reads the AppImage on fd 3 (or stdin), extracts it into
+//! `/out` and prints one JSON line. The session runs it inside bubblewrap, with `/proc` mounted.
 
 use std::fs::File;
 use std::io::Write;
@@ -15,9 +15,12 @@ fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let mut report = false;
     let mut out = PathBuf::from("/out");
+    // Stdin is the one descriptor a caller can hand over without unsafe, also through `systemd-run --pipe`.
+    let mut fd = 3;
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--report") => report = true,
+            Some("--stdin") => fd = 0,
             Some("--out") => match arguments.next() {
                 Some(path) => out = path.into(),
                 None => return usage(),
@@ -29,7 +32,7 @@ fn main() -> ExitCode {
         return usage();
     }
     // Exit 0 with a report, 1 with a refusal.
-    let (line, code) = match read(&out) {
+    let (line, code) = match read(fd, &out) {
         Ok(line) => (line, ExitCode::SUCCESS),
         Err(error) => match serde_json::to_string(&Refusal::from(&error)) {
             Ok(line) => (line, ExitCode::FAILURE),
@@ -42,10 +45,10 @@ fn main() -> ExitCode {
     code
 }
 
-fn read(out: &std::path::Path) -> Result<String, ReadError> {
+fn read(fd: u32, out: &std::path::Path) -> Result<String, ReadError> {
     // Reopened through /proc: taking over a raw descriptor needs unsafe.
-    let image = File::open("/proc/self/fd/3")
-        .map_err(|e| ReadError::Io(format!("opening the image on fd 3: {e}")))?;
+    let image = File::open(format!("/proc/self/fd/{fd}"))
+        .map_err(|e| ReadError::Io(format!("opening the image on fd {fd}: {e}")))?;
     let dir =
         Dir::open(out).map_err(|e| ReadError::Io(format!("opening the output directory: {e}")))?;
     let probe = elf::probe(&image)?;
@@ -60,7 +63,7 @@ fn read(out: &std::path::Path) -> Result<String, ReadError> {
 fn usage() -> ExitCode {
     let _ = writeln!(
         std::io::stderr(),
-        "usage: calisto-appimage-read --report [--out <dir>] 3<image"
+        "usage: calisto-appimage-read --report [--stdin] [--out <dir>] 3<image"
     );
     ExitCode::from(2)
 }
