@@ -1,0 +1,111 @@
+----------------	------------------
+|  0000000020  |	| message length |
+| 02576 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+----------------	------------------
+|  0000000020  |	| message length |
+| 02561 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+----------------	------------------
+|  0000000020  |	| message length |
+| 02570 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+family 1 r1_4 calisto 10 backend nft_set_rhash_type [nf_tables]
+family 1 r1_6 calisto 10 backend nft_set_rhash_type [nf_tables]
+family 1 r3_4 calisto 4 backend nft_set_rbtree_type [nf_tables]
+family 1 r3_6 calisto 4 backend nft_set_rbtree_type [nf_tables]
+family 1 apps_l2 calisto 8 backend nft_set_rhash_type [nf_tables]
+family 1 __set0 calisto 3 backend nft_set_bitmap_type [nf_tables] count 2
+family 1 __set1 calisto 3 backend nft_set_bitmap_type [nf_tables] count 6
+----------------	------------------
+|  0000000020  |	| message length |
+| 02576 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+inet calisto out
+  [ socket load cgroupv2 => reg 1 ]
+  [ cmp eq reg 1 0x00000000 0x00019a97 ]
+  [ immediate reg 0 jump -> app_1 ]
+----------------	------------------
+|  0000000020  |	| message length |
+| 00016 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 0a  |	|  extra header  |
+----------------	------------------
+----------------	------------------
+|  0000000196  |	| message length |
+| 02566 | R--- |	|  type | flags  |
+|  0000000001  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 01 00 00 00  |	|  extra header  |
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 63 61 6c 69  |	|      data      |	 c a l i
+| 73 74 6f 00  |	|      data      |	 s t o  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 6f 75 74 00  |	|      data      |	 o u t  
+|[1;31m00156[0m|[1;32mN-[0m|[1;34m00004[0m|	|len |flags| type|
+|[1;31m00044[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00011[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 73 6f 63 6b  |	|      data      |	 s o c k
+| 65 74 00 00  |	|      data      |	 e t    
+|[1;31m00028[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 00 00 03  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00003[0m|	|len |flags| type|
+| 00 00 00 02  |	|      data      |	        
+|[1;31m00048[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 63 6d 70 00  |	|      data      |	 c m p  
+|[1;31m00036[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 00 00 00 00  |	|      data      |	        
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00003[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 97 9a 01 00  |	|      data      |	        
+| 00 00 00 00  |	|      data      |	        
+|[1;31m00060[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00014[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 69 6d 6d 65  |	|      data      |	 i m m e
+| 64 69 61 74  |	|      data      |	 d i a t
+| 65 00 00 00  |	|      data      |	 e      
+|[1;31m00040[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 00 00 00  |	|      data      |	        
+|[1;31m00028[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00024[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| ff ff ff fd  |	|      data      |	        
+|[1;31m00010[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 61 70 70 5f  |	|      data      |	 a p p _
+| 31 00 00 00  |	|      data      |	 1      
+----------------	------------------
+----------------	------------------
+|  0000000020  |	| message length |
+| 00017 | R--- |	|  type | flags  |
+|  0000000002  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 0a  |	|  extra header  |
+----------------	------------------

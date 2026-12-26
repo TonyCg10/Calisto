@@ -1,9 +1,9 @@
 # Calisto local protocol v8
 
-**Status: draft.** Version 4 extends [PROTOCOL-V3.md](PROTOCOL-V3.md) and repeats none of it: transport,
-envelope, state messages, errors, actions and the v1 to v3 areas are as there. `calisto-session` speaks 1 to 4;
-`calistod` still speaks 3 only. `PROTOCOL.md`, `PROTOCOL-V2.md`, `PROTOCOL-V3.md` and `proto/fixtures/v1/` to
-`v3/` do not change a byte. This file freezes when the author freezes it.
+**Status: draft.** Version 8 extends [PROTOCOL-V7.md](PROTOCOL-V7.md) and repeats none of it: transport,
+envelope, state messages, errors, actions and the v1 to v7 areas are as there. `calisto-session` speaks 1 to 8;
+`calistod` is unchanged (`[6]`). The earlier documents and `proto/fixtures/v1/` to `v7/` do not change a byte.
+This file freezes when the author freezes it.
 
 ## 1. Negotiation
 
@@ -31,7 +31,7 @@ envelope, state messages, errors, actions and the v1 to v3 areas are as there. `
  "actions":["profile_create","profile_set","profile_path","profile_portal","profile_bus","profile_remove","panic"]}}
 ```
 
-(Other areas and kinds as at v3, elided.) The two areas are `disabled` while the mode is `disabled`. A service
+(Other areas and kinds as at v7, elided.) The two areas are `disabled` while the mode is `disabled`. A service
 that cannot read the profile directory lists `profiles` as `unavailable` with a `reason`.
 
 ## 3. Areas
@@ -87,7 +87,7 @@ One item per visible system entry that has no profile; key = the entry's file na
 ### `overview`
 
 ```json
-{"key":"overview", "...":"v1 to v3 fields", "profiles":{"count":2,"running":1,"panic":false,"errors":1}}
+{"key":"overview", "...":"v1 to v7 fields", "profiles":{"count":2,"running":1,"panic":false,"errors":1}}
 ```
 
 `profiles` exists at v8 only and is `null` while its areas are not ready. `panic` is the state of the panic flag.
@@ -103,7 +103,7 @@ One item per visible system entry that has no profile; key = the entry's file na
 `profile_find` lists, without changing anything, the folders under `~/.config`, `~/.local/share`,
 `~/.local/state` and `~/.cache` whose name matches the entry name, the binary name or the id's last segment,
 case-insensitively. `why` names the match. `name` is a profile name or a candidate's name; anything else is
-`invalid_request`. At version 1 to 3 the request is `invalid_request`.
+`invalid_request`. At version 1 to 7 the request is `invalid_request`.
 
 Profile names outside `[a-z0-9][a-z0-9-]{0,62}` are `invalid_request` in every action that carries `name`.
 

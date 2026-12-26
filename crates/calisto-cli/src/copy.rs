@@ -1,5 +1,6 @@
 //! Spanish words the command line shows: usage, errors and notices.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use calisto_core::ConfigError;
@@ -21,11 +22,22 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
   drift                  cambios respecto a la línea base
   flatpak                permisos de Flatpak por aplicación, con tus cambios
   journal                cambios hechos por Calisto, para deshacerlos
-  undo ID | undo --all   deshace un cambio del diario, o todos
+  undo ID | undo --all   deshace un cambio del diario, o todos; undo ID --print da las órdenes a mano
+  services disable|mask|stop UNIDAD
+                         desactiva, enmascara o para una unidad de systemd
+  net                    bloqueos de red; net block APP [DESTINO] [--subdomains],
+                         net unblock ID, net revert, net resume, net protected
   perfil                 aplicaciones que se abren aisladas
   perfil crear|ver|quitar|editar|buscar NOMBRE
-                         crea, enseña, quita, edita a mano o busca las carpetas de un perfil
   panic [--off]          las aplicaciones aisladas arrancan sin perfil; --off lo quita
+  sudo calisto panic     quita todos los bloqueos de red: para calistod y lo desactiva
+  scan                   antivirus: estado, carpetas vigiladas y firmas
+  scan quick             examen rápido de lo que podría volver a arrancar
+  scan RUTA | scan stop  analiza un archivo o carpeta; para el análisis en marcha
+  scan watch RUTA        vigila una carpeta; --remove la deja de vigilar
+  scan allow --revoke ID quita una excepción (el id sale de quarantine)
+  quarantine             archivos en cuarentena y excepciones
+  quarantine restore ID  devuelve un archivo; --no-allow no deja excepción
   watch [ÁREA…]          sigue los cambios de una o varias áreas
   check-config           comprueba el archivo de configuración
   aur gate               revisa el paquete AUR del directorio actual (lo llama paru)
@@ -41,10 +53,14 @@ Opciones:
   --all                  muestra también lo que no es amplio ni arranca al inicio
   --app CLAVE|NOMBRE     todos los destinos de una aplicación (solo connections)
   --new                  solo los destinos nuevos (solo connections)
+  --subdomains           el bloqueo cubre también los subdominios (solo net block)
   --json                 imprime cada mensaje del servicio tal como llegó
-  --yes                  no pregunta antes de crear o quitar un perfil
-  --dry-run              enseña qué cambiaría y no cambia nada
-  --config RUTA          archivo de configuración (solo check-config)";
+  --config RUTA          archivo de configuración (solo check-config)
+  --user                 la unidad es de usuario, no del sistema (services)
+  --now                  desactivar o enmascarar también la para ahora (services)
+  --only                 no incluye lo que la vuelve a arrancar (services)
+  --dry-run              enseña qué cambiaría y no cambia nada (services, perfil, panic)
+  --yes                  no pregunta antes de aplicar (services, perfil)";
 
 pub const VERSION_LINE: &str = concat!("calisto ", env!("CARGO_PKG_VERSION"));
 
@@ -55,6 +71,13 @@ pub fn args_error(error: &ArgsError) -> String {
         ArgsError::UnknownFlag(flag) => format!("opción desconocida: {flag}"),
         ArgsError::MissingValue(flag) => format!("a {flag} le falta su valor"),
         ArgsError::UnexpectedArgument(word) => format!("argumento inesperado: {word}"),
+        ArgsError::InvalidUnit(unit) => format!(
+            "«{unit}» no es una unidad que Calisto pueda tocar: su nombre acaba en .service, .socket o .timer"
+        ),
+        ArgsError::JsonNeedsYes => {
+            "--json no pregunta nada: añade --yes para aplicar o --dry-run para probar".to_owned()
+        }
+        ArgsError::NowOnStop => "stop ya la para: no admite --now".to_owned(),
     }
 }
 
@@ -136,7 +159,12 @@ pub fn undo_refused(id: &str, reason: Option<calisto_proto::Reason>) -> String {
         Some(Reason::InvalidTarget) => "no existe, ya está deshecho o su contenido ya no se guarda",
         Some(Reason::TooLarge) => "el archivo es demasiado grande",
         Some(Reason::Disabled) => "las acciones están desactivadas",
+        Some(Reason::Busy) => "hay un análisis en marcha",
         Some(Reason::Bus) => NO_SESSION_BUS,
+        Some(Reason::Changed) => "el paquete cambió; vuelve a revisarlo",
+        Some(Reason::TypedMismatch) => "el nombre escrito no es el del paquete",
+        Some(Reason::NotPending) => "no hay revisión pendiente de ese paquete",
+        Some(Reason::Protected) => "es una unidad protegida o la necesita una protegida",
         Some(Reason::Io) | None => "error de lectura o escritura",
         Some(
             Reason::X11Required
@@ -500,6 +528,7 @@ pub fn status_header(version: &str, mode: Mode, running: bool, profiles: Option<
     let mode = match mode {
         Mode::Observe => "solo lectura",
         Mode::Manage => "con cambios",
+        Mode::Enforce => "con bloqueo",
         Mode::Disabled => "desactivado",
     };
     let service = if running {
@@ -630,6 +659,85 @@ pub mod aur {
 
     pub fn error(what: &str) -> String {
         format!("calisto aur: {what}")
+    }
+
+    pub fn pending_saved(pkgbase: &str) -> String {
+        format!(
+            "Calisto: no hay terminal; la revisión de «{pkgbase}» queda pendiente. Apruébala en Barita o con `calisto aur approve {pkgbase}` y vuelve a lanzar la instalación."
+        )
+    }
+
+    pub const HEAD_PENDING: [&str; 5] = ["Paquete", "Versión", "Qué", "Avisos", "Desde"];
+    pub const EMPTY_PENDING: &str = "No hay revisiones pendientes.";
+    pub const NOT_APPROVED: &str = "No se aprueba; la revisión sigue pendiente.";
+    pub const CHANGED: &str = "El paquete cambió, vuelve a revisarlo.";
+
+    pub fn pending_kind(kind: calisto_proto::PendingKind) -> &'static str {
+        match kind {
+            calisto_proto::PendingKind::Gate => "revisión",
+            calisto_proto::PendingKind::Payload => "carga privilegiada",
+        }
+    }
+
+    pub fn pending_counts(serious: usize, mild: usize) -> String {
+        let word =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        match (serious, mild) {
+            (0, 0) => "ninguno".to_owned(),
+            (s, 0) => word(s, "grave", "graves"),
+            (0, m) => word(m, "leve", "leves"),
+            (s, m) => format!(
+                "{}, {}",
+                word(s, "grave", "graves"),
+                word(m, "leve", "leves")
+            ),
+        }
+    }
+
+    pub fn not_pending(pkgbase: &str) -> String {
+        format!("no hay revisión pendiente de «{pkgbase}»")
+    }
+
+    pub fn approved(pkgbase: &str) -> String {
+        format!("«{pkgbase}» aprobado. Vuelve a lanzar la instalación con paru.")
+    }
+
+    pub fn approve_failed(reason: Option<calisto_proto::Reason>) -> String {
+        use calisto_proto::Reason;
+        match reason {
+            Some(Reason::NotPending) => "ya no hay revisión pendiente de ese paquete".to_owned(),
+            Some(Reason::TypedMismatch) => "el nombre escrito no es el del paquete".to_owned(),
+            Some(Reason::Disabled) => "las acciones están desactivadas".to_owned(),
+            Some(Reason::InvalidTarget) => "la revisión no es válida".to_owned(),
+            _ => "error de lectura o escritura".to_owned(),
+        }
+    }
+
+    pub fn more_warnings(count: u32) -> String {
+        format!("  … y {count} avisos más sin mostrar")
+    }
+
+    pub fn host(name: &str, new: bool) -> String {
+        if new {
+            format!("{name} (nuevo)")
+        } else {
+            name.to_owned()
+        }
+    }
+
+    pub fn maintainer_line(name: &str) -> String {
+        format!("Mantenedor: {name}")
+    }
+
+    pub fn payload_kinds_line(kinds: &[String]) -> String {
+        format!("Carga privilegiada nueva: {}", kinds.join(", "))
+    }
+
+    pub fn payload_prompt(kinds: &[String]) -> String {
+        format!(
+            "El paquete instala carga privilegiada nueva ({}). ¿Aceptar? [s/N]: ",
+            kinds.join(", ")
+        )
     }
 
     pub fn gate_error(what: &str) -> String {
@@ -814,6 +922,16 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::DriftAck => "Cambio visto",
         ActionKind::ConnectionNotify => "Aviso de conexiones",
         ActionKind::DestinationAck => "Destinos vistos",
+        ActionKind::QuarantineRestore => "Devolver de cuarentena",
+        ActionKind::QuarantineMove => "Mover a cuarentena",
+        ActionKind::ScanAllowRevoke => "Quitar excepción",
+        ActionKind::ScanPathAdd => "Vigilar carpeta",
+        ActionKind::ScanPathRemove => "Dejar de vigilar",
+        ActionKind::AurApprove => "Aprobación de paquete AUR",
+        ActionKind::AurReject => "Rechazo de paquete AUR",
+        ActionKind::UnitDisable => "Desactivar",
+        ActionKind::UnitMask => "Enmascarar",
+        ActionKind::UnitStop => "Parar",
         ActionKind::ProfileCreate => "Crear perfil",
         ActionKind::ProfileSet => "Ajuste de perfil",
         ActionKind::ProfilePath => "Carpeta de perfil",
@@ -832,6 +950,830 @@ pub fn flatpak_state(item: &calisto_proto::FlatpakItem) -> &'static str {
     } else {
         "sobrante"
     }
+}
+
+// ---- network rules: `calisto net`, `block`, `panic` ----
+
+pub const LABEL_BLOCKS: &str = "Bloqueos";
+pub const NET_DOWN: &str =
+    "calistod no está en marcha: no hay ningún bloqueo activo. Tus reglas vuelven cuando arranque.";
+pub const NET_NEED_SESSION: &str =
+    "calisto-session no está en marcha: no puedo saber qué bloqueos hay. Arráncalo con:";
+pub const NET_OLD_SERVICE: &str = "El servicio no conoce los bloqueos de red (protocolo 6).";
+pub const NET_DISABLED: &str = "Calisto está desactivado: no hay ningún bloqueo activo. Para volver a activarlo, borra este archivo y reinicia el servicio:";
+pub const NET_PAUSED: &str = "Los bloqueos están en pausa: calistod no arrancó bien varias veces seguidas y no aplica ninguna regla. Para volver a aplicarlas:\n\n  calisto net resume";
+pub const NET_BAD_FILE: &str = "El archivo de reglas no se pudo leer y se guardó aparte: las reglas de antes no se aplican; las añadidas desde entonces, sí.";
+pub const NET_REMOVE_DISABLED: &str =
+    "sudo rm /etc/calisto/disabled && sudo systemctl restart calistod";
+pub const NET_NONE: &str = "No hay ningún bloqueo.";
+pub const NET_NEVER: &str = "Nunca se bloquean: lo que no sale del equipo, el DNS, el DHCP y {n} servicios protegidos (calisto net protected).";
+pub const NET_IF_WRONG: &str =
+    "Si algo va mal: sudo systemctl stop calistod quita todos los bloqueos al momento.";
+pub const NET_PENDING_MARK: &str = "sin confirmar";
+pub const NET_HITS_HEADER: &str = "intentos hoy";
+pub const NET_UNDONE_HEADER: &str = "Deshechos hace poco:";
+pub const NET_WHOLE_NETWORK: &str = "toda su red";
+pub const NET_KEEP_ELSEWHERE: &str = "Un bloqueo solo se mantiene desde donde se hizo: responde «s» a la pregunta de «calisto net block», o pulsa Mantener en Barita o en el aviso «Bloqueo sin confirmar». «calisto net revert» sí lo deshace desde aquí.";
+pub const NET_NOTHING_PENDING: &str = "No hay ningún bloqueo esperando confirmación.";
+pub const NET_BAD_RULE_ID: &str =
+    "el id de una regla es una n y un número (n1, n2…); míralo con «calisto net»";
+pub const NET_WINDOW_ENDED: &str = "El plazo ya había terminado: el bloqueo se deshizo solo.";
+pub const NET_NEEDS_SERVICE: &str =
+    "las órdenes de bloqueo necesitan calisto-session y calistod en marcha";
+pub const NET_PROTECTED_HEAD: &str = "Calisto nunca bloquea la red de estos servicios (el sistema se quedaría sin red, sin sesión o sin forma de deshacerlo):";
+pub const NET_PROTECTED_TAIL: &str = "Tampoco bloquea, para ninguna aplicación: el propio equipo (loopback), el DNS (puertos 53 y 853) ni el DHCP (67, 68, 546 y 547). La red local sí se puede bloquear.\nTampoco bloquea el programa desde el que lanzas la orden.";
+
+/// Units no rule may name, as `calisto net protected` lists them (DESIGN §8 plus the link daemons).
+pub const PROTECTED_UNITS: [(&str, &str); 23] = [
+    ("greetd.service", "pantalla de inicio de sesión"),
+    ("systemd-logind.service", "sesiones"),
+    ("dbus.service", "bus del sistema"),
+    ("dbus-broker.service", "bus del sistema"),
+    ("polkit.service", "permisos de administración"),
+    ("NetworkManager.service", "red"),
+    ("systemd-resolved.service", "DNS"),
+    ("systemd-journald.service", "registro del sistema"),
+    ("niri.service", "escritorio"),
+    ("celestina.service", "Celestina"),
+    ("calistod.service", "Calisto"),
+    ("calisto-session.service", "Calisto"),
+    ("systemd-udevd.service", "dispositivos"),
+    ("systemd-user-sessions.service", "inicio de sesión"),
+    ("getty@tty1.service", "consola de texto"),
+    ("polkit-agent-helper.socket", "permisos de administración"),
+    ("wpa_supplicant.service", "Wi-Fi"),
+    ("iwd.service", "Wi-Fi"),
+    ("systemd-networkd.service", "red"),
+    ("systemd-timesyncd.service", "hora"),
+    ("chronyd.service", "hora"),
+    ("dhcpcd.service", "DHCP"),
+    ("ModemManager.service", "módem"),
+];
+
+pub fn net_never() -> String {
+    NET_NEVER.replace("{n}", &(PROTECTED_UNITS.len() + 1).to_string())
+}
+
+pub fn net_blocks_header(count: usize) -> String {
+    format!("{LABEL_BLOCKS} ({count})")
+}
+
+pub fn net_dest(dest: Option<&calisto_proto::RuleDest>) -> String {
+    use calisto_proto::RuleDest;
+    match dest {
+        None => NET_WHOLE_NETWORK.to_owned(),
+        Some(RuleDest::Name(d)) if d.subdomains => format!("{} y subdominios", d.name),
+        Some(RuleDest::Name(d)) => d.name.clone(),
+        Some(RuleDest::Addr(d)) => d.addr.clone(),
+    }
+}
+
+pub fn net_undone_row(name: &str, dest: &str, why: calisto_proto::RevertWhy) -> String {
+    let why = match why {
+        calisto_proto::RevertWhy::Timeout => "no lo mantuviste",
+        calisto_proto::RevertWhy::Reverted => "lo deshiciste",
+    };
+    format!("  {name} · {dest} ({why})")
+}
+
+pub fn net_down_reason(reason: &str) -> String {
+    format!("Los bloqueos no están disponibles: {reason}")
+}
+
+pub fn status_blocks(rules: usize, pending: bool) -> String {
+    let base = match rules {
+        0 => "ninguno".to_owned(),
+        1 => "1 regla".to_owned(),
+        n => format!("{n} reglas"),
+    };
+    if pending {
+        format!("{base} · hay un cambio sin confirmar")
+    } else {
+        base
+    }
+}
+
+pub const STATUS_BLOCKS_DOWN: &str = "sin bloqueos activos (calistod parado)";
+pub const STATUS_BLOCKS_PAUSED: &str = "en pausa (calisto net resume)";
+pub const STATUS_BLOCKS_OLD: &str = "no disponible con este servicio";
+
+pub const MARK_BLOCKED: &str = "bloqueado";
+pub const MARK_NO_NETWORK: &str = "sin red";
+
+/// What the person is told a rule will cut.
+pub fn block_will_cut(name: &str, dest: Option<&calisto_proto::RuleDest>) -> String {
+    match dest {
+        None => format!("{name} no podrá conectarse a nada fuera de este equipo."),
+        Some(_) => format!("{name} no podrá conectarse a {}.", net_dest(dest)),
+    }
+}
+
+pub fn block_applied(secs: u64) -> String {
+    format!("Aplicado. Se deshace solo en {secs} s si no lo mantienes.")
+}
+
+pub fn block_resolved(addresses: u32) -> String {
+    match addresses {
+        0 => "Por nombre; hoy no resuelve a ninguna dirección.".to_owned(),
+        1 => "Por nombre; hoy 1 dirección.".to_owned(),
+        n => format!("Por nombre; hoy {n} direcciones."),
+    }
+}
+
+pub fn keep_prompt(secs: u64) -> String {
+    format!("¿Mantenerlo? [s/N] ({secs} s) ")
+}
+
+pub fn block_kept(rule: &str) -> String {
+    format!("Mantenido: regla {rule}.")
+}
+
+pub fn block_undone(
+    name: &str,
+    dest: Option<&calisto_proto::RuleDest>,
+    answer: crate::views::net::Answer,
+    window: u64,
+) -> String {
+    use crate::views::net::Answer;
+    let back = match dest {
+        None => format!("{name} vuelve a tener red."),
+        Some(_) => format!("{name} vuelve a conectarse a {}.", net_dest(dest)),
+    };
+    match answer {
+        Answer::Undo => format!("Lo has deshecho. {back}"),
+        Answer::NoTerminal => {
+            format!("Deshecho: no hay terminal donde preguntarte si lo mantienes. {back}")
+        }
+        Answer::Expired | Answer::Keep => {
+            format!("Deshecho: no lo mantuviste en {window} s. {back}")
+        }
+    }
+}
+
+pub fn rule_removed(id: &str) -> String {
+    format!("Quitado: regla {id}.")
+}
+
+pub fn pending_reverted(id: &str) -> String {
+    format!("Deshecho: regla {id} quitada.")
+}
+
+pub const RESUMED: &str = "Bloqueos reanudados.";
+
+pub fn resume_applied(secs: u64) -> String {
+    format!("Reglas aplicadas otra vez. Vuelven a la pausa en {secs} s si no las mantienes.")
+}
+
+pub const RESUME_UNDONE: &str =
+    "Siguen en pausa: no lo mantuviste. Para intentarlo otra vez: calisto net resume";
+pub const NET_RESUME_PENDING: &str = "Hay una reanudación esperando confirmación: se confirma en la pregunta de «calisto net resume», en Barita o en el aviso, y vuelve sola a la pausa si nadie la mantiene.";
+
+/// Spanish text of a `refused` reason; `None` for a reason this version does not know.
+pub fn net_refusal(reason: &str, name: &str, dest: &str) -> Option<String> {
+    Some(match reason {
+        "protected" => {
+            format!("{name} está protegido: sin él te quedarías sin red. Calisto nunca lo bloquea.")
+        }
+        "self" => format!(
+            "{name} es el programa desde el que lanzas esta orden: bloquearlo te dejaría sin forma de deshacerlo."
+        ),
+        "unblockable_kind" => format!(
+            "{name} no se puede bloquear: comparte su grupo con otros programas. Ábrela desde el lanzador de Celestina."
+        ),
+        "never_destination" => format!(
+            "{dest} no se bloquea: es el propio equipo, el DNS o el DHCP, y sin ellos nada funcionaría."
+        ),
+        "bad_name" => {
+            format!("«{dest}» no es un nombre ni una dirección que Calisto pueda bloquear.")
+        }
+        "limit" => {
+            "Ya hay demasiadas reglas: quita alguna con «calisto net unblock ID».".to_owned()
+        }
+        "duplicate" => format!("Esa regla ya existe para {name}: míralo con «calisto net»."),
+        _ => return None,
+    })
+}
+
+pub fn not_blockable(why: Option<calisto_proto::BlockWhy>, name: &str) -> String {
+    match why {
+        Some(calisto_proto::BlockWhy::Protected) => net_refusal("protected", name, ""),
+        _ => net_refusal("unblockable_kind", name, ""),
+    }
+    .unwrap_or_default()
+}
+
+pub const NET_BUSY: &str = "Hay otro cambio esperando confirmación: mantenlo o deshazlo (calisto net revert) y vuelve a intentarlo.";
+pub const NET_UNAUTHORIZED: &str = "No se autorizó el cambio: la contraseña no se dio, no hay agente de polkit o la orden no es de esta conexión.";
+pub const NET_CALISTOD_DOWN: &str =
+    "calistod no está en marcha: no se puede cambiar ningún bloqueo.";
+
+pub fn net_failed(why: &str) -> String {
+    format!("el cambio de red falló: {why}")
+}
+
+// ---- panic ----
+
+pub const PANIC_NEEDS_ROOT: &str =
+    "Los bloqueos de red siguen: quitarlos necesita ser root. Corre estas dos órdenes:";
+pub const PANIC_CMD_STOP: &str = "sudo systemctl stop calistod";
+pub const PANIC_CMD_DISABLE: &str = "sudo touch /etc/calisto/disabled";
+pub const PANIC_ALL: &str = "O, en una sola orden: sudo calisto panic";
+pub const PANIC_STOPPED: &str =
+    "calistod parado: la tabla de bloqueos murió con él y no queda ningún bloqueo.";
+pub const PANIC_MARKED: &str =
+    "Escrito /etc/calisto/disabled: calistod no aplicará reglas al arrancar.";
+pub const PANIC_UNDO: &str =
+    "Para volver: sudo rm /etc/calisto/disabled && sudo systemctl enable --now calistod";
+
+pub fn panic_mark_failed(why: &str) -> String {
+    format!("no se pudo escribir /etc/calisto/disabled: {why}")
+}
+
+pub fn panic_stop_failed(why: &str) -> String {
+    format!("no se pudo parar calistod ({why}); prueba: {PANIC_CMD_STOP}")
+}
+pub const PANIC_ROOT_NO_PROFILES: &str = "Las aplicaciones aisladas siguen con su perfil: para abrirlas sin él, corre calisto panic sin sudo.";
+pub const PANIC_ROOT_DRY: &str = "Prueba hecha: se escribiría /etc/calisto/disabled y se pararía calistod. No se ha cambiado nada.";
+pub const PANIC_ROOT_OFF: &str = "Con sudo, --off no hace nada: la marca de las aplicaciones aisladas se quita con calisto panic --off, sin sudo.";
+pub const PANIC_PARTIAL: &str = "panic no terminó: repite las órdenes que fallaron";
+
+// ---------------------------------------------------------------- unit actions (F6)
+
+pub const CONFIRM_PROMPT: &str = "¿Seguir? Escribe «s» para confirmar: ";
+pub const NOT_CONFIRMED: &str = "No se ha cambiado nada.";
+pub const DRY_RUN_NOTE: &str = "(Prueba: no se ha cambiado nada.)";
+pub const ALREADY_SO: &str = "Ya estaba así: no hay nada que cambiar.";
+pub const NOTHING_DEPENDS: &str = "Nada más depende de ella.";
+pub const DENIED: &str = "No autorizado: polkit no dejó hacer el cambio. Nada ha cambiado.";
+pub const NO_AGENT: &str = "Nadie pidió la contraseña: no hay ningún programa que pida contraseñas ahora mismo, así que systemd no pudo preguntarte. Nada ha cambiado.";
+pub const BY_HAND: &str = "Lo mismo a mano:";
+pub const STOPPING: &str =
+    "Aviso: la parada sigue en curso; Calisto anotó cómo volver a arrancarla.";
+/// Before the `ln -s` lines of the links a disable removed.
+pub const LINKS_TO_REMAKE: &str = "Enlaces que quitó el cambio; crea a mano los que no volvieron:";
+pub const INSTALL_DIFFERS: &str =
+    "Aviso: systemd volvió a crear enlaces distintos de los que había; revisa con systemctl.";
+pub const NO_CONFIG: &str = "no se encuentra el archivo de configuración ni su directorio";
+
+pub fn unit_header(unit: &str, description: &str, scope: calisto_proto::Scope) -> String {
+    let place = match scope {
+        calisto_proto::Scope::System => "del sistema",
+        calisto_proto::Scope::User => "de usuario",
+    };
+    if description.is_empty() {
+        format!("{unit} · {place}")
+    } else {
+        format!("{unit} · {description} · {place}")
+    }
+}
+
+/// The words of `systemctl is-enabled`, as the person reads them.
+pub fn enabled_es(word: &str) -> &str {
+    match word {
+        "enabled" => "activada",
+        "enabled-runtime" => "activada hasta reiniciar",
+        "disabled" => "desactivada",
+        "static" => "estática",
+        "indirect" => "indirecta",
+        "masked" => "enmascarada",
+        "masked-runtime" => "enmascarada hasta reiniciar",
+        "generated" => "generada",
+        "alias" => "alias",
+        "linked" => "enlazada",
+        other => other,
+    }
+}
+
+pub fn plan_heading(op: calisto_proto::UnitOp) -> &'static str {
+    use calisto_proto::UnitOp;
+    match op {
+        UnitOp::Disable => "Se desactiva:",
+        UnitOp::Mask => "Se enmascara:",
+        UnitOp::Stop => "Se para ahora:",
+    }
+}
+
+pub const TRIGGER_NOTE: &str = "la vuelve a arrancar cuando alguien la usa";
+
+/// `a, b y 3 más`.
+pub fn unit_list(names: &[String], more: u32) -> String {
+    let mut text = names.join(", ");
+    if more > 0 {
+        let _ = write!(text, " y {more} más");
+    }
+    text
+}
+
+pub fn also_stops(list: &str) -> String {
+    format!("Se paran con ella: {list}.")
+}
+
+pub fn cannot_start(list: &str) -> String {
+    format!("No podrán arrancar: {list}.")
+}
+
+pub fn wanted_by(list: &str) -> String {
+    format!("La pedían al arrancar, y ya no la tendrán: {list}.")
+}
+
+pub fn comes_back(list: &str) -> String {
+    format!("Ojo: {list} la volverá a arrancar si alguien la usa (no entra en este cambio).")
+}
+
+pub fn left_out(unit: &str, by: &[String]) -> String {
+    if by.is_empty() {
+        format!("No se toca {unit}: no se pudo comprobar qué la necesita.")
+    } else {
+        format!(
+            "No se toca {unit}: está protegida (la necesitan {}).",
+            by.join(", ")
+        )
+    }
+}
+
+/// `a, b y c`, for a sentence.
+fn spoken(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} y {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+pub fn protected_refusal(unit: &str, by: &[String]) -> String {
+    let others: Vec<String> = by.iter().filter(|name| *name != unit).cloned().collect();
+    if others.is_empty() {
+        format!("No: {unit} está protegida.\nCalisto nunca actúa sobre ella.")
+    } else {
+        format!(
+            "No: {unit} está protegida.\nLa necesitan {}; tocarla las dejaría sin lo que usan. Calisto no la toca.",
+            spoken(&others)
+        )
+    }
+}
+
+pub fn refusal(reason: Option<calisto_proto::Reason>, unit: &str, by: &[String]) -> String {
+    use calisto_proto::Reason;
+    match reason {
+        Some(Reason::Protected) => protected_refusal(unit, by),
+        Some(Reason::InvalidTarget) => format!(
+            "No: {unit} no admite esa acción tal como está ahora (por ejemplo, una unidad estática no se desactiva)."
+        ),
+        Some(Reason::Disabled) => {
+            "No: las acciones están desactivadas en la configuración de Calisto.".to_owned()
+        }
+        Some(Reason::TooLarge) => {
+            format!(
+                "No: {unit} tiene tantas dependientes que no se pudo comprobar la regla de protección."
+            )
+        }
+        Some(Reason::ChangedSince) => {
+            format!("No: {unit} cambió mientras se preparaba. Vuelve a intentarlo.")
+        }
+        Some(Reason::Bus) => "No: no se pudo hablar con systemd.".to_owned(),
+        // The AUR, scan and profile reasons never come back for a unit action.
+        Some(
+            Reason::Io
+            | Reason::Changed
+            | Reason::TypedMismatch
+            | Reason::NotPending
+            | Reason::Busy
+            | Reason::X11Required
+            | Reason::ShellExec
+            | Reason::FlatpakId
+            | Reason::ForbiddenPath
+            | Reason::NotOffered
+            | Reason::Exists,
+        )
+        | None => "No: error de lectura o escritura en el diario.".to_owned(),
+    }
+}
+
+pub fn failed(reason: Option<calisto_proto::Reason>) -> String {
+    let word = match reason {
+        Some(calisto_proto::Reason::Bus) => "bus",
+        Some(calisto_proto::Reason::Io) => "io",
+        Some(_) | None => "otro",
+    };
+    format!(
+        "No se pudo ({word}): systemd rechazó el cambio. Calisto deshizo lo que alcanzó a hacer."
+    )
+}
+
+pub fn partly_done(id: &str) -> String {
+    format!("Quedó hecha una parte del cambio. Para deshacerla: calisto undo {id}")
+}
+
+pub fn failed_partly(reason: Option<calisto_proto::Reason>) -> String {
+    let word = match reason {
+        Some(calisto_proto::Reason::Bus) => "bus",
+        Some(calisto_proto::Reason::Io) => "io",
+        Some(_) | None => "otro",
+    };
+    format!("No se pudo del todo ({word}): systemd rechazó una parte del cambio.")
+}
+
+pub fn done_undo(id: &str) -> String {
+    format!("Hecho. Para deshacerlo: calisto undo {id}")
+}
+
+pub fn undo_failed(
+    id: &str,
+    status: calisto_proto::ResultStatus,
+    reason: Option<calisto_proto::Reason>,
+) -> String {
+    use calisto_proto::ResultStatus;
+    match status {
+        ResultStatus::Denied => format!("No se pudo deshacer {id}: {DENIED}"),
+        ResultStatus::NoAgent => format!("No se pudo deshacer {id}: {NO_AGENT}"),
+        ResultStatus::Failed if reason == Some(calisto_proto::Reason::Bus) => {
+            format!("No se pudo deshacer {id}: systemd rechazó el cambio.")
+        }
+        _ => undo_refused(id, reason),
+    }
+}
+
+pub fn already_undone(id: &str) -> String {
+    format!("{id} ya estaba como antes: no hay nada que deshacer.")
+}
+
+pub fn print_head(id: &str, what: &str) -> String {
+    format!("# {id} · {what}\n# Lo mismo a mano, sin Calisto:")
+}
+
+pub fn print_refused(id: &str) -> String {
+    format!("{id} no es un cambio de unidades aplicado y que se pueda deshacer")
+}
+
+/// The second line under a unit changed with Calisto.
+pub fn changed_mark(kind: calisto_proto::ActionKind) -> &'static str {
+    use calisto_proto::ActionKind;
+    match kind {
+        ActionKind::UnitMask => "enmascarada con Calisto",
+        ActionKind::UnitStop => "parada con Calisto",
+        _ => "desactivada con Calisto",
+    }
+}
+
+pub fn protected_mark(named: bool, by: &[String], more: u32) -> String {
+    if named {
+        "protegida: Calisto nunca actuará sobre ella".to_owned()
+    } else {
+        format!("protegida: la necesitan {}", unit_list(by, more))
+    }
+}
+
+/// A journal entry's unit as the person reads it: no scope word for the system.
+pub fn journal_unit(key: &str) -> String {
+    match key.split_once(':') {
+        Some(("system", unit)) => unit.to_owned(),
+        Some(("user", unit)) => format!("{unit} (usuario)"),
+        _ => key.to_owned(),
+    }
+}
+
+pub mod av {
+    //! The antivirus: `calisto scan` and `calisto quarantine`. Lines of the preview's section 8 and of
+    //! the Barita pages (sections 5 and 6) are word for word; the rest is marked `new`.
+
+    use calisto_proto::{Reason, ScanKind};
+
+    pub const LABEL: &str = "Antivirus";
+    /// new: the engine lives in the session, so the stopped-service reading has nothing to show.
+    pub const SCANS_NEED_SERVICE: &str =
+        "el motor de análisis corre en calisto-session; arráncalo para verlo";
+    /// new
+    pub const SCAN_NEEDS_SERVICE: &str = "analizar necesita el servicio calisto-session en marcha";
+    /// Barita section 6, empty state.
+    pub const EMPTY_QUARANTINE: &str = "Nada en cuarentena. Cuando ClamAV reconoce algo, el archivo se mueve aquí y se puede devolver.";
+    pub const EXEMPT_HEADING: &str = "No volver a avisar";
+    /// Preview section 8.
+    pub const QUICK_INTRO: &str = "\
+Examen rápido: programas abiertos, lo que arranca contigo, ~/.local/bin, tus AppImage y /tmp.
+No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Qkk).";
+    /// Preview section 8.
+    pub const APPIMAGE_LATER: &str = "La carpeta de AppImage llega con F5.";
+
+    /// Not in the preview: folders past the inotify cap.
+    pub fn unwatched(n: u64) -> String {
+        if n == 1 {
+            "1 carpeta sin vigilar al llegar: hay demasiadas. El repaso diario sí la mira."
+                .to_owned()
+        } else {
+            format!(
+                "{n} carpetas sin vigilar al llegar: hay demasiadas. El repaso diario sí las mira."
+            )
+        }
+    }
+    /// Barita section 6, `ClamAV` missing.
+    pub const MISSING_TITLE: &str = "ClamAV no está instalado";
+    pub const MISSING_BODY: &str = "Calisto usa ClamAV para buscar virus y no lo instala por su cuenta. Con estas dos órdenes queda instalado y con las firmas al día; la vigilancia empieza sola en cuanto estén:";
+    pub const MISSING_COMMANDS: [&str; 2] = [
+        "sudo pacman -S clamav",
+        "sudo systemctl enable --now clamav-freshclam",
+    ];
+    /// Barita section 6, switched off.
+    pub const OFF_TITLE: &str = "apagado en config.toml";
+    pub const OFF_BODY: &str = "Lo apagaste en config.toml. Nada se vigila ni se analiza; lo que ya está en cuarentena sigue ahí y se puede devolver. Para encenderlo, quita esta línea:";
+    pub const OFF_FILE: &str = "~/.config/calisto/config.toml";
+    pub const OFF_LINE: &str = "[antivirus] enabled = false";
+    /// Barita section 6, engine failing.
+    pub const FAILED_TITLE: &str = "el escáner no arranca";
+    pub const NO_WATCHED: &str = "ninguna carpeta vigilada";
+    /// Barita section 6, old signatures.
+    pub const OLD_COMMAND: &str = "systemctl status clamav-freshclam";
+    pub const NOT_YET: &str = "todavía no se ha hecho";
+    pub const STOP_NONE: &str = "No hay ningún análisis en marcha.";
+    pub const STOPPED: &str = "Detenido. Lo analizado hasta ahora cuenta.";
+    pub const NOTHING_FOUND: &str = "Nada encontrado.";
+    pub const NOT_RESTORED: &str = "No se ha devuelto nada.";
+    pub const NO_TERMINAL: &str = "no hay terminal para preguntar; nada cambia";
+    pub const WAIT_LOST: &str = "No se pudo ver cómo acabó el análisis; mira calisto scan.";
+    pub const BAD_PATH: &str = "no se puede leer esa ruta";
+
+    pub fn watching(names: &str) -> String {
+        format!("vigilando {names}")
+    }
+
+    pub fn calisto_says(reason: &str) -> String {
+        format!("Calisto dice: {reason}")
+    }
+
+    /// `1 234 567` with a space between thousands, as the preview writes `10 137`.
+    pub fn number(n: u64) -> String {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(' ');
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    pub fn files(n: u64) -> String {
+        if n == 1 {
+            "1 archivo".to_owned()
+        } else {
+            format!("{} archivos", number(n))
+        }
+    }
+
+    pub fn detections(n: u32) -> String {
+        if n == 1 {
+            "1 detección".to_owned()
+        } else {
+            format!("{n} detecciones")
+        }
+    }
+
+    pub fn in_quarantine(n: u32) -> String {
+        match n {
+            0 => "nada en cuarentena".to_owned(),
+            1 => "1 archivo en cuarentena".to_owned(),
+            n => format!("{n} archivos en cuarentena"),
+        }
+    }
+
+    /// `3,6 millones` for a signature count; below a million the plain number.
+    fn signature_count(count: u64) -> String {
+        if count >= 1_000_000 {
+            let tenths = (count + 50_000) / 100_000;
+            format!("{},{} millones", tenths / 10, tenths % 10)
+        } else {
+            format!("{} firmas", number(count))
+        }
+    }
+
+    /// `firmas de hoy (3,6 millones)`; `days` is the age of the database.
+    pub fn signatures(days: Option<u64>, count: u64) -> String {
+        let age = match days {
+            None => "firmas sin fecha".to_owned(),
+            Some(0) => "firmas de hoy".to_owned(),
+            Some(1) => "firmas de ayer".to_owned(),
+            Some(n) => format!("firmas de hace {n} días"),
+        };
+        if count > 0 {
+            format!("{age} ({})", signature_count(count))
+        } else {
+            age
+        }
+    }
+
+    /// Without the engine item the status line cannot know the age.
+    pub const SIGNATURES_FRESH: &str = "firmas al día";
+    pub const SIGNATURES_OLD: &str = "firmas viejas";
+
+    pub fn old_signatures(days: Option<u64>, since: Option<&str>) -> String {
+        let age = days.map_or_else(
+            || "Las firmas están viejas".to_owned(),
+            |n| format!("Las firmas tienen {n} días"),
+        );
+        let since = since.map_or_else(String::new, |d| format!(" desde el {d}"));
+        format!(
+            "{age}: freshclam no ha podido actualizarlas{since}. Lo que ha salido después no se reconoce. Para ver por qué: {OLD_COMMAND}"
+        )
+    }
+
+    pub fn daily_late(days: Option<u64>) -> String {
+        let how = match days {
+            Some(n) => format!("lleva {n} días sin hacerse"),
+            None => "no se ha hecho nunca".to_owned(),
+        };
+        format!("El repaso diario {how}: no has estado enchufado y sin usar el equipo a la vez.")
+    }
+
+    pub fn missing_folder(path: &str) -> String {
+        format!("{path} no existe")
+    }
+
+    pub fn kind_name(kind: ScanKind) -> &'static str {
+        match kind {
+            ScanKind::Arrival => "Al llegar",
+            ScanKind::Daily => "Repaso diario",
+            ScanKind::Quick => "Examen rápido",
+            ScanKind::Path => "Pedido por ti",
+        }
+    }
+
+    /// `Repaso diario: hace 3 h, 30 archivos, nada.`
+    pub fn history_line(kind: &str, when: &str, files_n: u64, found: u32, stopped: bool) -> String {
+        let outcome = if found == 0 {
+            "nada".to_owned()
+        } else {
+            detections(found)
+        };
+        let stop = if stopped { ", detenido" } else { "" };
+        format!("{kind}: {when}, {}, {outcome}{stop}.", files(files_n))
+    }
+
+    pub fn last_only(kind: &str, when: &str) -> String {
+        format!("{kind}: {when}.")
+    }
+
+    pub fn never(kind: &str) -> String {
+        format!("{kind}: {NOT_YET}.")
+    }
+
+    pub fn running(
+        kind: &str,
+        done: u64,
+        total: Option<u64>,
+        current: Option<&str>,
+        paused: bool,
+    ) -> String {
+        let mut line = match total {
+            Some(total) => format!("En marcha: {kind}, {} de {}", number(done), files(total)),
+            None => format!("En marcha: {kind}, {} contados", files(done)),
+        };
+        if paused {
+            line.push_str(" · en pausa");
+        }
+        if let Some(current) = current {
+            line.push_str(" · ");
+            line.push_str(current);
+        }
+        line
+    }
+
+    /// `eicar.com`'s line after a scan found nothing: `10 137 archivos en 52 s. Nada encontrado.`
+    pub fn scan_clean(files_n: u64, seconds: u32) -> String {
+        format!("{} en {seconds} s. {NOTHING_FOUND}", files(files_n))
+    }
+
+    pub fn detection(path: &str, signature: &str) -> String {
+        format!("{path}: {signature}")
+    }
+
+    pub fn moved(id: &str) -> String {
+        format!("Movido a cuarentena como {id}. Para devolverlo: calisto quarantine restore {id}")
+    }
+
+    /// new: a detection in a file Calisto did not move.
+    pub fn not_moved(id: &str) -> String {
+        format!("No se ha movido; sigue donde estaba ({id}).")
+    }
+
+    pub fn exempt_ago(when: &str) -> String {
+        format!("devuelto {when}")
+    }
+
+    pub fn from_dir(dir: &str) -> String {
+        format!("de {dir}")
+    }
+
+    pub const HELD_MARK: &str = "sin mover";
+    pub const GONE_MARK: &str = "el archivo ya no está";
+
+    // ---- restore ----
+
+    pub fn restore_intro(signature: &str, dest: &str) -> String {
+        format!(
+            "ClamAV reconoce en este archivo «{signature}».\nVuelve con los mismos bytes a {dest}.\n"
+        )
+    }
+
+    /// Barita section 5.
+    pub fn restore_busy(name: &str) -> String {
+        format!(
+            "Ya hay otro archivo llamado {name} ahí. Calisto no lo pisa: este vuelve con otro nombre.\n"
+        )
+    }
+
+    pub fn restore_prompt() -> &'static str {
+        "Escribe su nombre para devolverlo: "
+    }
+
+    pub const RESTORED: &str = "Devuelto.";
+    pub const NO_MORE_NOTICES: &str = "No se volverá a avisar de él mientras no cambie.";
+
+    pub fn revoke_hint(id: &str) -> String {
+        format!("Para quitar la excepción: calisto scan allow --revoke {id}")
+    }
+
+    pub fn restored_as(dest: &str) -> String {
+        format!("Devuelto como {dest}.")
+    }
+
+    pub fn no_such_item(id: &str) -> String {
+        format!("no hay nada en cuarentena con el id {id}")
+    }
+
+    pub fn not_restorable(id: &str, held: bool) -> String {
+        if held {
+            format!("{id} no se movió: sigue donde estaba, no hay nada que devolver")
+        } else {
+            format!("{id} ya no tiene su archivo en la cuarentena")
+        }
+    }
+
+    pub fn refused(reason: Option<Reason>) -> &'static str {
+        match reason {
+            Some(Reason::Disabled) => "las acciones están desactivadas",
+            Some(Reason::InvalidTarget) => "ese destino no sirve o ya no existe",
+            Some(Reason::ChangedSince) => "algo cambió desde que se vio; no se toca nada",
+            Some(Reason::Busy) => {
+                "hay un análisis en marcha o esperando; para pararlo: calisto scan stop"
+            }
+            Some(Reason::TooLarge) => "el archivo es demasiado grande",
+            Some(Reason::Changed) => "el paquete cambió; vuelve a revisarlo",
+            Some(Reason::TypedMismatch) => "el nombre escrito no es el del paquete",
+            Some(Reason::NotPending) => "no hay revisión pendiente de ese paquete",
+            // `protected` and the profile reasons never come back for these actions.
+            Some(
+                Reason::Bus
+                | Reason::Io
+                | Reason::Protected
+                | Reason::X11Required
+                | Reason::ShellExec
+                | Reason::FlatpakId
+                | Reason::ForbiddenPath
+                | Reason::NotOffered
+                | Reason::Exists,
+            )
+            | None => "error de lectura o escritura",
+        }
+    }
+
+    pub fn scan_refused(reason: Option<Reason>) -> &'static str {
+        match reason {
+            Some(Reason::Busy) => {
+                "Ya hay un análisis en marcha o esperando. Para pararlo: calisto scan stop"
+            }
+            Some(Reason::Disabled) => "El antivirus está apagado en config.toml.",
+            Some(Reason::InvalidTarget) => "Esa ruta no se puede analizar.",
+            _ => "No se pudo pedir el análisis.",
+        }
+    }
+
+    pub fn failed(reason: Option<Reason>) -> String {
+        format!("No se pudo hacerlo: {}.", refused(reason))
+    }
+
+    pub fn watch_added(name: &str) -> String {
+        format!("{name} se vigila desde ahora y entra en el repaso diario.")
+    }
+
+    pub fn watch_removed(name: &str) -> String {
+        format!("{name} ya no se vigila.")
+    }
+
+    pub fn watch_already(path: &str, added: bool) -> String {
+        if added {
+            format!("{path} ya se vigilaba.")
+        } else {
+            format!("{path} no estaba entre las carpetas añadidas.")
+        }
+    }
+
+    pub fn allow_revoked(name: &str) -> String {
+        format!("{name} vuelve a analizarse como cualquier otro.")
+    }
+
+    pub const ALLOW_ALREADY: &str = "Esa excepción no existe.";
+    pub const BAD_ALLOW_ID: &str =
+        "el id de una excepción es allow:SHA256:FIRMA; míralo con calisto quarantine";
 }
 
 /// Words of `calisto perfil` and `calisto panic`.
@@ -1081,7 +2023,15 @@ pub mod profiles {
             Some(Reason::InvalidTarget) => "no existe o no es válido",
             Some(Reason::TooLarge) => "el archivo es demasiado grande",
             Some(Reason::Bus) => super::NO_SESSION_BUS,
-            Some(Reason::Io) | None => "error de lectura o escritura",
+            Some(
+                Reason::Io
+                | Reason::Changed
+                | Reason::TypedMismatch
+                | Reason::NotPending
+                | Reason::Protected
+                | Reason::Busy,
+            )
+            | None => "error de lectura o escritura",
         }
     }
 

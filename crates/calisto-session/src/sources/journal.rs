@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use calisto_core::{Roots, list_journal};
+use calisto_core::{Roots, ScanRoots, list_journal};
 use calisto_proto::Area;
 
 use crate::{Context, Source};
@@ -31,6 +31,7 @@ fn journal_roots(state_dir: &Path) -> Roots {
         installations: Vec::new(),
         journal: state_dir.join("journal"),
         drift_state: state_dir.join("drift.json"),
+        scan: ScanRoots::default(),
         enabled: true,
     }
 }

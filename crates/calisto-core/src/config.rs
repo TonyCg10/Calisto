@@ -107,9 +107,48 @@ impl Default for ConnectionsConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AvConfig {
+    pub enabled: bool,
+    /// Minutes of logind idle before the daily pass may start.
+    pub idle_minutes: u32,
+    /// The daily pass runs only with the battery above this percentage.
+    pub battery_floor: u32,
+    /// Days without a complete pass before the notice.
+    pub late_days: u32,
+    pub old_signatures_days: u32,
+    pub max_file_mib: u32,
+    pub notify: bool,
+}
+
+impl Default for AvConfig {
+    fn default() -> Self {
+        AvConfig {
+            enabled: true,
+            idle_minutes: 10,
+            battery_floor: 30,
+            late_days: 3,
+            old_signatures_days: 3,
+            max_file_mib: 1024,
+            notify: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProtectedConfig {
+    /// Units added to the protected list; nothing here removes a named unit.
+    pub units: Vec<String>,
+}
+
+const MAX_PROTECTED_UNITS: usize = 64;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub protected: ProtectedConfig,
     pub actions: ActionsConfig,
     pub aur: AurConfig,
     pub vulnerabilities: VulnConfig,
@@ -117,6 +156,7 @@ pub struct Config {
     pub drift: DriftConfig,
     pub sensors: SensorConfig,
     pub connections: ConnectionsConfig,
+    pub antivirus: AvConfig,
 }
 
 #[derive(Debug)]
@@ -143,6 +183,36 @@ pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
         return Err(ConfigError(
             "connections.learning_days must be between 0 and 30".to_owned(),
         ));
+    }
+    if config.protected.units.len() > MAX_PROTECTED_UNITS {
+        return Err(ConfigError(format!(
+            "protected.units holds at most {MAX_PROTECTED_UNITS} entries"
+        )));
+    }
+    if let Some(bad) = config
+        .protected
+        .units
+        .iter()
+        .find(|unit| !calisto_proto::valid_unit_name(unit))
+    {
+        return Err(ConfigError(format!(
+            "protected.units: {bad:?} is not a valid unit name"
+        )));
+    }
+    let av = &config.antivirus;
+    for (key, value, max) in [
+        ("idle_minutes", av.idle_minutes, 1440),
+        ("battery_floor", av.battery_floor, 100),
+        ("late_days", av.late_days, 365),
+        ("old_signatures_days", av.old_signatures_days, 365),
+        ("max_file_mib", av.max_file_mib, 4096),
+    ] {
+        let min = u32::from(key != "battery_floor");
+        if !(min..=max).contains(&value) {
+            return Err(ConfigError(format!(
+                "antivirus.{key} must be between {min} and {max}"
+            )));
+        }
     }
     Ok(config)
 }
@@ -246,5 +316,68 @@ mod tests {
                 .notifications
                 .destinations
         );
+    }
+
+    #[test]
+    fn protected_units_extend_the_list() {
+        assert!(parse_config("").unwrap().protected.units.is_empty());
+        let c = parse_config("[protected]\nunits = [\"sshd.service\", \"a@b.socket\"]\n").unwrap();
+        assert_eq!(c.protected.units, ["sshd.service", "a@b.socket"]);
+        assert!(parse_config("[protected]\nunit = []\n").is_err());
+    }
+
+    #[test]
+    fn protected_units_are_checked() {
+        let many = (0..65)
+            .map(|i| format!("\"u{i}.service\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let e = parse_config(&format!("[protected]\nunits = [{many}]\n")).unwrap_err();
+        assert!(e.to_string().contains("at most 64"), "{e}");
+        let few = (0..64)
+            .map(|i| format!("\"u{i}.service\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_config(&format!("[protected]\nunits = [{few}]\n")).is_ok());
+        for bad in [
+            "sshd",
+            "a b.service",
+            "../x.service",
+            "x@.service",
+            ".service",
+        ] {
+            assert!(
+                parse_config(&format!("[protected]\nunits = [\"{bad}\"]\n")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn antivirus_defaults_and_bounds() {
+        let av = parse_config("").unwrap().antivirus;
+        assert_eq!(
+            (av.enabled, av.idle_minutes, av.battery_floor, av.late_days),
+            (true, 10, 30, 3)
+        );
+        assert_eq!(
+            (av.old_signatures_days, av.max_file_mib, av.notify),
+            (3, 1024, true)
+        );
+        let c = parse_config("[antivirus]\nenabled = false\nbattery_floor = 0\n").unwrap();
+        assert!(!c.antivirus.enabled && c.antivirus.battery_floor == 0);
+        assert!(parse_config("[antivirus]\nidle = 5\n").is_err());
+        for bad in [
+            "idle_minutes = 0",
+            "battery_floor = 101",
+            "late_days = 0",
+            "max_file_mib = 5000",
+            "idle_minutes = -1",
+        ] {
+            assert!(
+                parse_config(&format!("[antivirus]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

@@ -1,0 +1,262 @@
+----------------	------------------
+|  0000000020  |	| message length |
+| 02576 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+----------------	------------------
+|  0000000020  |	| message length |
+| 02561 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+----------------	------------------
+|  0000000020  |	| message length |
+| 02570 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+family 1 r1_4 calisto 10 backend nft_set_rhash_type [nf_tables]
+family 1 r1_6 calisto 10 backend nft_set_rhash_type [nf_tables]
+family 1 r3_4 calisto 4 backend nft_set_rbtree_type [nf_tables]
+family 1 r3_6 calisto 4 backend nft_set_rbtree_type [nf_tables]
+family 1 apps_l2 calisto 8 backend nft_set_rhash_type [nf_tables]
+----------------	------------------
+|  0000000020  |	| message length |
+| 02576 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 00  |	|  extra header  |
+----------------	------------------
+family 1 __set%d calisto 3
+family 1 __set%d calisto 0
+	element 06	element 11
+family 1 __set%d calisto 3
+family 1 __set%d calisto 0
+	element 0035	element 0355	element 0043	element 0044	element 0222	element 0223
+inet calisto out
+  [ meta load l4proto => reg 1 ]
+  [ lookup reg 1 set __set%d ]
+  [ payload load 2b @ transport header + 2 => reg 1 ]
+  [ lookup reg 1 set __set%d ]
+  [ immediate reg 0 accept ]
+----------------	------------------
+|  0000000020  |	| message length |
+| 00016 | R--- |	|  type | flags  |
+|  0000000000  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 0a  |	|  extra header  |
+----------------	------------------
+----------------	------------------
+|  0000000104  |	| message length |
+| 02569 | R--- |	|  type | flags  |
+|  0000000001  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 01 00 00 00  |	|  extra header  |
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 63 61 6c 69  |	|      data      |	 c a l i
+| 73 74 6f 00  |	|      data      |	 s t o  
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 5f 5f 73 65  |	|      data      |	 _ _ s e
+| 74 25 64 00  |	|      data      |	 t % d  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00003[0m|	|len |flags| type|
+| 00 00 00 03  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00004[0m|	|len |flags| type|
+| 00 00 00 0c  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00005[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00010[0m|	|len |flags| type|
+| 00 00 00 06  |	|      data      |	        
+|[1;31m00026[0m|[1;32m--[0m|[1;34m00013[0m|	|len |flags| type|
+| 00 04 01 00  |	|      data      |	        
+| 00 00 03 0e  |	|      data      |	        
+| 00 04 09 00  |	|      data      |	        
+| 00 00 01 06  |	|      data      |	        
+| 00 04 10 00  |	|      data      |	        
+| 00 00 00 00  |	|      data      |	        
+----------------	------------------
+----------------	------------------
+|  0000000088  |	| message length |
+| 02572 | R--- |	|  type | flags  |
+|  0000000001  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 01 00 00 00  |	|  extra header  |
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 63 61 6c 69  |	|      data      |	 c a l i
+| 73 74 6f 00  |	|      data      |	 s t o  
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 5f 5f 73 65  |	|      data      |	 _ _ s e
+| 74 25 64 00  |	|      data      |	 t % d  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00004[0m|	|len |flags| type|
+| 00 00 00 06  |	|      data      |	        
+|[1;31m00036[0m|[1;32mN-[0m|[1;34m00003[0m|	|len |flags| type|
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00005[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 06 00 00 00  |	|      data      |	        
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00005[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 11 00 00 00  |	|      data      |	        
+----------------	------------------
+----------------	------------------
+|  0000000108  |	| message length |
+| 02569 | R--- |	|  type | flags  |
+|  0000000002  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 01 00 00 00  |	|  extra header  |
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 63 61 6c 69  |	|      data      |	 c a l i
+| 73 74 6f 00  |	|      data      |	 s t o  
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 5f 5f 73 65  |	|      data      |	 _ _ s e
+| 74 25 64 00  |	|      data      |	 t % d  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00003[0m|	|len |flags| type|
+| 00 00 00 03  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00004[0m|	|len |flags| type|
+| 00 00 00 0d  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00005[0m|	|len |flags| type|
+| 00 00 00 02  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00010[0m|	|len |flags| type|
+| 00 00 00 07  |	|      data      |	        
+|[1;31m00032[0m|[1;32m--[0m|[1;34m00013[0m|	|len |flags| type|
+| 00 04 02 00  |	|      data      |	        
+| 00 00 03 14  |	|      data      |	        
+| 00 04 07 00  |	|      data      |	        
+| 00 00 01 0c  |	|      data      |	        
+| 00 04 0b 00  |	|      data      |	        
+| 00 00 01 04  |	|      data      |	        
+| 02 00 00 00  |	|      data      |	        
+----------------	------------------
+----------------	------------------
+|  0000000152  |	| message length |
+| 02572 | R--- |	|  type | flags  |
+|  0000000002  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 01 00 00 00  |	|  extra header  |
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 63 61 6c 69  |	|      data      |	 c a l i
+| 73 74 6f 00  |	|      data      |	 s t o  
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 5f 5f 73 65  |	|      data      |	 _ _ s e
+| 74 25 64 00  |	|      data      |	 t % d  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00004[0m|	|len |flags| type|
+| 00 00 00 07  |	|      data      |	        
+|[1;31m00100[0m|[1;32mN-[0m|[1;34m00003[0m|	|len |flags| type|
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00006[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 35 00 00  |	|      data      |	   5    
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00006[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 03 55 00 00  |	|      data      |	   U    
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00003[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00006[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 43 00 00  |	|      data      |	   C    
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00004[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00006[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 44 00 00  |	|      data      |	   D    
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00005[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00006[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 02 22 00 00  |	|      data      |	   "    
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00006[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00006[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 02 23 00 00  |	|      data      |	   #    
+----------------	------------------
+----------------	------------------
+|  0000000276  |	| message length |
+| 02566 | R--- |	|  type | flags  |
+|  0000000003  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 01 00 00 00  |	|  extra header  |
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 63 61 6c 69  |	|      data      |	 c a l i
+| 73 74 6f 00  |	|      data      |	 s t o  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 6f 75 74 00  |	|      data      |	 o u t  
+|[1;31m00236[0m|[1;32mN-[0m|[1;34m00004[0m|	|len |flags| type|
+|[1;31m00036[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00009[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 6d 65 74 61  |	|      data      |	 m e t a
+| 00 00 00 00  |	|      data      |	        
+|[1;31m00020[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 00 00 00 10  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+|[1;31m00048[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00011[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 6c 6f 6f 6b  |	|      data      |	 l o o k
+| 75 70 00 00  |	|      data      |	 u p    
+|[1;31m00032[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 5f 5f 73 65  |	|      data      |	 _ _ s e
+| 74 25 64 00  |	|      data      |	 t % d  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00004[0m|	|len |flags| type|
+| 00 00 00 06  |	|      data      |	        
+|[1;31m00052[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 70 61 79 6c  |	|      data      |	 p a y l
+| 6f 61 64 00  |	|      data      |	 o a d  
+|[1;31m00036[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 00 00 00 02  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00003[0m|	|len |flags| type|
+| 00 00 00 02  |	|      data      |	        
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00004[0m|	|len |flags| type|
+| 00 00 00 02  |	|      data      |	        
+|[1;31m00048[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00011[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 6c 6f 6f 6b  |	|      data      |	 l o o k
+| 75 70 00 00  |	|      data      |	 u p    
+|[1;31m00032[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00002[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+|[1;31m00012[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 5f 5f 73 65  |	|      data      |	 _ _ s e
+| 74 25 64 00  |	|      data      |	 t % d  
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00004[0m|	|len |flags| type|
+| 00 00 00 07  |	|      data      |	        
+|[1;31m00048[0m|[1;32mN-[0m|[1;34m00001[0m|	|len |flags| type|
+|[1;31m00014[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 69 6d 6d 65  |	|      data      |	 i m m e
+| 64 69 61 74  |	|      data      |	 d i a t
+| 65 00 00 00  |	|      data      |	 e      
+|[1;31m00028[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 00 00 00  |	|      data      |	        
+|[1;31m00016[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00012[0m|[1;32mN-[0m|[1;34m00002[0m|	|len |flags| type|
+|[1;31m00008[0m|[1;32m--[0m|[1;34m00001[0m|	|len |flags| type|
+| 00 00 00 01  |	|      data      |	        
+----------------	------------------
+----------------	------------------
+|  0000000020  |	| message length |
+| 00017 | R--- |	|  type | flags  |
+|  0000000004  |	| sequence number|
+|  0000000000  |	|     port ID    |
+----------------	------------------
+| 00 00 00 0a  |	|  extra header  |
+----------------	------------------

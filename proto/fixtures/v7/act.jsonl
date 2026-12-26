@@ -1,0 +1,10 @@
+{"version":7,"request":{"type":"act","dry_run":false,"actions":[{"kind":"quarantine_restore","id":"q-000007","allow":true}]}}
+{"version":7,"request":{"type":"act","dry_run":true,"actions":[{"kind":"quarantine_move","id":"q-000008"}]}}
+{"version":7,"request":{"type":"act","dry_run":false,"actions":[{"kind":"scan_allow_revoke","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","signature":"Win.Trojan.Agent-123"}]}}
+{"version":7,"request":{"type":"act","dry_run":false,"actions":[{"kind":"scan_path_add","path":"/home/u/src/tools"}]}}
+{"version":7,"request":{"type":"act","dry_run":false,"actions":[{"kind":"scan_path_remove","path":"/home/u/src/tools"}]}}
+{"version":7,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000071","warnings":[],"effects":[{"target":"quarantine","id":"q-000007","from":"/home/u/.local/share/calisto/quarantine/q-000007/data","to":"/home/u/Downloads/invoice (devuelto).exe"},{"target":"scan_allow","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","signature":"Win.Trojan.Agent-123","before":null,"after":{"name":"invoice.exe","from":"/home/u/Downloads/invoice.exe","at":"2026-12-25T10:00:00Z"}}]}}
+{"version":7,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000072","warnings":[],"effects":[{"target":"scan_allow","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","signature":"Win.Trojan.Agent-123","before":{"name":"tool.exe","from":"/home/u/src/tools/tool.exe","at":"2026-12-23T18:00:00Z"},"after":null}]}}
+{"version":7,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000073","warnings":[],"effects":[{"target":"scan_path","path":"/home/u/src/tools","before":false,"after":true}]}}
+{"version":7,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"changed_since","warnings":[],"effects":[]}}
+{"version":7,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"invalid_target","warnings":[],"effects":[]}}

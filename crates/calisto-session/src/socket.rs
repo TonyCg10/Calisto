@@ -15,13 +15,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calisto_proto::{
-    ErrorCode, MAX_REQUEST_BYTES, Message, PROTOCOL_VERSION, ProtocolError, Request,
-    decode_request, encode_message,
+    ActionResult, ErrorCode, MAX_REQUEST_BYTES, Message, PROTOCOL_VERSION, ProtocolError, Reason,
+    Request, ResultStatus, decode_request, encode_message,
 };
 
-use crate::actions::Job;
+use crate::actions::{Job, Lanes};
 use crate::broker::{Command, Line};
 use crate::log;
+use crate::relay::Relay;
+use crate::scan::jobs::{Jobs, Refusal};
 
 pub const SOCKET_ENV: &str = "CALISTO_SOCKET";
 const DEFAULT_SOCKET_NAME: &str = "calisto.sock";
@@ -29,8 +31,11 @@ const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A reply from the broker takes at most the 2 s of a waiting `get`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Actions wait for the worker: at most 8 store calls of 5 s, and as many to roll back.
-const ACTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// Actions wait for the worker: polkit's temporary authorization is per action id, so one batch can
+/// prompt three times at 300 s each, and a stop or start waits 30 s for its job.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(960);
+/// A connection that made a net request waits this long for the next one (a change id lives 120 s).
+const NET_IDLE: Duration = Duration::from_secs(90);
 const MAX_CONNECTIONS: usize = 64;
 const SUBSCRIBER_QUEUE: usize = 256;
 /// A subscriber may send nothing useful after its request; more than this ends it.
@@ -195,7 +200,9 @@ fn accept_error_is_fatal(error: &io::Error) -> bool {
 pub(crate) fn accept_loop(
     listener: &UnixListener,
     tx: &Sender<Command>,
-    jobs: &Sender<Job>,
+    lanes: &Lanes,
+    relay: &Arc<Relay>,
+    scans: Option<&Jobs>,
     running: &std::sync::atomic::AtomicBool,
 ) {
     let live = Arc::new(AtomicUsize::new(0));
@@ -208,10 +215,13 @@ pub(crate) fn accept_loop(
                 }
                 live.fetch_add(1, Ordering::AcqRel);
                 let guard = LiveGuard(Arc::clone(&live));
-                let (tx, jobs) = (tx.clone(), jobs.clone());
+                let (tx, lanes, relay) = (tx.clone(), lanes.clone(), Arc::clone(relay));
+                let (peer, scans) = (peer_pid(&stream), scans.cloned());
                 let spawned = thread::Builder::new()
                     .name("calisto-conn".to_owned())
-                    .spawn(move || serve(&stream, &tx, &jobs, &guard));
+                    .spawn(move || {
+                        serve(&stream, &tx, &lanes, scans.as_ref(), &relay, peer, &guard);
+                    });
                 if let Err(e) = spawned {
                     log::warn(&format!("cannot start a connection thread: {e}"));
                 }
@@ -239,15 +249,15 @@ fn refuse_busy(stream: &UnixStream) {
 }
 
 /// One request line within [`IO_TIMEOUT`] in total, so a slow trickle cannot hold a thread.
-fn read_request(mut stream: &UnixStream) -> Result<Vec<u8>, ProtocolError> {
+fn read_request(mut stream: &UnixStream, limit: Duration) -> Result<Vec<u8>, ProtocolError> {
     let invalid = |message: String| ProtocolError::new(ErrorCode::InvalidRequest, message);
-    let deadline = Instant::now() + IO_TIMEOUT;
+    let deadline = Instant::now() + limit;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(invalid("no complete request within 2 seconds".to_owned()));
+            return Err(invalid("no complete request in time".to_owned()));
         }
         stream
             .set_read_timeout(Some(remaining))
@@ -275,7 +285,7 @@ fn read_request(mut stream: &UnixStream) -> Result<Vec<u8>, ProtocolError> {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                return Err(invalid("no complete request within 2 seconds".to_owned()));
+                return Err(invalid("no complete request in time".to_owned()));
             }
             Err(e) => return Err(invalid(format!("cannot read request: {e}"))),
         }
@@ -288,9 +298,74 @@ fn ask<T>(tx: &Sender<Command>, command: impl FnOnce(Sender<T>) -> Command) -> O
     wait.recv_timeout(REPLY_TIMEOUT).ok()
 }
 
-fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: &LiveGuard) {
+/// The process on the other end, from `SO_PEERCRED`; `None` when the kernel does not say.
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+    let credentials = getsockopt(stream, PeerCredentials).ok()?;
+    u32::try_from(credentials.pid()).ok().filter(|pid| *pid > 0)
+}
+
+fn is_net(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::NetRuleAdd { .. }
+            | Request::NetRuleRemove { .. }
+            | Request::NetKeep { .. }
+            | Request::NetRevert { .. }
+            | Request::NetResume
+    )
+}
+
+/// Net requests share a connection: the one that got a change id is the one that may keep or
+/// revert it (B14). The connection ends after `NET_IDLE` of silence, at the client's hang-up, or
+/// at a request that is not a net request.
+fn serve_net(
+    stream: &UnixStream,
+    mut version: u32,
+    first: Request,
+    relay: &Relay,
+    pid: Option<u32>,
+) {
+    let peer = relay.peer(pid.unwrap_or(0));
+    let mut request = first;
+    loop {
+        let reply = relay.handle(&peer, &request, Instant::now());
+        if write_message(stream, version, &reply).is_err() {
+            break;
+        }
+        match read_request(stream, NET_IDLE).and_then(|line| decode_request(&line)) {
+            Ok(next) if is_net(&next.request) => {
+                version = next.version;
+                request = next.request;
+            }
+            Ok(next) => {
+                let error = ProtocolError::new(
+                    ErrorCode::InvalidRequest,
+                    "this connection takes network requests only",
+                );
+                let _ = write_message(stream, next.version, &Message::Error(error));
+                break;
+            }
+            Err(error) => {
+                let _ = write_message(stream, version, &Message::Error(error));
+                break;
+            }
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+fn serve(
+    stream: &UnixStream,
+    tx: &Sender<Command>,
+    lanes: &Lanes,
+    scans: Option<&Jobs>,
+    relay: &Relay,
+    peer: Option<u32>,
+    _guard: &LiveGuard,
+) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let request = read_request(stream).and_then(|line| decode_request(&line));
+    let request = read_request(stream, IO_TIMEOUT).and_then(|line| decode_request(&line));
     let request = match request {
         Ok(envelope) => envelope,
         Err(error) => {
@@ -308,14 +383,46 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
             reply,
         }),
         Request::Subscribe { areas, app } => {
-            subscribe(stream, tx, version, areas, app);
+            subscribe(stream, tx, relay, version, areas, app);
+            return;
+        }
+        net @ (Request::NetRuleAdd { .. }
+        | Request::NetRuleRemove { .. }
+        | Request::NetKeep { .. }
+        | Request::NetRevert { .. }
+        | Request::NetResume) => {
+            serve_net(stream, version, net, relay, peer);
             return;
         }
         request @ (Request::Act { .. } | Request::Undo { .. } | Request::ProfileFind { .. }) => {
             let (reply, wait) = mpsc::channel();
-            jobs.send(Job { request, reply })
-                .ok()
-                .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
+            // A dry run changes nothing and never queues behind an apply that waits on a prompt.
+            let lane = match request {
+                Request::Act { dry_run: true, .. } => &lanes.dry,
+                _ => &lanes.apply,
+            };
+            lane.send(Job {
+                request,
+                reply,
+                peer,
+            })
+            .ok()
+            .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
+        }
+        Request::Scan { what, path } => Some(Message::Result(match scans {
+            None => refused(Reason::Disabled),
+            Some(scans) => match scans.request(what, path.as_deref()) {
+                Ok(()) => applied(),
+                Err(Refusal::Busy) => refused(Reason::Busy),
+                Err(Refusal::Disabled) => refused(Reason::Disabled),
+                Err(Refusal::InvalidTarget) => refused(Reason::InvalidTarget),
+            },
+        })),
+        Request::ScanStop => {
+            if let Some(scans) = scans {
+                scans.stop();
+            }
+            Some(Message::Result(applied()))
         }
     };
     let message = reply.unwrap_or_else(|| {
@@ -328,11 +435,28 @@ fn serve(stream: &UnixStream, tx: &Sender<Command>, jobs: &Sender<Job>, _guard: 
     let _ = stream.shutdown(Shutdown::Both);
 }
 
+fn applied() -> ActionResult {
+    ActionResult {
+        status: ResultStatus::Applied,
+        dry_run: false,
+        undo_id: None,
+        reason: None,
+        warnings: Vec::new(),
+        effects: Vec::new(),
+        protected_by: Vec::new(),
+    }
+}
+
+fn refused(reason: Reason) -> ActionResult {
+    ActionResult::failure(ResultStatus::Refused, reason, false)
+}
+
 static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(1);
 
 fn subscribe(
     stream: &UnixStream,
     tx: &Sender<Command>,
+    relay: &Relay,
     version: u32,
     areas: Vec<calisto_proto::Area>,
     app: Option<String>,
@@ -341,6 +465,10 @@ fn subscribe(
         return;
     };
     let id = NEXT_SUBSCRIBER.fetch_add(1, Ordering::Relaxed);
+    let watches_rules = areas.contains(&calisto_proto::Area::NetRules);
+    if watches_rules {
+        relay.subscribed(id, peer_pid(stream).unwrap_or(0));
+    }
     let (queue, lines) = mpsc::sync_channel::<Line>(SUBSCRIBER_QUEUE);
     let writer_tx = tx.clone();
     let writer = thread::Builder::new()
@@ -357,6 +485,7 @@ fn subscribe(
             })
             .is_err()
     {
+        relay.unsubscribed(id);
         return;
     }
     // Wait for the client to hang up; the writer thread owns everything that is sent.
@@ -369,6 +498,9 @@ fn subscribe(
         if n == 0 || noise > MAX_SUBSCRIBER_NOISE {
             break;
         }
+    }
+    if watches_rules {
+        relay.unsubscribed(id);
     }
     let _ = tx.send(Command::Drop(id));
     let _ = stream.shutdown(Shutdown::Both);
@@ -437,5 +569,45 @@ mod tests {
         let tmp = TempDir::new("sock");
         let path = tmp.path().join("no/such/calisto.sock");
         assert!(matches!(bind(&path), Err(SocketError::MissingParent(_))));
+    }
+
+    #[test]
+    fn socket_the_peer_pid_reaches_the_job_and_dry_runs_take_their_own_lane() {
+        use std::io::Write;
+
+        use calisto_proto::{Action, RequestEnvelope, Scope, encode_request};
+
+        let tmp = TempDir::new("sock-peer");
+        let path = tmp.path().join("calisto.sock");
+        let bound = bind(&path).unwrap();
+        let ((apply, apply_rx), (dry, dry_rx)) = (mpsc::channel(), mpsc::channel());
+        let (tx, _commands) = mpsc::channel();
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let accept = thread::spawn({
+            let (lanes, running) = (Lanes { apply, dry }, Arc::clone(&running));
+            let relay = Arc::new(Relay::system(tmp.path().join("calistod.sock")));
+            move || accept_loop(&bound.listener, &tx, &lanes, &relay, None, &running)
+        });
+        for (dry_run, lane) in [(false, &apply_rx), (true, &dry_rx)] {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            let request = Request::Act {
+                dry_run,
+                actions: vec![Action::UnitStop {
+                    scope: Scope::User,
+                    unit: "a.service".to_owned(),
+                }],
+            };
+            stream
+                .write_all(&encode_request(&RequestEnvelope {
+                    version: 5,
+                    request,
+                }))
+                .unwrap();
+            let job = lane.recv_timeout(Duration::from_secs(5)).expect("a job");
+            assert_eq!(job.peer, Some(std::process::id()));
+        }
+        assert!(apply_rx.try_recv().is_err() && dry_rx.try_recv().is_err());
+        running.store(false, Ordering::Release);
+        accept.join().unwrap();
     }
 }

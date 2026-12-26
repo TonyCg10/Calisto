@@ -252,6 +252,7 @@ impl Memory {
                 unit: None,
                 exe: None,
                 exe_exact: true,
+                blocked: None,
             })
             .collect()
     }

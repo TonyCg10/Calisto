@@ -1,4 +1,5 @@
-//! Process entry: options, the kill switch, the loader, the resolved thread and the service loop.
+//! Process entry: options, the kill switch, the loader, the network rules, the resolved thread and the
+//! service loop.
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -8,15 +9,20 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::enforce::Enforcer;
 use crate::loader::Kernel;
 use crate::log;
+use crate::nft::NetlinkRuleset;
 use crate::polkit::{Authority, PolkitAuthority};
 use crate::resolved::Monitor;
-use crate::service::{Paths, Service};
+use crate::service::{Net, Paths, Service};
 use crate::socket::{self, Command};
 
 pub const DEFAULT_DISABLED: &str = "/etc/calisto/disabled";
+pub const DEFAULT_STATE_DIR: &str = "/var/lib/calisto";
 const RESOLVED_SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve.Monitor";
+/// `CAP_NET_ADMIN` in `CapEff` of `/proc/self/status`.
+const CAP_NET_ADMIN_BIT: u32 = 12;
 const LOOP_TICK: Duration = Duration::from_millis(100);
 const MAX_COMMANDS_PER_TICK: usize = 64;
 
@@ -24,6 +30,10 @@ const MAX_COMMANDS_PER_TICK: usize = 64;
 pub struct Options {
     pub socket: PathBuf,
     pub disabled_file: PathBuf,
+    /// Where `rules.json` and `starts` live (`StateDirectory=calisto`).
+    pub state_dir: PathBuf,
+    /// resolved's monitor; the root test points it at a fake that injects an answer.
+    pub resolved_socket: PathBuf,
     pub check: bool,
 }
 
@@ -32,12 +42,14 @@ impl Default for Options {
         Options {
             socket: PathBuf::from(socket::DEFAULT_SOCKET),
             disabled_file: PathBuf::from(DEFAULT_DISABLED),
+            state_dir: PathBuf::from(DEFAULT_STATE_DIR),
+            resolved_socket: PathBuf::from(RESOLVED_SOCKET),
             check: false,
         }
     }
 }
 
-/// `--socket PATH`, `--disabled-file PATH`, `--check`.
+/// `--socket PATH`, `--disabled-file PATH`, `--state-dir PATH`, `--resolved-socket PATH`, `--check`.
 ///
 /// # Errors
 /// An unknown flag or a flag without its value.
@@ -51,6 +63,13 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
             }
             "--disabled-file" => {
                 options.disabled_file = args.next().ok_or("--disabled-file needs a path")?.into();
+            }
+            "--state-dir" => {
+                options.state_dir = args.next().ok_or("--state-dir needs a path")?.into();
+            }
+            "--resolved-socket" => {
+                options.resolved_socket =
+                    args.next().ok_or("--resolved-socket needs a path")?.into();
             }
             "--check" => options.check = true,
             other => return Err(format!("unknown argument {other}")),
@@ -75,7 +94,7 @@ fn release() -> String {
         .unwrap_or_default()
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -114,10 +133,51 @@ fn check(options: &Options) -> i32 {
     }
 }
 
-fn resolved_thread(names: &mpsc::Sender<Vec<(IpAddr, String)>>, running: &AtomicBool) {
+/// Whether `CapEff` holds `CAP_NET_ADMIN`; the F4 unit does not give it, and calistod then only observes.
+fn has_net_admin() -> bool {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("CapEff:"))
+        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+        .is_some_and(|caps| caps & (1 << CAP_NET_ADMIN_BIT) != 0)
+}
+
+/// The table and the kept rules, before the socket opens (B17). Any failure leaves the network open.
+fn start_net(options: &Options, disabled: bool) -> Net {
+    if disabled {
+        return Net::Off(String::new());
+    }
+    if !has_net_admin() {
+        return Net::Off("no CAP_NET_ADMIN".to_owned());
+    }
+    if let Err(e) = calisto_core::create_dir_mode(&options.state_dir, 0o700) {
+        log::warn(&format!("cannot make {}: {e}", options.state_dir.display()));
+        return Net::Off(format!("no state directory: {e}"));
+    }
+    match NetlinkRuleset::open() {
+        Ok(ruleset) => Net::Enforce(Box::new(Enforcer::start(
+            Box::new(ruleset),
+            &options.state_dir,
+            Instant::now(),
+        ))),
+        Err(e) => {
+            log::warn(&format!("network rules not available: {e}"));
+            Net::Off(e.to_string())
+        }
+    }
+}
+
+fn resolved_thread(
+    socket: &std::path::Path,
+    names: &mpsc::Sender<Vec<(IpAddr, String)>>,
+    running: &AtomicBool,
+) {
     let mut wait = Duration::from_secs(1);
     while running.load(Ordering::Acquire) {
-        if let Ok(mut monitor) = Monitor::connect(std::path::Path::new(RESOLVED_SOCKET)) {
+        if let Ok(mut monitor) = Monitor::connect(socket) {
             wait = Duration::from_secs(1);
             while running.load(Ordering::Acquire) {
                 match monitor.poll() {
@@ -167,7 +227,10 @@ pub fn run(options: &Options) -> i32 {
         cgroup_root: PathBuf::from("/sys/fs/cgroup"),
         proc_root: PathBuf::from("/proc"),
     };
-    let mut service = Service::new(kernel, disabled, &release(), &paths);
+    let net = start_net(options, disabled);
+    let mut kernel = kernel;
+    let cgroup_source = kernel.as_mut().ok().and_then(|k| k.take_cgroup_source());
+    let mut service = Service::new(kernel, disabled, net, &release(), &paths);
     let authority: Arc<dyn Authority> = match PolkitAuthority::connect() {
         Ok(authority) => Arc::new(authority),
         Err(e) => {
@@ -185,11 +248,25 @@ pub fn run(options: &Options) -> i32 {
     let running = Arc::new(AtomicBool::new(true));
     let (tx, rx) = mpsc::channel::<Command>();
     let (names_tx, names_rx) = mpsc::channel();
+    if let Some(mut source) = cgroup_source {
+        let (cgroups_tx, flag) = (tx.clone(), Arc::clone(&running));
+        let _ = thread::Builder::new()
+            .name("calistod-cgroups".to_owned())
+            .spawn(move || {
+                while flag.load(Ordering::Acquire) {
+                    let events = source.wait(Duration::from_millis(250));
+                    if !events.is_empty() && cgroups_tx.send(Command::Cgroups(events)).is_err() {
+                        return;
+                    }
+                }
+            });
+    }
     if !disabled {
         let flag = Arc::clone(&running);
+        let socket = options.resolved_socket.clone();
         let _ = thread::Builder::new()
             .name("calistod-resolved".to_owned())
-            .spawn(move || resolved_thread(&names_tx, &flag));
+            .spawn(move || resolved_thread(&socket, &names_tx, &flag));
     }
     {
         let (listening, flag) = (Arc::clone(&bound), Arc::clone(&running));
@@ -234,11 +311,24 @@ mod tests {
     #[test]
     fn flags_parse_and_unknown_ones_are_refused() {
         let o = parse_args(
-            ["--socket", "/x/s", "--disabled-file", "/x/d", "--check"].map(String::from),
+            [
+                "--socket",
+                "/x/s",
+                "--disabled-file",
+                "/x/d",
+                "--state-dir",
+                "/x/st",
+                "--resolved-socket",
+                "/x/r",
+                "--check",
+            ]
+            .map(String::from),
         )
         .unwrap();
         assert_eq!(o.socket, PathBuf::from("/x/s"));
         assert_eq!(o.disabled_file, PathBuf::from("/x/d"));
+        assert_eq!(o.state_dir, PathBuf::from("/x/st"));
+        assert_eq!(o.resolved_socket, PathBuf::from("/x/r"));
         assert!(o.check);
         assert!(parse_args(["--nope".to_owned()]).is_err());
         assert!(parse_args(["--socket".to_owned()]).is_err());

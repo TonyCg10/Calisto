@@ -1,4 +1,5 @@
-/* Calisto F4 kernel programs: three fentry hooks that observe connections, two iterators for executables and sockets. Observation only. */
+/* Calisto kernel programs: three fentry hooks that observe connections, two iterators for executables and sockets,
+ * and a cgroup_mkdir hook that reports new cgroups (F7). Observation only. */
 #include "vmlinux_min.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
@@ -46,6 +47,15 @@ struct sock_record {
 	__u8 addr[16]; /* local address */
 };
 
+/* A new cgroup: its id (the kernfs node id), level and last path component. */
+#define CGROUP_NAME_LEN 64
+struct cgroup_event {
+	__u64 cgroup;
+	__u32 level;
+	__u32 pad;
+	char name[CGROUP_NAME_LEN];
+};
+
 struct seen_key {
 	__u64 cgroup;
 	__u8 addr[16];
@@ -71,6 +81,12 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 20);
 } events SEC(".maps");
+
+/* New cgroups go to a buffer of their own, so the connection records keep their F4 layout. */
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 16);
+} cgroups SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -131,7 +147,23 @@ static __always_inline void count_dropped(void)
 		__sync_fetch_and_add(n, 1);
 }
 
-/* Walk the dentry chain of the current task's executable, leaf first. */
+/* Store the name of `d` as component `i` and return its parent; NULL ends the walk. */
+static __always_inline struct dentry *fill_part(struct conn_event *e, int i, struct dentry *d)
+{
+	if (!d)
+		return NULL;
+	const unsigned char *name = BPF_CORE_READ(d, d_name.name);
+	bpf_probe_read_kernel_str(e->path[i], PART_LEN, name);
+	e->parts = i + 1;
+	struct dentry *parent = BPF_CORE_READ(d, d_parent);
+	return parent == d ? NULL : parent;
+}
+
+/* Walk the dentry chain of the current task's executable, leaf first.
+ *
+ * Written out, not a loop: each write must go to a constant offset of the record. In a loop clang keeps the
+ * index and the pointer in two registers, and the bound on the index says nothing of the pointer; kernel 7.4
+ * refuses that write. scripts/build-bpf.sh rejects an object with a backward jump. */
 static __always_inline void fill_exe(struct conn_event *e)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
@@ -140,17 +172,15 @@ static __always_inline void fill_exe(struct conn_event *e)
 		return;
 	e->exe_ino = BPF_CORE_READ(exe, f_inode, i_ino);
 	struct dentry *d = BPF_CORE_READ(exe, f_path.dentry);
-	for (int i = 0; i < PARTS; i++) {
-		if (!d)
-			break;
-		const unsigned char *name = BPF_CORE_READ(d, d_name.name);
-		bpf_probe_read_kernel_str(e->path[i], PART_LEN, name);
-		e->parts = i + 1;
-		struct dentry *parent = BPF_CORE_READ(d, d_parent);
-		if (parent == d)
-			break;
-		d = parent;
-	}
+	_Static_assert(PARTS == 8, "one fill_part call per component");
+	d = fill_part(e, 0, d);
+	d = fill_part(e, 1, d);
+	d = fill_part(e, 2, d);
+	d = fill_part(e, 3, d);
+	d = fill_part(e, 4, d);
+	d = fill_part(e, 5, d);
+	d = fill_part(e, 6, d);
+	fill_part(e, 7, d);
 }
 
 static __always_inline int emit(__u8 proto, __u16 family, const __u8 *addr, __u16 port)
@@ -253,6 +283,22 @@ SEC("fentry/udpv6_sendmsg")
 int BPF_PROG(on_udpv6_sendmsg, struct sock *sk, struct msghdr *msg)
 {
 	return from_msg(sk, msg);
+}
+
+SEC("tp_btf/cgroup_mkdir")
+int BPF_PROG(on_cgroup_mkdir, struct cgroup *cgrp, const char *path)
+{
+	struct cgroup_event *e = bpf_ringbuf_reserve(&cgroups, sizeof(*e), 0);
+	if (!e) {
+		count_dropped();
+		return 0;
+	}
+	__builtin_memset(e, 0, sizeof(*e));
+	e->cgroup = BPF_CORE_READ(cgrp, kn, id);
+	e->level = BPF_CORE_READ(cgrp, level);
+	bpf_probe_read_kernel_str(e->name, CGROUP_NAME_LEN, BPF_CORE_READ(cgrp, kn, name));
+	bpf_ringbuf_submit(e, 0);
+	return 0;
 }
 
 SEC("iter/task")

@@ -1,0 +1,13 @@
+{"version":6,"message":{"type":"error","code":"refused","message":"that application cannot be blocked","reason":"protected"}}
+{"version":6,"message":{"type":"error","code":"refused","message":"you cannot block your own application","reason":"self"}}
+{"version":6,"message":{"type":"error","code":"refused","message":"only applications with a desktop entry, flatpak, profile or unit can be blocked","reason":"unblockable_kind"}}
+{"version":6,"message":{"type":"error","code":"refused","message":"loopback is never blocked","reason":"never_destination"}}
+{"version":6,"message":{"type":"error","code":"refused","message":"not a host name","reason":"bad_name"}}
+{"version":6,"message":{"type":"error","code":"refused","message":"too many rules","reason":"limit"}}
+{"version":6,"message":{"type":"error","code":"refused","message":"the rule exists","reason":"duplicate"}}
+{"version":6,"message":{"type":"error","code":"busy","message":"a change window is open"}}
+{"version":6,"message":{"type":"error","code":"unauthorized","message":"polkit refused the request"}}
+{"version":6,"message":{"type":"error","code":"unauthorized","message":"this connection did not make that change"}}
+{"version":6,"message":{"type":"error","code":"unavailable","message":"calistod is not running"}}
+{"version":6,"message":{"type":"error","code":"invalid_request","message":"network requests need protocol version 6"}}
+{"version":6,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 7; supported version is 1, 2, 3, 4, 5, 6","supported_versions":[1,2,3,4,5,6]}}

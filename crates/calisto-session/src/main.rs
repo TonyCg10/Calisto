@@ -64,7 +64,7 @@ fn main() -> ExitCode {
     }
     let sources = sources(&config);
     // SIGTERM's default action ends the process; the cgroup kill reaps any child.
-    let _service = match Service::start_with(
+    let service = match Service::start_with(
         &path,
         sources,
         &config,
@@ -77,6 +77,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    service.watch_notice_actions();
     loop {
         std::thread::park();
     }

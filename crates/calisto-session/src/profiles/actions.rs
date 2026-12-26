@@ -422,6 +422,7 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
                 journal: state.join("journal"),
                 drift_state: state.join("drift.json"),
                 enabled: true,
+                scan: calisto_core::ScanRoots::default(),
             }
         }
 

@@ -581,6 +581,7 @@ mod tests {
             reason: None,
             warnings: Vec::new(),
             effects: Vec::new(),
+            protected_by: Vec::new(),
         }
     }
 

@@ -1,0 +1,12 @@
+{"version":6,"request":{"type":"net_rule_add","app":"desktop:firefox","dest":null}}
+{"version":6,"request":{"type":"net_rule_add","app":"desktop:firefox","dest":{"name":"www.youtube.com","subdomains":true}}}
+{"version":6,"request":{"type":"net_rule_add","app":"unit:system:foo.service","dest":{"addr":"10.0.0.0/8"}}}
+{"version":6,"request":{"type":"net_rule_remove","id":"n3"}}
+{"version":6,"request":{"type":"net_keep","change":"0123456789abcdef0123456789abcdef"}}
+{"version":6,"request":{"type":"net_revert","change":"0123456789abcdef0123456789abcdef"}}
+{"version":6,"request":{"type":"net_resume"}}
+{"version":6,"request":{"type":"get","area":"net_rules"}}
+{"version":6,"request":{"type":"subscribe","areas":["net_rules","connections"]}}
+{"version":6,"message":{"type":"net_result","change":"0123456789abcdef0123456789abcdef","rule":"n3"}}
+{"version":6,"message":{"type":"net_result","change":"0123456789abcdef0123456789abcdef"}}
+{"version":6,"message":{"type":"net_result"}}

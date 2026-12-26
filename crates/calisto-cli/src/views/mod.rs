@@ -5,9 +5,12 @@ mod drift;
 mod flatpak;
 mod journal;
 mod listeners;
+pub mod net;
 mod permissions;
 mod profiles;
+mod quarantine;
 mod reviews;
+mod scans;
 mod sensors;
 mod services;
 mod status;
@@ -30,11 +33,14 @@ pub use connections::{
 pub use drift::render as render_drift;
 pub use flatpak::render as render_flatpak;
 pub use journal::render as render_journal;
+pub use journal::summary_text;
 pub use listeners::render as render_listeners;
 pub use permissions::render as render_permissions;
 pub use profiles::{render_list as render_profiles, render_view as render_profile, stamp};
+pub use quarantine::render as render_quarantine;
+pub use scans::{render as render_scans, tilde};
 pub use sensors::render as render_sensors;
-pub use services::render as render_services;
+pub use services::{Marks, render as render_services, render_marked as render_services_marked};
 pub use vulns::render as render_vulns;
 
 #[derive(Debug, Clone, Copy)]
@@ -212,7 +218,9 @@ pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Opt
         | Area::Connections
         | Area::Destinations
         | Area::Profiles
-        | Area::ProfileCandidates => return None,
+        | Area::ProfileCandidates
+        | Area::NetRules
+        | Area::AurPending => return None,
         Area::Flatpak => render_flatpak(&decode(values), options),
         Area::Journal => render_journal(&decode(values), options),
         Area::Vulnerabilities => render_vulns(&decode(values), options),
@@ -222,7 +230,22 @@ pub fn render_area(area: Area, values: &[Value], options: &RenderOptions) -> Opt
         Area::Permissions => render_permissions(&decode(values), options),
         Area::Drift => render_drift(&decode(values), options),
         Area::Reviews => reviews::render(&decode(values), options),
+        Area::Scans => render_scans(values, options),
+        Area::Quarantine => render_quarantine(values, options),
     })
+}
+
+/// [`render_area`], with the units Calisto changed marked in the services table.
+pub fn render_area_marked(
+    area: Area,
+    values: &[Value],
+    options: &RenderOptions,
+    marks: &Marks,
+) -> Option<String> {
+    if area == Area::Services {
+        return Some(render_services_marked(&decode(values), options, marks));
+    }
+    render_area(area, values, options)
 }
 
 #[cfg(test)]

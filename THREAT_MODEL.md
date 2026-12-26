@@ -68,10 +68,11 @@ failed, so every design choice prefers an open failure to a closed one.
 | T9 | An application records the screen or logs keys through Wayland | Sandboxed clients arrive through security-context and niri denies them the privileged protocols | Unsandboxed clients. X11 clients can observe each other |
 | T10 | An application opens the camera or microphone unnoticed | The sensor view and, from the shell, an indicator | Capture that bypasses both PipeWire and the video devices Calisto can inspect. Calisto shows use; it prevents it only inside a profile |
 | T11 | Something adds a service, a listener or an autostart entry | Drift report against the last baseline | It is a report. Calisto does not stop the change |
-| T12 | An application contacts an unexpected host | Connection view, new-destination notice, per-application block | See section 4 |
+| T12 | An application contacts an unexpected host | Connection view, new-destination notice, a rule per application on the whole network, an address or a name, rejected at once (F7) | See section 4 |
 | T13 | An installed package has a public advisory | Notice with the fixed version | Advisories the tracker lacks; AUR and Flatpak software |
 | T14 | A downloaded file carries known malware | Scan on arrival, quarantine | Anything without a signature. ClamAV's coverage of Linux threats is thin |
 | T15 | A Flatpak application holds broad static permissions | The permission view flags them and a client edits the overrides through `act`, with a dry run that warns before a broad grant and an undo for every change | An application that stops working when narrowed; the person decides |
+| T16 | A package is approved from a window instead of a terminal | `aur_approve` recomputes the content hash and refuses a package that changed since the review; a serious report needs the package base typed, as on the terminal; the approval log names the origin and the journal can undo it | The session socket accepts the user's own processes, as every Calisto action does. A process running as the user could approve, but it could also run paru with the stock `makepkg`; it is A7. The typed name stops an accidental approval, not malware |
 
 ## 4. Limits of the network area
 
@@ -89,9 +90,21 @@ failed, so every design choice prefers an open failure to a closed one.
   normal traffic.
 - Attribution rests on cgroups. Applications that share a cgroup share a
   verdict (DESIGN.md, section 7).
-- A process with root can remove the table or the tracing programs.
-- Blocking is a list of explicit drops over an open default. It is not an
+- A process with root can stop `calistod`, which removes the table, or detach
+  the tracing programs.
+- Blocking is a list of explicit rejections over an open default. It is not an
   allow-list firewall.
+- A name rule blocks the addresses resolved returned for that name. An
+  application that resolves names itself (DNS over HTTPS) escapes a name rule
+  until something on the machine asks resolved; a whole-network or address rule
+  still applies. DNS itself is never blocked, so a blocked application can still
+  ask names and send data inside the questions.
+- An address shared by several names (a CDN) is blocked for all of them while
+  it sits in a name rule's set, up to 3600 s after resolved last returned it.
+- A new cgroup of a blocked application joins the rule from a kernel event,
+  usually before its first connection; a connection in that gap passes. The
+  root test measures it. A restart of `calistod` opens the network until the
+  new instance reapplies the kept rules.
 
 ## 5. What Calisto does not protect against
 
@@ -125,21 +138,26 @@ The design keeps those two apart.
 
 | Surface | Risk | Mitigation |
 |---|---|---|
-| `calistod` | A flaw there is a flaw with root's capabilities | Two capabilities (`CAP_BPF`, `CAP_PERFMON`), `NoNewPrivileges`, a read-only system, no home access, a system-call filter, no internet socket, no child process, no file written; it parses kernel records and resolved's messages, both bounded |
+| `calistod` | A flaw there is a flaw with root's capabilities | Three capabilities (`CAP_BPF`, `CAP_PERFMON`, `CAP_NET_ADMIN`), `NoNewPrivileges`, a read-only system, no home access, a system-call filter, `AF_UNIX` and `AF_NETLINK` only, no internet socket, no child process; it writes only `/var/lib/calisto` and parses kernel records, netlink acknowledgements and resolved's messages, all bounded. Its netlink messages are written by hand and checked byte for byte against `nft`'s |
 | System socket | A local process sends malformed or oversized requests | One line per connection, 64 KiB bound, a 10 s read deadline, strict schema with unknown fields refused, at most 8 connections per uid and 32 in all, every request authorised |
 | systemd-resolved's monitor | Root reads a stream another service writes; a hostile answer names a host | Messages over 64 KiB are skipped; a name is kept only if it is a hostname (253 bytes, letters, digits, `_` and `-`); the stream is data for display and decides nothing |
 | polkit subject | A racing process borrows another's identity | The subject comes from the socket's pidfd, never from a bare pid |
 | eBPF programs | A flaw affects the kernel | The verifier bounds them; they only observe until F7; their links die with the process |
 | Process names in events | A process names itself to mislead | Identity comes from the cgroup and the executable, never from the command name alone; the views label which rule matched |
-| Network rules | A wrong rule cuts the network | Open default, confirmation window with automatic revert, protected list, table deleted on stop |
+| Network rules | A wrong rule cuts the network | Open default, 60 s window with automatic revert, protected list, never-blocked ports and loopback, one pending change, the table owned by `calistod` and gone when it exits, three failed starts pause enforcement, `calisto panic` |
+| Rules file | A corrupt or edited `rules.json` | Root writes it 0600 in a 0700 directory; read with bounds (64 KiB, 256 rules, 64 per application), unknown fields refused; an unreadable file is renamed and `calistod` starts with no rule |
+| Change requests | A process with the user's uid adds or confirms a rule | polkit `org.calisto.network.modify` asks for the password on every add and remove; the change id returns only to the asking connection (DESIGN D29) |
 | Session socket | Another process of the user drives Calisto | Accepted: see section 5. No request there grants more than the uid already has |
 | PKGBUILD handling | Reading one runs it | Text-only review; every makepkg call inside the sandbox |
 | Build sandbox | An escape reaches the home | bubblewrap with user, pid, ipc and uts namespaces, no session bus, no Wayland socket; an escape needs a kernel or bubblewrap flaw |
-| Scanner | A crafted file exploits ClamAV | The scanner runs as the user with read-only access and no network |
+| Scanner | A crafted file exploits ClamAV | `clamd` runs as the user, in its own systemd user unit (`NoNewPrivileges`, an empty environment, no memory ceiling), in bubblewrap with every namespace unshared, nested user namespaces disabled, no network, no home, no `/proc` and no session bus; it receives open read-only descriptors, never paths. Without `/proc` it cannot reopen a descriptor for writing. Limit: a compromised `clamd` can still change the mode, times and `user.*` attributes of a file it was handed (`fchmod`, `futimens`, `fsetxattr`), and lies about verdicts; a seccomp filter would close the first |
+| Path scan | The person scans a shared folder | A path scan reads every file the user can read, other owners' included. Arrivals, the daily pass and the quick scan open only the user's own files |
+| Exemptions | Another process of the user adds an exemption so a file stays | `allow.json` is as strong as the uid (section 5); an exemption names one SHA-256 and one signature, never a path |
 | AppImage reader | A crafted image exploits the reader | A memory-safe reader, bounded sizes and counts, extraction into a private directory, run isolated |
 | Update and metadata downloads | A server returns hostile data | TLS, size bounds, strict parsing; an AppImage update must match the pinned key |
-| Quarantine | A restore puts malware back; a move loses a file | Restore is an explicit action that names the detection; a move across filesystems verifies the copy before it removes the source |
+| Quarantine | A restore puts malware back; a move loses a file; a download manager swaps the file between scan and move | Restore is an explicit action that names the detection and checks the hash; a move first compares device and inode with the scanned descriptor and refuses on a mismatch; across filesystems it copies from that descriptor and verifies before it removes the source. A quarantined program that was running keeps running: Calisto stops no process, and the notice says so |
 | Actions (F3) | A process with the user's uid drives `act` to widen an application's permissions | It could already write the override files and call the permission store; `act` adds no privilege. Inputs are bounded and validated, every path is built by Calisto, a symlink or a non-regular file is refused, and `[actions] enabled = false` or the kill switch turns it off |
+| Unit actions (F6) | A process with the user's uid drives `act` to disable, mask or stop a unit | No privilege is added: systemd and polkit decide each call (`auth_admin_keep` for system units), exactly as for `systemctl` run by the same uid. The protected rule refuses a batch that reaches login, network, bus, journal, input or password prompts, or the requester's own units; unit names are checked before any bus call; Calisto never runs `sudo` and never asks `calistod` |
 | Action journal | The journal holds past override contents | Mode 0600 in a 0700 directory, newest 256 records keep contents; the files hold only what the user's own override files held |
 | Isolated application (F5) identity | Unsandboxed code of the user forges `/.flatpak-info` or the portal grants of a profile's id | Accepted: it is the user's uid (section 5). Inside the box `--disable-userns` stops a nested namespace from forging one, and `--new-session` stops `TIOCSTI` |
 | Isolated application, X11 | An X11 client reads other windows | X11 is never offered; an application that needs it gets no profile and the verdict names the rule. A box with `network` shares the host's network namespace, where Xwayland listens on an abstract socket without a cookie: Landlock (Linux 6.12) keeps the box to the abstract sockets it opens itself, and without it a profile with network is refused |
@@ -162,14 +180,16 @@ A change that breaks one of these is a defect, whatever its purpose.
 1. Nothing in the boot or login path depends on a Calisto unit.
 2. With both services stopped or removed, the network, the login and every
    application work.
-3. `calistod` holds no capability beyond the three of DESIGN.md, and none
-   before the phase that uses it: F4 holds `CAP_BPF` and `CAP_PERFMON`;
-   `CAP_NET_ADMIN` arrives with F7.
+3. `calistod` holds no capability beyond the three of DESIGN.md: `CAP_BPF`
+   and `CAP_PERFMON` since F4, `CAP_NET_ADMIN` since F7, used only for its own
+   table `inet calisto`.
 4. Root parses no file that an application, a package or a download controls.
 5. No PKGBUILD is sourced or run outside the build sandbox.
 6. The nftables table `inet calisto` is the only place Calisto writes network
    rules, and its base chains have policy `accept`.
-7. No action touches the protected list.
+7. No action touches the protected list, and no unit action reaches a protected
+   unit by the rule of DESIGN.md section 8 (by any of its names, through the
+   graph's edges, or as the requester's own unit).
 8. Every change records its inverse before it runs, and `calisto undo` and
    `calisto panic` work without the services.
 9. Calisto deletes no file of the user.

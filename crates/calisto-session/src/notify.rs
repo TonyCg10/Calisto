@@ -32,6 +32,10 @@ pub(crate) struct Notice {
     pub(crate) body: String,
     /// The `connections` key a `Ver` action opens in Barita; none for notices without one.
     pub(crate) app: Option<String>,
+    /// The change a `Mantener` action keeps (32 hex digits); none for notices without that action.
+    pub(crate) keep: Option<String>,
+    /// The area a `Ver` action opens in Barita (`quarantine`), told in the `x-calisto-area` hint.
+    pub(crate) area: Option<&'static str>,
 }
 
 /// What is kept between runs: the areas whose first population has passed, and the keys noticed.
@@ -56,6 +60,8 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
                 summary: copy::ADVISORY_SUMMARY.to_owned(),
                 body: copy::advisory_body(&finding.package, &finding.installed, &fixed),
                 app: None,
+                keep: None,
+                area: None,
             })
         }
         Area::Drift => {
@@ -64,6 +70,8 @@ pub(crate) fn notice_for(change: &Change, area: Area) -> Option<Notice> {
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::drift_body(drift.kind, &drift.subject),
                 app: None,
+                keep: None,
+                area: None,
             })
         }
         _ => None,
@@ -186,6 +194,8 @@ impl Noticer {
                 summary: copy::DRIFT_SUMMARY.to_owned(),
                 body: copy::collapsed_body(u32::try_from(rest).unwrap_or(u32::MAX)),
                 app: None,
+                keep: None,
+                area: None,
             });
             self.held = 0;
             fresh
@@ -289,6 +299,8 @@ impl DestinationNoticer {
                 summary: copy::destinations_title(&held.name, sites),
                 body: copy::destinations_body(&first, sites),
                 app: Some(app.clone()),
+                keep: None,
+                area: None,
             });
             held.labels.clear();
             held.last_sent = Some(now);
@@ -317,13 +329,14 @@ impl Bus {
         }
     }
 
-    pub(crate) fn send(&mut self, notice: &Notice) {
+    /// Shows the notice; the id the shell gave it, when the call worked.
+    pub(crate) fn send(&mut self, notice: &Notice) -> Option<u32> {
         if self.connection.is_none() {
             self.connection = crate::sources::portal::session_bus();
         }
         let Some(connection) = &self.connection else {
             self.complain("session bus not reachable");
-            return;
+            return None;
         };
         let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
         let mut actions: Vec<&str> = Vec::new();
@@ -331,6 +344,17 @@ impl Bus {
             // The action's id is `view`; the shell that shows the notice opens Barita on `x-calisto-app`.
             actions.extend(["view", copy::VIEW_ACTION]);
             hints.insert("x-calisto-app", Variant::from(app.as_str()));
+        }
+        if notice.keep.is_some() {
+            // `ActionInvoked` with this key reaches `spawn_keep_listener`.
+            actions.extend(["keep", copy::KEEP_ACTION]);
+        }
+        if let Some(area) = notice.area {
+            // Same action, for a notice about an area and not an application.
+            if actions.is_empty() {
+                actions.extend(["view", copy::VIEW_IN_BARITA]);
+            }
+            hints.insert("x-calisto-area", Variant::from(area));
         }
         let result = connection.call_method(
             Some(BUS_NAME),
@@ -348,8 +372,12 @@ impl Bus {
                 -1i32,
             ),
         );
-        if let Err(error) = result {
-            self.complain(&format!("notification not shown: {error}"));
+        match result {
+            Ok(reply) => reply.body().deserialize::<u32>().ok(),
+            Err(error) => {
+                self.complain(&format!("notification not shown: {error}"));
+                None
+            }
         }
     }
 
@@ -358,6 +386,42 @@ impl Bus {
             self.complained = true;
             warn(message);
         }
+    }
+}
+
+/// Keeps the change of an unconfirmed-block notice when the person presses its `Mantener`. The
+/// thread ends with the process, as a blocked iterator cannot be woken.
+pub(crate) fn spawn_keep_listener(relay: Arc<crate::relay::Relay>) {
+    let spawned = thread::Builder::new()
+        .name("calisto-notice-keep".to_owned())
+        .spawn(move || {
+            let Some(connection) = crate::sources::portal::session_bus() else {
+                return;
+            };
+            let Ok(rule) = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface(BUS_NAME)
+                .and_then(|b| b.member("ActionInvoked"))
+                .map(zbus::match_rule::Builder::build)
+            else {
+                return;
+            };
+            let Ok(iterator) =
+                zbus::blocking::MessageIterator::for_match_rule(rule, &connection, Some(16))
+            else {
+                return;
+            };
+            for message in iterator.flatten() {
+                if let Ok((id, key)) = message.body().deserialize::<(u32, String)>()
+                    && key == "keep"
+                    && let Some(change) = relay.notice_change(id)
+                {
+                    let _ = relay.keep_from_notice(&change, std::time::Instant::now());
+                }
+            }
+        });
+    if spawned.is_err() {
+        warn("cannot start the notice action listener");
     }
 }
 
@@ -415,7 +479,7 @@ fn run(
             }
         }
         for notice in &outgoing {
-            bus.send(notice);
+            let _ = bus.send(notice);
         }
     }
 }

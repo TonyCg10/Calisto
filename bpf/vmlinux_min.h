@@ -97,6 +97,16 @@ struct msghdr {
 	int msg_namelen;
 } CO_RE;
 
+struct kernfs_node {
+	const char *name;
+	u64 id;
+} CO_RE;
+
+struct cgroup {
+	int level;
+	struct kernfs_node *kn;
+} CO_RE;
+
 struct bpf_iter_meta {
 	struct seq_file *seq;
 	__u64 session_id;

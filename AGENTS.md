@@ -65,6 +65,8 @@ cargo test --workspace
 `cargo test` builds `crates/calisto-run/examples/calisto-probe.rs`, the fixture of the box exit tests. Those
 tests need `bwrap` with user namespaces and skip with a message without it. `CALISTO_WAYLAND_TEST=1` adds the
 Wayland exit test against the running compositor; it opens no window.
+Tests that need the real ClamAV engine run only with `CALISTO_CLAMD_TEST=1` (they read `/var/lib/clamav` and
+take about 70 s); the battery passes without ClamAV.
 
 While working on a chunk, run only `cargo check -p <crate>` and
 `cargo test -p <crate> <filter>`; the three commands above run once per

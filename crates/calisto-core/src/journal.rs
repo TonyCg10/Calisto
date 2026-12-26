@@ -137,6 +137,31 @@ fn write_record(roots: &Roots, record: &Record, n: u64) -> Result<(), Fail> {
     write_atomic_mode(&record_path(roots, n), &bytes, FILE_MODE).map_err(|_| failed(Reason::Io))
 }
 
+/// Writes the record under the next id. The caller holds the lock.
+pub(crate) fn begin(roots: &Roots, record: &mut Record) -> Result<(), Fail> {
+    let next = numbers(roots).map_err(failed)?.last().map_or(1, |n| n + 1);
+    record.id = id_of(next);
+    write_record(roots, record, next)
+}
+
+/// Writes a record that already has its id again, with the effects it now holds.
+pub(crate) fn rewrite(roots: &Roots, record: &Record) -> Result<(), Fail> {
+    let n = parse_id(&record.id).ok_or(refused(Reason::InvalidTarget))?;
+    write_record(roots, record, n)
+}
+
+/// Removes a record whose change did not happen.
+pub(crate) fn discard(roots: &Roots, id: &str) {
+    if let Some(n) = parse_id(id) {
+        let _ = std::fs::remove_file(record_path(roots, n));
+    }
+}
+
+/// The record of a canonical id, as written.
+pub(crate) fn find(roots: &Roots, id: &str) -> Option<Record> {
+    parse_id(id).and_then(|n| read_record(roots, n))
+}
+
 /// Writes the record under the next id, then runs its effects. Any failure puts back what was
 /// written, removes the record and says why.
 pub(crate) fn commit(
@@ -144,9 +169,8 @@ pub(crate) fn commit(
     portal: &dyn PortalStore,
     record: &mut Record,
 ) -> Result<(), Fail> {
-    let next = numbers(roots).map_err(failed)?.last().map_or(1, |n| n + 1);
-    record.id = id_of(next);
-    write_record(roots, record, next)?;
+    begin(roots, record)?;
+    let next = parse_id(&record.id).ok_or(refused(Reason::InvalidTarget))?;
     if let Err(stopped) = execute(&record.effects, Side::After, roots, portal) {
         if stopped.complete {
             let _ = std::fs::remove_file(record_path(roots, next));
@@ -192,17 +216,38 @@ fn summary(action: &Action) -> JournalSummary {
         Action::PortalSet { app, .. } | Action::PortalDelete { app, .. } => {
             (!app.is_empty()).then(|| app.clone())
         }
+        Action::AurApprove { pkgbase, .. } | Action::AurReject { pkgbase, .. } => {
+            Some(pkgbase.clone())
+        }
         Action::ProfileSet { name, .. }
         | Action::ProfilePath { name, .. }
         | Action::ProfilePortal { name, .. }
         | Action::ProfileBus { name, .. }
         | Action::ProfileRemove { name } => Some(name.clone()),
         Action::ProfileCreate { entry } => Some(entry.clone()),
-        Action::DriftAck { .. } | Action::Panic { .. } => None,
+        Action::DriftAck { .. }
+        | Action::Panic { .. }
+        | Action::UnitDisable { .. }
+        | Action::UnitMask { .. }
+        | Action::UnitStop { .. }
+        | Action::QuarantineRestore { .. }
+        | Action::QuarantineMove { .. }
+        | Action::ScanAllowRevoke { .. }
+        | Action::ScanPathAdd { .. }
+        | Action::ScanPathRemove { .. } => None,
+    };
+    let unit = match action {
+        Action::UnitDisable { scope, unit }
+        | Action::UnitMask { scope, unit }
+        | Action::UnitStop { scope, unit } => {
+            Some(format!("{}:{unit}", crate::units::scope_word(*scope)))
+        }
+        _ => None,
     };
     JournalSummary {
         kind: action.kind(),
         app,
+        unit,
     }
 }
 
@@ -225,7 +270,8 @@ pub fn list(roots: &Roots) -> Vec<JournalItem> {
 }
 
 /// Ids `undo --all` walks: applied records that keep their bytes and are not themselves an undo,
-/// newest first. Undoing an undo would put a change back.
+/// newest first. Undoing an undo would put a change back. A record that moved a file into or out of
+/// quarantine is left out: giving a virus back is one named file at a time (`quarantine restore`).
 #[must_use]
 pub fn undoable_originals(roots: &Roots) -> Vec<String> {
     let all = numbers(roots).unwrap_or_default();
@@ -235,15 +281,28 @@ pub fn undoable_originals(roots: &Roots) -> Vec<String> {
         .rev()
         .filter_map(|&n| read_record(roots, n))
         .filter(|r| r.retained && r.state == JournalState::Applied && r.undo_of.is_none())
+        .filter(|r| {
+            !r.effects
+                .iter()
+                .any(|e| matches!(e, JEffect::Quarantine { .. }))
+        })
         .map(|r| r.id)
         .collect()
 }
 
-fn set_state(roots: &Roots, id: &str, state: JournalState) {
+pub(crate) fn set_state(roots: &Roots, id: &str, state: JournalState) {
     let Some(n) = parse_id(id) else { return };
     if let Some(mut record) = read_record(roots, n) {
         record.state = state;
         let _ = write_record(roots, &record, n);
+    }
+}
+
+/// The original is undone; the record it undid, if it was an undo, is applied again.
+pub(crate) fn mark_undone(roots: &Roots, original: &Record) {
+    set_state(roots, &original.id, JournalState::Undone);
+    if let Some(earlier) = original.undo_of.as_deref() {
+        set_state(roots, earlier, JournalState::Applied);
     }
 }
 
@@ -271,12 +330,28 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     {
         return fail(refused(Reason::InvalidTarget));
     }
+    // Unit records restore through the manager, with their own checks and order.
+    if original
+        .effects
+        .iter()
+        .any(|e| matches!(e, JEffect::Unit { .. }))
+    {
+        return crate::unit_actions::undo(&original, roots, portal, now);
+    }
     // Known-set changes need the session's store: without it nothing is written, not even a record.
     if portal.known().is_none()
         && original
             .effects
             .iter()
             .any(|e| matches!(e, JEffect::Known { .. }))
+    {
+        return fail(refused(Reason::InvalidTarget));
+    }
+    if portal.aur().is_none()
+        && original
+            .effects
+            .iter()
+            .any(|e| matches!(e, JEffect::AurApproval { .. } | JEffect::AurPending { .. }))
     {
         return fail(refused(Reason::InvalidTarget));
     }
@@ -298,7 +373,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
         .effects
         .iter()
         .rev()
-        .map(JEffect::swapped)
+        .map(|effect| effect.swapped().settled())
         .collect();
     let mut record = Record::new(
         now,
@@ -312,10 +387,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     if let Err(f) = commit(roots, portal, &mut record) {
         return fail(f);
     }
-    set_state(roots, &original.id, JournalState::Undone);
-    if let Some(earlier) = original.undo_of.as_deref() {
-        set_state(roots, earlier, JournalState::Applied);
-    }
+    mark_undone(roots, &original);
     prune(roots);
     ActionResult {
         status: ResultStatus::Applied,
@@ -324,6 +396,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
         reason: None,
         warnings: Vec::new(),
         effects: record.effects.iter().flat_map(JEffect::wire).collect(),
+        protected_by: Vec::new(),
     }
 }
 
@@ -396,11 +469,13 @@ mod tests {
             vec![
                 JournalSummary {
                     kind: ActionKind::FlatpakEnv,
-                    app: Some(CHAT.to_owned())
+                    app: Some(CHAT.to_owned()),
+                    unit: None,
                 },
                 JournalSummary {
                     kind: ActionKind::PortalDelete,
-                    app: Some(CHAT.to_owned())
+                    app: Some(CHAT.to_owned()),
+                    unit: None,
                 },
             ]
         );

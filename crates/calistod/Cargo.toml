@@ -1,6 +1,6 @@
 [package]
 name = "calistod"
-description = "Calisto root service: observes which application connects where with eBPF, never blocks"
+description = "Calisto root service: sees which application connects where (eBPF) and blocks it on request (nftables)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,9 @@ calisto-proto = { path = "../calisto-proto" }
 calisto-core = { path = "../calisto-core" }
 serde.workspace = true
 serde_json.workspace = true
-rustix.workspace = true
+# rustix "net": the NETLINK_NETFILTER socket that owns the table inet calisto, without unsafe (spec 6.2);
+# "rand": getrandom for the 128-bit change ids; "event": poll on the new-cgroup ring's fd.
+rustix = { workspace = true, features = ["net", "rand", "event"] }
 aya.workspace = true
 nix.workspace = true
 # zbus: blocking system-bus call to polkit's CheckAuthorization.

@@ -369,6 +369,7 @@ mod tests {
             journal: state.join("journal"),
             drift_state: state.join("drift.json"),
             enabled: true,
+            scan: calisto_core::ScanRoots::default(),
         };
         let backend = ActionsBackend::new(roots, Arc::new(Portal), tmp.path().join("no-kill"))
             .with_profiles(env.clone());

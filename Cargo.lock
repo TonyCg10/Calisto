@@ -217,6 +217,7 @@ name = "calisto-aur"
 version = "0.9.0"
 dependencies = [
  "calisto-core",
+ "calisto-proto",
  "rustix",
  "serde",
  "serde_json",
@@ -275,6 +276,7 @@ dependencies = [
  "calisto-aur",
  "calisto-core",
  "calisto-proto",
+ "nix",
  "rustix",
  "serde",
  "serde_json",

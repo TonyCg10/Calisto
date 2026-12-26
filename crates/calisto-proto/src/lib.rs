@@ -10,15 +10,21 @@ mod items;
 mod journal_item;
 mod message;
 mod net_item;
+mod pending_item;
 mod profile_item;
+mod rule_item;
+mod scan_item;
 mod text;
 
 pub use action::{
-    Action, ActionKind, ActionResult, Effect, EntryState, Reason, ResultStatus, Warning,
+    Action, ActionKind, ActionResult, Effect, EntryState, Reason, ResultStatus, UnitOp,
+    UnitStateWire, Warning, valid_unit_name,
 };
 pub use app::{AppKind, AppRef};
 pub use area::Area;
-pub use envelope::{Request, RequestEnvelope, decode_request, encode_request};
+pub use envelope::{
+    Request, RequestEnvelope, decode_request, encode_request, is_quarantine_id, is_sha256_hex,
+};
 pub use flatpak_item::{
     Bus, BusEntry, BusPolicy, ContextEntry, EntryMode, EnvEntry, FlatpakItem, Origin, Permission,
 };
@@ -29,16 +35,27 @@ pub use items::{
     SensorVia, ServiceItem, SetBy, Severity, VulnSource, VulnerabilityItem,
 };
 pub use items::{
-    OverviewConnections, OverviewDrift, OverviewListeners, OverviewPermissions, OverviewProfiles,
-    OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities,
+    OverviewAntivirus, OverviewConnections, OverviewDrift, OverviewListeners, OverviewPermissions,
+    OverviewProfiles, OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities,
 };
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
-pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
+pub use message::{
+    Change, ErrorCode, Message, ProtocolError, REFUSAL_REASONS, decode_message, encode_message,
+};
 pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
+pub use pending_item::{PendingHost, PendingKind, PendingReview, PendingSeverity, PendingWarning};
 pub use profile_item::{
     CandidateItem, FoundFolder, LastFailure, Launcher, PathMode, PortalKey, ProfileBusItem,
     ProfileBusPolicy, ProfileError, ProfileItem, ProfileKey, ProfilePathItem, ProfileValues,
     X11Rule, is_valid_profile_name,
+};
+pub use rule_item::{
+    AddrDest, BlockWhy, NameDest, NetRuleItem, NetRulesEntry, PendingItem, RevertWhy, RevertedItem,
+    RuleDest, RuleState,
+};
+pub use scan_item::{
+    AllowEntry, AllowItem, EngineState, QuarantineItem, QuarantineState, ScanDaily, ScanEngineItem,
+    ScanHistoryItem, ScanJob, ScanKind, ScanWhat, Signatures, WatchKind, WatchedPath,
 };
 pub use text::{bound_list, bound_text};
 
@@ -48,9 +65,14 @@ pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
 pub const LATEST_VERSION: u32 = 8;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
+/// Net rule ids and change ids are short; these bound what a request may carry (protocol v6).
+pub const MAX_RULE_NAME: usize = 253;
+pub const MAX_RULE_ADDR: usize = 64;
 /// Keys in one `destination_ack`.
 pub const MAX_ACK_KEYS: usize = 64;
 pub const MAX_ACTIONS: usize = 64;
+/// Bytes of a path in a `scan` request or a scan-path action (protocol v7).
+pub const MAX_PATH_BYTES: usize = 4096;
 /// Bounds of the `flatpak` area (PROTOCOL-V2.md): list entries and `raw` bytes.
 pub const MAX_FLATPAK_LIST: usize = 256;
 pub const MAX_RAW_BYTES: usize = 8 * 1024;
@@ -82,6 +104,22 @@ mod fixture_tests {
     }
 
     fn fixture_dir_v4() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v4")
+    }
+
+    fn fixture_dir_v5() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v5")
+    }
+
+    fn fixture_dir_v6() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v6")
+    }
+
+    fn fixture_dir_v7() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v7")
+    }
+
+    fn fixture_dir_v8() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v8")
     }
 
@@ -103,6 +141,18 @@ mod fixture_tests {
             Area::Journal => go::<JournalItem>(item),
             Area::Connections => go::<ConnectionItem>(item),
             Area::Destinations => go::<DestinationItem>(item),
+            Area::Scans if item["key"] == ScanEngineItem::KEY => go::<ScanEngineItem>(item),
+            Area::Scans => go::<ScanHistoryItem>(item),
+            Area::Quarantine
+                if item["key"]
+                    .as_str()
+                    .is_some_and(|k| k.starts_with("allow:")) =>
+            {
+                go::<AllowItem>(item);
+            }
+            Area::Quarantine => go::<QuarantineItem>(item),
+            Area::AurPending => go::<PendingReview>(item),
+            Area::NetRules => go::<NetRulesEntry>(item),
             Area::Profiles => go::<ProfileItem>(item),
             Area::ProfileCandidates => go::<CandidateItem>(item),
         }
@@ -125,11 +175,177 @@ mod fixture_tests {
 
     #[test]
     fn v4_fixtures_round_trip() {
-        assert_eq!(round_trip_dir(&fixture_dir_v4()), 8);
+        assert_eq!(round_trip_dir(&fixture_dir_v4()), 5);
     }
 
     #[test]
-    fn v1_and_v2_hellos_list_no_v3_area() {
+    fn v5_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v5()), 6);
+    }
+
+    #[test]
+    fn v6_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v6()), 6);
+    }
+
+    #[test]
+    fn v7_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v7()), 7);
+    }
+
+    #[test]
+    fn v8_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v8()), 8);
+    }
+
+    /// A peer below v6 sees no `net_rules` area, no net request, no `blocked`, `cut`, `blockable`
+    /// or `why`: the encoder's v6 items carry them, and the service strips them for older peers
+    /// (the session's `strip_overview`); here the protocol side of that rule.
+    #[test]
+    fn older_versions_see_no_f7_field() {
+        for version in [1, 2, 3, 4, 5] {
+            assert!(
+                !Area::for_version(version).contains(&Area::NetRules),
+                "{version}"
+            );
+            for request in [
+                r#"{"type":"get","area":"net_rules"}"#,
+                r#"{"type":"subscribe","areas":["net_rules"]}"#,
+                r#"{"type":"net_rule_add","app":"desktop:a","dest":null}"#,
+                r#"{"type":"net_rule_remove","id":"n1"}"#,
+                r#"{"type":"net_keep","change":"0123456789abcdef0123456789abcdef"}"#,
+                r#"{"type":"net_revert","change":"0123456789abcdef0123456789abcdef"}"#,
+                r#"{"type":"net_resume"}"#,
+            ] {
+                let line = format!(r#"{{"version":{version},"request":{request}}}"#);
+                assert_eq!(
+                    decode_request(line.as_bytes()).unwrap_err().code,
+                    ErrorCode::InvalidRequest,
+                    "{line}"
+                );
+            }
+        }
+        // Unchanged items serialise without any new field.
+        let text = std::fs::read_to_string(fixture_dir_v3().join("destinations.jsonl")).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: DestinationItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.blocked, None);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("blocked")
+                .is_none()
+        );
+        let text = std::fs::read_to_string(fixture_dir_v3().join("connections.jsonl")).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: ConnectionItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert!(item.blockable && item.cut.is_none() && item.why.is_none());
+        let value = serde_json::to_value(&item).unwrap();
+        for field in ["cut", "blockable", "why"] {
+            assert!(value.get(field).is_none(), "{field}");
+        }
+        let text = std::fs::read_to_string(fixture_dir_v3().join("hello.jsonl")).unwrap();
+        assert!(!text.contains("net_rules") && !text.contains("enforce"));
+    }
+
+    #[test]
+    fn valid_unit_name_table() {
+        for ok in [
+            "avahi-daemon.service",
+            "getty@tty1.service",
+            "dbus-org.freedesktop.login1.service",
+            "avahi-daemon.socket",
+            "fstrim.timer",
+        ] {
+            assert!(valid_unit_name(ok), "{ok}");
+        }
+        let long = format!("{}.service", "a".repeat(249));
+        assert_eq!(long.len(), 257);
+        let max = format!("{}.service", "a".repeat(248));
+        assert!(valid_unit_name(&max));
+        for bad in [
+            "",
+            "a/b.service",
+            "../x.service",
+            "x.mount",
+            "foo@.service",
+            "a\u{0}.service",
+            "a b.service",
+            ".service",
+            "x.service.d",
+            &long,
+        ] {
+            assert!(!valid_unit_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn v5_unit_actions_need_v5_and_a_valid_name() {
+        let line = |version: u32, unit: &str| {
+            format!(
+                r#"{{"version":{version},"request":{{"type":"act","dry_run":true,"actions":[{{"kind":"unit_stop","scope":"system","unit":"{unit}"}}]}}}}"#
+            )
+        };
+        assert!(decode_request(line(5, "a.service").as_bytes()).is_ok());
+        for (version, unit) in [
+            (4, "a.service"),
+            (3, "a.service"),
+            (5, "a/b.service"),
+            (5, "x.mount"),
+        ] {
+            assert_eq!(
+                decode_request(line(version, unit).as_bytes())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRequest,
+                "{version} {unit}"
+            );
+        }
+    }
+
+    #[test]
+    fn v5_service_fields_are_absent_below_v5() {
+        let text = std::fs::read_to_string(fixture_dir().join("services.jsonl")).unwrap();
+        let line = text.lines().find(|l| l.contains("snapshot")).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: ServiceItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.protected_by, None);
+        assert_eq!(item.triggered_by, None);
+        let wire = serde_json::to_value(&item).unwrap();
+        for field in [
+            "protected_by",
+            "protected_by_more",
+            "triggered_by",
+            "triggered_by_more",
+        ] {
+            assert!(wire.get(field).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn v3_hello_lists_no_unit_action() {
+        assert!(
+            ActionKind::ALL
+                .iter()
+                .filter(|k| k.min_version() <= 3)
+                .all(|k| !matches!(
+                    k,
+                    ActionKind::UnitDisable | ActionKind::UnitMask | ActionKind::UnitStop
+                ))
+        );
+        assert_eq!(round_trip_dir(&fixture_dir_v7()), 7);
+    }
+
+    #[test]
+    fn v1_to_v3_hellos_list_no_later_area_or_action() {
         for (dir, version) in [
             (fixture_dir(), 1),
             (fixture_dir_v2(), 2),
@@ -149,8 +365,8 @@ mod fixture_tests {
         }
         assert!(!Area::for_version(2).contains(&Area::Destinations));
         assert!(Area::for_version(3).contains(&Area::Connections));
-        assert!(!Area::for_version(3).contains(&Area::Profiles));
-        assert!(!Area::for_version(3).contains(&Area::ProfileCandidates));
+        assert!(!Area::for_version(7).contains(&Area::Profiles));
+        assert!(!Area::for_version(7).contains(&Area::ProfileCandidates));
         assert!(Area::for_version(8).contains(&Area::ProfileCandidates));
         assert_eq!(
             ActionKind::ALL
@@ -161,7 +377,7 @@ mod fixture_tests {
         );
     }
 
-    fn v4_line(request: &str) -> String {
+    fn v8_line(request: &str) -> String {
         format!(r#"{{"version":8,"request":{request}}}"#)
     }
 
@@ -172,7 +388,7 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v4_actions_and_requests_are_refused_below_v4() {
+    fn v8_actions_and_requests_are_refused_below_v8() {
         for action in [
             r#"{"kind":"profile_create","entry":"mpv.desktop"}"#,
             r#"{"kind":"profile_set","name":"mpv","key":"dri","value":true}"#,
@@ -183,7 +399,7 @@ mod fixture_tests {
             r#"{"kind":"panic","on":true}"#,
         ] {
             assert_eq!(
-                decode_request(act_line(3, action).as_bytes())
+                decode_request(act_line(7, action).as_bytes())
                     .unwrap_err()
                     .code,
                 ErrorCode::InvalidRequest,
@@ -206,12 +422,12 @@ mod fixture_tests {
             );
         }
         assert!(
-            decode_request(v4_line(r#"{"type":"profile_find","name":"mpv"}"#).as_bytes()).is_ok()
+            decode_request(v8_line(r#"{"type":"profile_find","name":"mpv"}"#).as_bytes()).is_ok()
         );
     }
 
     #[test]
-    fn v4_bad_profile_names_are_invalid_request() {
+    fn v8_bad_profile_names_are_invalid_request() {
         let long = "a".repeat(64);
         for name in [
             "",
@@ -245,7 +461,7 @@ mod fixture_tests {
             }
             let find = format!(r#"{{"type":"profile_find","name":"{name}"}}"#);
             assert_eq!(
-                decode_request(v4_line(&find).as_bytes()).unwrap_err().code,
+                decode_request(v8_line(&find).as_bytes()).unwrap_err().code,
                 ErrorCode::InvalidRequest,
                 "{find}"
             );
@@ -253,7 +469,7 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v4_unknown_words_are_invalid_request() {
+    fn v8_unknown_words_are_invalid_request() {
         for action in [
             r#"{"kind":"profile_portal","name":"mpv","portal":"location","on":true}"#,
             r#"{"kind":"profile_portal","name":"mpv","portal":"file_chooser","on":true}"#,
@@ -273,7 +489,7 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v4_overview_profiles_is_absent_below_v4() {
+    fn v8_overview_profiles_is_absent_below_v8() {
         let text = std::fs::read_to_string(fixture_dir_v3().join("overview.jsonl")).unwrap();
         for line in text.lines() {
             let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap()
@@ -289,13 +505,162 @@ mod fixture_tests {
                     .is_none()
             );
         }
-        let text = std::fs::read_to_string(fixture_dir_v4().join("overview.jsonl")).unwrap();
+        let text = std::fs::read_to_string(fixture_dir_v8().join("overview.jsonl")).unwrap();
         let last = text.lines().last().unwrap();
         let (_, Message::Snapshot { items, .. }) = decode_message(last.as_bytes()).unwrap() else {
             panic!("not a snapshot");
         };
         let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
         assert_eq!(item.profiles, Some(None));
+    }
+
+    #[test]
+    fn v1_to_v6_hellos_list_no_v7_area_or_kind() {
+        for (dir, version) in [
+            (fixture_dir(), 1),
+            (fixture_dir_v2(), 2),
+            (fixture_dir_v3(), 3),
+            (fixture_dir_v4(), 4),
+            (fixture_dir_v5(), 5),
+            (fixture_dir_v6(), 6),
+        ] {
+            let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
+            for line in text.lines().filter(|l| !l.contains("request")) {
+                let Message::Hello(hello) = decode_message(line.as_bytes()).unwrap().1 else {
+                    panic!("not a hello: {line}");
+                };
+                assert!(hello.areas.keys().all(|a| a.min_version() <= version));
+                assert!(hello.actions.iter().all(|k| k.min_version() <= version));
+            }
+        }
+        assert!(!Area::for_version(6).contains(&Area::Scans));
+        assert!(Area::for_version(7).contains(&Area::Quarantine));
+    }
+
+    #[test]
+    fn v7_overview_antivirus_is_absent_below_v7_and_null_when_not_ready() {
+        let text = std::fs::read_to_string(fixture_dir_v3().join("overview.jsonl")).unwrap();
+        let line = text.lines().next().unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.antivirus, None);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("antivirus")
+                .is_none()
+        );
+        let text = std::fs::read_to_string(fixture_dir_v7().join("overview.jsonl")).unwrap();
+        let line = text.lines().last().unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: OverviewItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.antivirus, Some(None));
+    }
+
+    fn v7_line(request: &str) -> String {
+        format!(r#"{{"version":7,"request":{request}}}"#)
+    }
+
+    fn invalid_at_v7(request: &str) {
+        assert_eq!(
+            decode_request(v7_line(request).as_bytes())
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest,
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn v7_scan_path_rules() {
+        invalid_at_v7(r#"{"type":"scan","what":"quick","path":"/home/u"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"daily","path":"/home/u"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"path"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"path","path":""}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"path","path":"/a\u0000b"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"other"}"#);
+        invalid_at_v7(r#"{"type":"scan_stop","x":1}"#);
+        let long = format!(
+            r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
+            "a".repeat(4096)
+        );
+        invalid_at_v7(&long);
+        let edge = format!(
+            r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
+            "a".repeat(4095)
+        );
+        assert!(decode_request(v7_line(&edge).as_bytes()).is_ok());
+        assert!(decode_request(v7_line(r#"{"type":"scan_stop"}"#).as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn v7_requests_and_actions_are_refused_below_v7() {
+        for request in [
+            r#"{"type":"scan","what":"quick"}"#,
+            r#"{"type":"scan_stop"}"#,
+            r#"{"type":"get","area":"scans"}"#,
+            r#"{"type":"subscribe","areas":["quarantine"]}"#,
+            r#"{"type":"act","dry_run":false,"actions":[{"kind":"scan_path_add","path":"/home/u/x"}]}"#,
+        ] {
+            for version in 1..7 {
+                let line = format!(r#"{{"version":{version},"request":{request}}}"#);
+                assert_eq!(
+                    decode_request(line.as_bytes()).unwrap_err().code,
+                    ErrorCode::InvalidRequest,
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v7_quarantine_ids_must_be_q_and_six_digits() {
+        for id in [
+            "q-1",
+            "q-0000001",
+            "q-00000a",
+            "Q-000001",
+            "j-000001",
+            "q-000001/..",
+            "",
+        ] {
+            for kind in [
+                format!(r#"{{"kind":"quarantine_restore","id":"{id}","allow":false}}"#),
+                format!(r#"{{"kind":"quarantine_move","id":"{id}"}}"#),
+            ] {
+                invalid_at_v7(&format!(
+                    r#"{{"type":"act","dry_run":false,"actions":[{kind}]}}"#
+                ));
+            }
+        }
+        let ok = r#"{"type":"act","dry_run":false,"actions":[{"kind":"quarantine_move","id":"q-000123"}]}"#;
+        assert!(decode_request(v7_line(ok).as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn v7_allow_revoke_and_path_actions_are_checked() {
+        let sha = "a".repeat(64);
+        for action in [
+            format!(
+                r#"{{"kind":"scan_allow_revoke","sha256":"{}","signature":"X"}}"#,
+                "a".repeat(63)
+            ),
+            format!(
+                r#"{{"kind":"scan_allow_revoke","sha256":"{}","signature":"X"}}"#,
+                "A".repeat(64)
+            ),
+            format!(r#"{{"kind":"scan_allow_revoke","sha256":"{sha}","signature":""}}"#),
+            r#"{"kind":"scan_path_add","path":""}"#.to_string(),
+            r#"{"kind":"scan_path_remove","path":"/a\u0000"}"#.to_string(),
+        ] {
+            invalid_at_v7(&format!(
+                r#"{{"type":"act","dry_run":false,"actions":[{action}]}}"#
+            ));
+        }
     }
 
     #[test]
@@ -407,7 +772,30 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v1_hello_serialises_byte_identical() {
+    fn v4_actions_and_area_are_refused_below_v4() {
+        for line in [
+            r#"{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_approve","pkgbase":"a","content_hash":"h","typed":null}]}}"#,
+            r#"{"version":3,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h"}]}}"#,
+            r#"{"version":3,"request":{"type":"get","area":"aur_pending"}}"#,
+            r#"{"version":2,"request":{"type":"subscribe","areas":["aur_pending"]}}"#,
+        ] {
+            assert_eq!(
+                decode_request(line.as_bytes()).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{line}"
+            );
+        }
+        let ok = r#"{"version":4,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h"}]}}"#;
+        assert!(decode_request(ok.as_bytes()).is_ok());
+        let extra = r#"{"version":4,"request":{"type":"act","dry_run":false,"actions":[{"kind":"aur_reject","pkgbase":"a","content_hash":"h","typed":"a"}]}}"#;
+        assert_eq!(
+            decode_request(extra.as_bytes()).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn v2_v1_hello_serialises_byte_identical() {
         let text = std::fs::read_to_string(fixture_dir().join("hello.jsonl")).unwrap();
         let line = text.lines().last().unwrap();
         let (version, message) = decode_message(line.as_bytes()).unwrap();

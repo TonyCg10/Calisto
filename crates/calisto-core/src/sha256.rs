@@ -1,4 +1,20 @@
-//! SHA-256 of a byte string, in-process, for the hashes Calisto keeps of files it wrote.
+//! SHA-256 in process: the quarantine hashes the descriptor it was handed, with no child and no new dependency.
+
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt;
+
+const H0: [u32; 8] = [
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
 
 const K: [u32; 64] = [
     0x428a_2f98,
@@ -67,100 +83,163 @@ const K: [u32; 64] = [
     0xc671_78f2,
 ];
 
-const INITIAL: [u32; 8] = [
-    0x6a09_e667,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
+/// Chunk read from a descriptor at a time.
+const CHUNK: usize = 64 * 1024;
 
-#[allow(clippy::many_single_char_names)] // a..h and w are the names FIPS 180-4 uses
-fn compress(state: &mut [u32; 8], block: &[u8]) {
-    let mut w = [0u32; 64];
-    for (slot, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {
-        *slot = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-    }
-    for i in 16..64 {
-        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16]
-            .wrapping_add(s0)
-            .wrapping_add(w[i - 7])
-            .wrapping_add(s1);
-    }
-    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-    for i in 0..64 {
-        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let choice = (e & f) ^ (!e & g);
-        let t1 = h
-            .wrapping_add(s1)
-            .wrapping_add(choice)
-            .wrapping_add(K[i])
-            .wrapping_add(w[i]);
-        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-        let majority = (a & b) ^ (a & c) ^ (b & c);
-        let t2 = s0.wrapping_add(majority);
-        h = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(t1);
-        d = c;
-        c = b;
-        b = a;
-        a = t1.wrapping_add(t2);
-    }
-    for (slot, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-        *slot = slot.wrapping_add(value);
+pub struct Sha256 {
+    state: [u32; 8],
+    block: [u8; 64],
+    filled: usize,
+    length: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Sha256::new()
     }
 }
 
-/// The 32-byte digest of `bytes`.
-#[must_use]
-pub fn digest(bytes: &[u8]) -> [u8; 32] {
-    let mut state = INITIAL;
-    let mut blocks = bytes.chunks_exact(64);
-    for block in blocks.by_ref() {
-        compress(&mut state, block);
+impl Sha256 {
+    #[must_use]
+    pub fn new() -> Sha256 {
+        Sha256 {
+            state: H0,
+            block: [0; 64],
+            filled: 0,
+            length: 0,
+        }
     }
-    let tail = blocks.remainder();
-    let mut last = [0u8; 128];
-    last[..tail.len()].copy_from_slice(tail);
-    last[tail.len()] = 0x80;
-    let used = if tail.len() < 56 { 64 } else { 128 };
-    let bits = (bytes.len() as u64).wrapping_mul(8);
-    last[used - 8..used].copy_from_slice(&bits.to_be_bytes());
-    for block in last[..used].chunks_exact(64) {
-        compress(&mut state, block);
-    }
-    let mut out = [0u8; 32];
-    for (chunk, word) in out.chunks_exact_mut(4).zip(state) {
-        chunk.copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
 
-/// Lowercase hex of `digest(bytes)`.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.length = self.length.wrapping_add(data.len() as u64);
+        if self.filled > 0 {
+            let take = (64 - self.filled).min(data.len());
+            self.block[self.filled..self.filled + take].copy_from_slice(&data[..take]);
+            self.filled += take;
+            data = &data[take..];
+            if self.filled < 64 {
+                return;
+            }
+            let block = self.block;
+            self.compress(&block);
+            self.filled = 0;
+        }
+        let mut whole = data.chunks_exact(64);
+        for block in &mut whole {
+            let mut copy = [0_u8; 64];
+            copy.copy_from_slice(block);
+            self.compress(&copy);
+        }
+        let rest = whole.remainder();
+        self.block[..rest.len()].copy_from_slice(rest);
+        self.filled = rest.len();
+    }
+
+    /// The 64 lowercase hex digits.
+    #[must_use]
+    pub fn finish_hex(mut self) -> String {
+        let bits = self.length.wrapping_mul(8);
+        let filled = self.filled;
+        self.block[filled] = 0x80;
+        self.block[filled + 1..].fill(0);
+        if filled + 1 > 56 {
+            let block = self.block;
+            self.compress(&block);
+            self.block = [0; 64];
+        }
+        self.block[56..].copy_from_slice(&bits.to_be_bytes());
+        let block = self.block;
+        self.compress(&block);
+        self.state.iter().fold(String::new(), |mut out, word| {
+            let _ = write!(out, "{word:08x}");
             out
         })
+    }
+
+    // names of FIPS 180-4
+    #[allow(clippy::many_single_char_names)]
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0_u32; 64];
+        for (slot, bytes) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *slot = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let choice = (e & f) ^ (!e & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(choice)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let majority = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(majority);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (word, add) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *word = word.wrapping_add(add);
+        }
+    }
+}
+
+/// Lowercase hex digest of `bytes`.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finish_hex()
+}
+
+/// Hash of the whole of `file` read with `read_at` from offset 0, so the descriptor's own offset (shared
+/// with whoever else holds it) is never used. Returns the digest and the byte count.
+///
+/// # Errors
+/// A read fails, or the file is longer than `cap` bytes (`InvalidData`).
+pub fn hash_file(file: &File, cap: u64) -> io::Result<(String, u64)> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; CHUNK];
+    let mut offset = 0_u64;
+    loop {
+        let read = match file.read_at(&mut buffer, offset) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        offset += read as u64;
+        if offset > cap {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "file over its size cap",
+            ));
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok((hasher.finish_hex(), offset))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::hex;
+    use super::*;
 
     #[test]
-    fn known_vectors() {
+    fn nist_vectors() {
         assert_eq!(
             hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -173,10 +252,47 @@ mod tests {
             hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
-        // 55, 56 and 64 bytes cross the padding boundaries.
+        let mut million = Sha256::new();
+        for _ in 0..10_000 {
+            million.update(&[b'a'; 100]);
+        }
         assert_eq!(
-            hex(&[b'a'; 1000]),
-            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+            million.finish_hex(),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn pieces_do_not_change_the_digest() {
+        let data: Vec<u8> = (0..1000_u32).map(|n| (n % 251) as u8).collect();
+        let whole = hex(&data);
+        for step in [1, 7, 55, 56, 63, 64, 65, 200] {
+            let mut hasher = Sha256::new();
+            for piece in data.chunks(step) {
+                hasher.update(piece);
+            }
+            assert_eq!(hasher.finish_hex(), whole, "step {step}");
+        }
+    }
+
+    #[test]
+    fn a_file_hashes_from_the_start_and_agrees_with_sha256sum() {
+        let path = std::env::temp_dir().join(format!("calisto-sha-{}", std::process::id()));
+        let data: Vec<u8> = (0..200_000_u32).map(|n| (n % 253) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let file = File::open(&path).unwrap();
+        // The descriptor's own offset is not where the hash starts.
+        io::Seek::seek(&mut &file, io::SeekFrom::End(0)).unwrap();
+        let (digest, size) = hash_file(&file, 1 << 20).unwrap();
+        assert_eq!((digest.as_str(), size), (hex(&data).as_str(), 200_000));
+        assert_eq!(
+            hash_file(&file, 100).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        if let Ok(out) = std::process::Command::new("sha256sum").arg(&path).output() {
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert_eq!(text.split_whitespace().next(), Some(digest.as_str()));
+        }
+        let _ = std::fs::remove_file(path);
     }
 }

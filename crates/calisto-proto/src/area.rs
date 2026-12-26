@@ -21,6 +21,14 @@ pub enum Area {
     Connections,
     /// Protocol v3.
     Destinations,
+    /// Protocol v4.
+    AurPending,
+    /// Protocol v6.
+    NetRules,
+    /// Protocol v7.
+    Scans,
+    /// Protocol v7.
+    Quarantine,
     /// Protocol v8.
     Profiles,
     /// Protocol v8.
@@ -28,7 +36,7 @@ pub enum Area {
 }
 
 impl Area {
-    pub const ALL: [Area; 14] = [
+    pub const ALL: [Area; 18] = [
         Area::Overview,
         Area::Vulnerabilities,
         Area::Services,
@@ -41,6 +49,10 @@ impl Area {
         Area::Journal,
         Area::Connections,
         Area::Destinations,
+        Area::AurPending,
+        Area::NetRules,
+        Area::Scans,
+        Area::Quarantine,
         Area::Profiles,
         Area::ProfileCandidates,
     ];
@@ -60,6 +72,10 @@ impl Area {
             Area::Journal => "journal",
             Area::Connections => "connections",
             Area::Destinations => "destinations",
+            Area::AurPending => "aur_pending",
+            Area::NetRules => "net_rules",
+            Area::Scans => "scans",
+            Area::Quarantine => "quarantine",
             Area::Profiles => "profiles",
             Area::ProfileCandidates => "profile_candidates",
         }
@@ -69,6 +85,9 @@ impl Area {
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
+            Area::Scans | Area::Quarantine => 7,
+            Area::AurPending => 4,
+            Area::NetRules => 6,
             Area::Profiles | Area::ProfileCandidates => 8,
             Area::Connections | Area::Destinations => 3,
             Area::Flatpak | Area::Journal => 2,
@@ -109,6 +128,10 @@ mod tests {
         assert_eq!(Area::Journal.min_version(), 2);
         assert_eq!(Area::Connections.min_version(), 3);
         assert_eq!(Area::Destinations.min_version(), 3);
+        assert_eq!(Area::AurPending.min_version(), 4);
+        assert_eq!(Area::NetRules.min_version(), 6);
+        assert_eq!(Area::Scans.min_version(), 7);
+        assert_eq!(Area::Quarantine.min_version(), 7);
         assert_eq!(Area::Profiles.min_version(), 8);
         assert_eq!(Area::ProfileCandidates.min_version(), 8);
         assert_eq!(Area::Reviews.min_version(), 1);

@@ -16,7 +16,7 @@ use crate::copy;
 use crate::views::{StatusParts, decode};
 
 const MAX_DRIFT_BYTES: u64 = 4 * 1024 * 1024;
-const AREAS: [Area; 8] = [
+const AREAS: [Area; 9] = [
     Area::Vulnerabilities,
     Area::Services,
     Area::Listeners,
@@ -25,6 +25,7 @@ const AREAS: [Area; 8] = [
     Area::Drift,
     Area::Reviews,
     Area::Connections,
+    Area::Scans,
 ];
 
 /// The user's roots with actions on: the command line reads and undoes with the service stopped.
@@ -83,13 +84,24 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
             let roots = journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
             Ok(values(&calisto_core::list_journal(&roots)))
         }
+        // The engine lives in calisto-session; the quarantine is files this process can read.
+        Area::Scans => Err(copy::av::SCANS_NEED_SERVICE.to_owned()),
+        Area::Quarantine => {
+            let roots = journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
+            let (files, allowed) = calisto_core::qstore::items(&roots);
+            let mut items = values(&files);
+            items.extend(values(&allowed));
+            Ok(items)
+        }
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
-        Area::Connections | Area::Destinations => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
-        // Protocol v8: only the service reads them (`calisto perfil`).
-        Area::Profiles | Area::ProfileCandidates => {
-            Err(crate::views::REASON_SESSION_DOWN.to_owned())
-        }
+        // `calisto aur pending` and `calisto perfil` read their own directories.
+        Area::Connections
+        | Area::Destinations
+        | Area::NetRules
+        | Area::AurPending
+        | Area::Profiles
+        | Area::ProfileCandidates => Err(crate::views::REASON_SESSION_DOWN.to_owned()),
     }
 }
 
@@ -126,6 +138,8 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         listeners: decode(items_of(Area::Listeners)),
         drift: decode(items_of(Area::Drift)),
         reviews: decode(items_of(Area::Reviews)),
+        net_rules: None,
+        engine: None,
         panic_since: None,
     };
     let hello = Hello {
@@ -137,4 +151,69 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         actions: Vec::new(),
     };
     (overview, hello, parts)
+}
+
+/// The permission store plus the AUR record: what `calisto undo` and `calisto aur approve` act
+/// through with the service stopped.
+pub struct CliPortal {
+    dbus: calisto_session::DbusPortalStore,
+    aur: calisto_session::sources::aur_pending::SessionAur,
+}
+
+impl CliPortal {
+    pub fn new(state_dir: &std::path::Path) -> CliPortal {
+        CliPortal {
+            dbus: calisto_session::DbusPortalStore::default(),
+            aur: calisto_session::sources::aur_pending::SessionAur::new(state_dir),
+        }
+    }
+
+    pub fn aur_store(&self) -> &calisto_session::sources::aur_pending::SessionAur {
+        &self.aur
+    }
+}
+
+impl calisto_core::PortalStore for CliPortal {
+    fn aur(&self) -> Option<&dyn calisto_core::AurStore> {
+        Some(&self.aur)
+    }
+
+    fn id_state(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<calisto_core::IdState>, calisto_proto::Reason> {
+        self.dbus.id_state(table, id)
+    }
+
+    fn put(
+        &self,
+        table: &str,
+        id: &str,
+        state: &calisto_core::IdState,
+    ) -> Result<(), calisto_proto::Reason> {
+        self.dbus.put(table, id, state)
+    }
+
+    fn lookup(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>, calisto_proto::Reason> {
+        self.dbus.lookup(table, id)
+    }
+
+    fn set(
+        &self,
+        table: &str,
+        id: &str,
+        app: &str,
+        value: &[String],
+    ) -> Result<(), calisto_proto::Reason> {
+        self.dbus.set(table, id, app, value)
+    }
+
+    fn delete(&self, table: &str, id: &str, app: &str) -> Result<(), calisto_proto::Reason> {
+        self.dbus.delete(table, id, app)
+    }
 }

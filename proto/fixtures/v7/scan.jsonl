@@ -1,0 +1,8 @@
+{"version":7,"request":{"type":"scan","what":"quick"}}
+{"version":7,"request":{"type":"scan","what":"daily"}}
+{"version":7,"request":{"type":"scan","what":"path","path":"/home/u/Downloads/archive.zip"}}
+{"version":7,"request":{"type":"scan_stop"}}
+{"version":7,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":null,"warnings":[],"effects":[]}}
+{"version":7,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"busy","warnings":[],"effects":[]}}
+{"version":7,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"disabled","warnings":[],"effects":[]}}
+{"version":7,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"invalid_target","warnings":[],"effects":[]}}

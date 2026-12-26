@@ -1,0 +1,9 @@
+{"version":7,"message":{"type":"error","code":"invalid_request","message":"scan needs protocol version 7"}}
+{"version":7,"message":{"type":"error","code":"invalid_request","message":"scan path needs a path"}}
+{"version":7,"message":{"type":"error","code":"invalid_request","message":"path is valid only with what path"}}
+{"version":7,"message":{"type":"error","code":"invalid_request","message":"id is not a quarantine id (q-NNNNNN)"}}
+{"version":7,"message":{"type":"error","code":"invalid_request","message":"area scans needs protocol version 7"}}
+{"version":7,"message":{"type":"error","code":"unauthorized","message":"polkit refused the request"}}
+{"version":7,"message":{"type":"error","code":"busy","message":"too many connections"}}
+{"version":7,"message":{"type":"error","code":"unavailable","message":"area scans is not ready"}}
+{"version":7,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 8; supported version is 1, 2, 3, 4, 5, 6, 7","supported_versions":[1,2,3,4,5,6,7]}}

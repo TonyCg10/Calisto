@@ -1,4 +1,5 @@
-//! The calistod socket: safe bind at mode 0666, connection limits, the 10 s read deadline and per-request polkit.
+//! The calistod socket: safe bind at mode 0666, connection limits, the 10 s read deadline and per-request
+//! polkit (read, and the password for a network change).
 
 use std::collections::HashMap;
 use std::fs;
@@ -14,13 +15,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calisto_proto::{
-    Area, ErrorCode, MAX_REQUEST_BYTES, Message, ProtocolError, Request, decode_request,
-    encode_message,
+    AppKind, Area, ErrorCode, MAX_REQUEST_BYTES, Message, ProtocolError, Request, RuleDest,
+    decode_request, encode_message,
 };
 use nix::sys::socket::{getsockopt, sockopt};
 
 use crate::log;
-use crate::polkit::{Authority, Peer};
+use crate::polkit::{ACTION_ID, Authority, MODIFY, Peer};
 
 pub const DEFAULT_SOCKET: &str = "/run/calisto/calistod.sock";
 pub const MAX_PER_UID: usize = 8;
@@ -31,8 +32,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const SUBSCRIBER_QUEUE: usize = 256;
 const MAX_SUBSCRIBER_NOISE: usize = 64 * 1024;
-/// calistod speaks protocol v3 only.
-pub const VERSION: u32 = 3;
+/// calistod speaks protocol v6 only (v3 plus the network rules of F7).
+pub const VERSION: u32 = 6;
 
 /// One encoded message line, shared by every subscriber it goes to.
 pub type Line = Arc<Vec<u8>>;
@@ -121,6 +122,36 @@ pub enum Command {
         queue: Queue,
     },
     Drop(u64),
+    /// A network rule request; `requester` is the asking peer's identity key, for the `self` rule.
+    Net {
+        request: NetRequest,
+        requester: Option<String>,
+        reply: Sender<Message>,
+    },
+    /// New cgroups from the `cgroup_mkdir` ring, sent by its own thread as they arrive.
+    Cgroups(Vec<calisto_core::net::CgroupEvent>),
+}
+
+/// The five requests of protocol v6 that change network rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetRequest {
+    Add { app: String, dest: Option<RuleDest> },
+    Remove { id: String },
+    Keep { change: String },
+    Revert { change: String },
+    Resume,
+}
+
+impl NetRequest {
+    /// Adding, removing and resuming ask for the password; keep and revert end a change already asked
+    /// for (spec 6.5: no second password).
+    #[must_use]
+    pub fn needs_password(&self) -> bool {
+        matches!(
+            self,
+            NetRequest::Add { .. } | NetRequest::Remove { .. } | NetRequest::Resume
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -250,9 +281,21 @@ impl Drop for Slot {
 }
 
 fn peer_of(stream: &UnixStream) -> Option<Peer> {
-    let uid = getsockopt(stream, sockopt::PeerCredentials).ok()?.uid();
+    let cred = getsockopt(stream, sockopt::PeerCredentials).ok()?;
     let pidfd = getsockopt(stream, sockopt::PeerPidfd).ok()?;
-    Some(Peer { uid, pidfd })
+    Some(Peer {
+        uid: cred.uid(),
+        pid: cred.pid(),
+        pidfd,
+    })
+}
+
+/// The identity key of the peer's cgroup, unless it names only an executable.
+fn requester_of(peer: &Peer) -> Option<String> {
+    let tgid = u32::try_from(peer.pid).ok()?;
+    let cgroup = crate::service::read_proc_cgroup(std::path::Path::new("/proc"), tgid)?;
+    let who = calisto_core::identify(&cgroup, None);
+    (!matches!(who.kind, AppKind::Exe | AppKind::Unknown)).then(|| who.key(&cgroup))
 }
 
 fn write_message(mut stream: &UnixStream, message: &Message) -> io::Result<()> {
@@ -380,7 +423,7 @@ fn serve(
         }
     };
     // Authorised before the request is parsed beyond its size.
-    if !authority.allowed(peer) {
+    if !authority.allowed(peer, ACTION_ID) {
         refuse(
             stream,
             ErrorCode::Unauthorized,
@@ -393,7 +436,7 @@ fn serve(
         Ok(_) => {
             let mut error = ProtocolError::new(
                 ErrorCode::IncompatibleVersion,
-                "calistod speaks version 3 only",
+                "calistod speaks version 6 only",
             );
             error.supported_versions = vec![VERSION];
             let _ = write_message(stream, &Message::Error(error));
@@ -411,14 +454,29 @@ fn serve(
             subscribe(stream, tx, areas, app);
             return;
         }
-        Request::Act { .. } | Request::Undo { .. } => Some(Message::Error(ProtocolError::new(
-            ErrorCode::InvalidRequest,
-            "calistod serves no actions",
-        ))),
         Request::ProfileFind { .. } => Some(Message::Error(ProtocolError::new(
             ErrorCode::InvalidRequest,
             "calistod serves no profiles",
         ))),
+        Request::Act { .. } | Request::Undo { .. } | Request::Scan { .. } | Request::ScanStop => {
+            Some(Message::Error(ProtocolError::new(
+                ErrorCode::InvalidRequest,
+                "calistod serves no actions",
+            )))
+        }
+        Request::NetRuleAdd { app, dest } => {
+            net(stream, peer, tx, authority, NetRequest::Add { app, dest })
+        }
+        Request::NetRuleRemove { id } => {
+            net(stream, peer, tx, authority, NetRequest::Remove { id })
+        }
+        Request::NetKeep { change } => {
+            net(stream, peer, tx, authority, NetRequest::Keep { change })
+        }
+        Request::NetRevert { change } => {
+            net(stream, peer, tx, authority, NetRequest::Revert { change })
+        }
+        Request::NetResume => net(stream, peer, tx, authority, NetRequest::Resume),
     };
     let message = reply.unwrap_or_else(|| {
         Message::Error(ProtocolError::new(
@@ -428,6 +486,34 @@ fn serve(
     });
     let _ = write_message(stream, &message);
     let _ = stream.shutdown(Shutdown::Both);
+}
+
+/// Asks for the password when the request needs it (the connection thread waits, not the service loop),
+/// then hands the request to the service.
+fn net(
+    stream: &UnixStream,
+    peer: &Peer,
+    tx: &Sender<Command>,
+    authority: &dyn Authority,
+    request: NetRequest,
+) -> Option<Message> {
+    // Read before the dialog: after minutes of it the pid may name another process.
+    let requester = requester_of(peer);
+    if request.needs_password() {
+        // The dialog may take minutes; the reply must still be writable after it.
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        if !authority.allowed(peer, MODIFY) {
+            return Some(Message::Error(ProtocolError::new(
+                ErrorCode::Unauthorized,
+                "not authorised to change network rules",
+            )));
+        }
+    }
+    ask(tx, |reply| Command::Net {
+        request,
+        requester,
+        reply,
+    })
 }
 
 static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(1);
@@ -536,7 +622,7 @@ mod tests {
                 }
             }
         });
-        let authority: Arc<dyn Authority> = Arc::new(FakeAuthority(Box::new(move |_| allow)));
+        let authority: Arc<dyn Authority> = Arc::new(FakeAuthority(Box::new(move |_, _| allow)));
         let flag = Arc::clone(&running);
         thread::spawn(move || accept_loop(&bound, &tx, &authority, &flag, deadline));
         Harness {
@@ -563,13 +649,13 @@ mod tests {
         }
     }
 
-    const HELLO3: &[u8] = b"{\"version\":3,\"request\":{\"type\":\"hello\"}}\n";
+    const HELLO6: &[u8] = b"{\"version\":6,\"request\":{\"type\":\"hello\"}}\n";
 
     #[test]
     fn a_refused_peer_gets_unauthorized_and_no_item() {
         let h = serve_with(false, Duration::from_secs(2));
         let mut s = UnixStream::connect(&h.path).unwrap();
-        s.write_all(HELLO3).unwrap();
+        s.write_all(HELLO6).unwrap();
         assert_eq!(error_code(&reply_of(&s)), ErrorCode::Unauthorized);
     }
 
@@ -579,7 +665,7 @@ mod tests {
         let mode = fs::metadata(&h.path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o666);
         let mut s = UnixStream::connect(&h.path).unwrap();
-        s.write_all(HELLO3).unwrap();
+        s.write_all(HELLO6).unwrap();
         let reply = reply_of(&s);
         assert!(
             matches!(&reply, Message::Error(e) if e.message == "served"),
@@ -588,10 +674,10 @@ mod tests {
     }
 
     #[test]
-    fn version_two_is_incompatible() {
+    fn version_three_is_incompatible() {
         let h = serve_with(true, Duration::from_secs(2));
         let mut s = UnixStream::connect(&h.path).unwrap();
-        s.write_all(b"{\"version\":2,\"request\":{\"type\":\"hello\"}}\n")
+        s.write_all(b"{\"version\":3,\"request\":{\"type\":\"hello\"}}\n")
             .unwrap();
         let reply = reply_of(&s);
         assert_eq!(error_code(&reply), ErrorCode::IncompatibleVersion);
@@ -609,7 +695,7 @@ mod tests {
         drop(held);
         thread::sleep(Duration::from_millis(300));
         let mut again = UnixStream::connect(&h.path).unwrap();
-        again.write_all(HELLO3).unwrap();
+        again.write_all(HELLO6).unwrap();
         assert!(matches!(reply_of(&again), Message::Error(e) if e.message == "served"));
     }
 
@@ -627,7 +713,7 @@ mod tests {
         let mut slow = UnixStream::connect(&h.path).unwrap();
         slow.write_all(b"{\"version\":3").unwrap();
         let mut fast = UnixStream::connect(&h.path).unwrap();
-        fast.write_all(HELLO3).unwrap();
+        fast.write_all(HELLO6).unwrap();
         assert!(matches!(reply_of(&fast), Message::Error(e) if e.message == "served"));
         assert_eq!(error_code(&reply_of(&slow)), ErrorCode::InvalidRequest);
     }

@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use calisto_proto::{
-    Area, AreaState, ConnectionItem, DriftItem, Exposure, ListenerItem, OverviewConnections,
-    OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions, OverviewProfiles,
-    OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities, PermSource,
-    PermissionItem, ProfileItem, ReviewItem, ReviewState, Scope, SensorItem, SensorKind,
-    ServiceItem, VulnerabilityItem,
+    Area, AreaState, ConnectionItem, DriftItem, Exposure, ListenerItem, OverviewAntivirus,
+    OverviewConnections, OverviewDrift, OverviewItem, OverviewListeners, OverviewPermissions,
+    OverviewProfiles, OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities,
+    PermSource, PermissionItem, ProfileItem, QuarantineItem, QuarantineState, ReviewItem,
+    ReviewState, ScanEngineItem, Scope, SensorItem, SensorKind, ServiceItem, VulnerabilityItem,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -52,6 +52,21 @@ pub fn overview(
     let drift = ready::<DriftItem>(states, Area::Drift);
     let services = ready::<ServiceItem>(states, Area::Services);
     let reviews = ready::<ReviewItem>(states, Area::Reviews);
+    // The history items of the same area do not parse as the engine item and are skipped.
+    let antivirus = ready::<ScanEngineItem>(states, Area::Scans)
+        .and_then(|items| {
+            items
+                .into_iter()
+                .find(|item| item.key == ScanEngineItem::KEY)
+        })
+        .map(|engine| OverviewAntivirus {
+            state: engine.state,
+            quarantined: ready::<QuarantineItem>(states, Area::Quarantine).map_or(0, |items| {
+                count(&items, |item| item.state == QuarantineState::Quarantined)
+            }),
+            old: engine.old,
+            late: engine.daily.late,
+        });
     let connections = ready::<ConnectionItem>(states, Area::Connections).map(|items| {
         let total = |field: fn(&ConnectionItem) -> u32| {
             items.iter().map(field).fold(0u32, u32::saturating_add)
@@ -105,6 +120,7 @@ pub fn overview(
             .or_else(|| cache_as_of.map(str::to_owned))
     });
     OverviewItem {
+        antivirus: Some(antivirus),
         connections: Some(connections),
         profiles: Some(profiles),
         key: OverviewItem::KEY.to_owned(),
@@ -403,6 +419,54 @@ mod tests {
                 running: 3,
                 panic: false,
                 errors: 1
+            }))
+        );
+    }
+
+    #[test]
+    fn antivirus_folds_the_engine_item_and_counts_quarantined_files() {
+        let none = overview(&states(vec![]), SystemTime::UNIX_EPOCH, None);
+        assert_eq!(
+            none.antivirus,
+            Some(None),
+            "null until the engine item is there"
+        );
+        let engine = json!({"key": "engine", "state": "idle", "clamav": null,
+            "signatures": {"built": null, "fetched": null, "count": 0, "daily": null},
+            "old": true, "watched": [], "job": null, "daily": {"last": null, "late": true}});
+        let history = json!({"key": "s-000001", "at": "2026-12-24T10:00:00Z", "kind": "quick",
+            "scope": "quick", "files": 1, "found": 0, "allowed": 0, "errors": 0, "seconds": 1,
+            "stopped": false});
+        let quarantined = |key: &str, state: &str| {
+            json!({"key": key, "name": "a", "from": "/a", "size": 1, "sha256": "00", "signature": "S",
+                   "how": "arrival", "at": "2026-12-24T10:00:00Z", "state": state})
+        };
+        let allow =
+            json!({"key": "allow:00:S", "name": "a", "from": "/a", "at": "2026-12-24T10:00:00Z"});
+        let item = overview(
+            &states(vec![
+                (Area::Scans, AreaState::Ready, vec![history, engine]),
+                (
+                    Area::Quarantine,
+                    AreaState::Ready,
+                    vec![
+                        quarantined("q-000001", "quarantined"),
+                        quarantined("q-000002", "held"),
+                        quarantined("q-000003", "quarantined"),
+                        allow,
+                    ],
+                ),
+            ]),
+            SystemTime::UNIX_EPOCH,
+            None,
+        );
+        assert_eq!(
+            item.antivirus,
+            Some(Some(OverviewAntivirus {
+                state: calisto_proto::EngineState::Idle,
+                quarantined: 2,
+                old: true,
+                late: true,
             }))
         );
     }

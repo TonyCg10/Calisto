@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AppRef, Area};
+use crate::{AppRef, Area, EngineState};
 
 /// An item of one area, keyed inside it.
 pub trait Item: Serialize {
@@ -140,14 +140,31 @@ pub struct OverviewItem {
     )]
     #[allow(clippy::option_option)] // absent, null and present are three wire states
     pub connections: Option<Option<OverviewConnections>>,
-    /// Protocol v8 only: absent below it, `Some(None)` (`null`) while not ready.
+    /// Protocol v7 only: absent below it, `Some(None)` (`null`) while not ready.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_or_null"
     )]
     #[allow(clippy::option_option)] // absent, null and present are three wire states
+    pub antivirus: Option<Option<OverviewAntivirus>>,
+    /// Protocol v8 only: absent below it, `Some(None)` (`null`) while not ready.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_or_null"
+    )]
     pub profiles: Option<Option<OverviewProfiles>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewAntivirus {
+    pub state: EngineState,
+    pub quarantined: u32,
+    /// Signatures older than the configured days.
+    pub old: bool,
+    /// No complete daily pass for the configured days.
+    pub late: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +230,16 @@ pub struct ServiceItem {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub listens_more: u32,
     pub protected: bool,
+    /// Protocol v5 only (absent below it): the units the protected rule reaches, at most 32.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_by: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub protected_by_more: u32,
+    /// Protocol v5 only (absent below it): at most 32.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_by: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub triggered_by_more: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

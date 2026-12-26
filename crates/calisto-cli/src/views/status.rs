@@ -1,8 +1,8 @@
 //! `calisto status`: one line per area, with the names the counts alone do not give.
 
 use calisto_proto::{
-    Area, DriftItem, Exposure, Hello, ListenerItem, OverviewItem, ReviewItem, SensorItem,
-    SensorKind,
+    Area, DriftItem, Exposure, Hello, ListenerItem, NetRulesEntry, OverviewItem, ReviewItem,
+    ScanEngineItem, SensorItem, SensorKind,
 };
 
 use super::{RenderOptions, app_name, relative, short_date};
@@ -19,6 +19,10 @@ pub struct StatusParts {
     pub listeners: Vec<ListenerItem>,
     pub drift: Vec<DriftItem>,
     pub reviews: Vec<ReviewItem>,
+    /// `None` when the area could not be read (service stopped or too old).
+    pub net_rules: Option<Vec<NetRulesEntry>>,
+    /// The antivirus engine item, for the folder count and the signatures' age.
+    pub engine: Option<ScanEngineItem>,
     /// The panic flag is up, set at this local time (`hoy, 22:10`).
     pub panic_since: Option<String>,
 }
@@ -120,6 +124,28 @@ fn drift(overview: &OverviewItem, parts: &StatusParts) -> Option<String> {
     ))
 }
 
+fn blocks(hello: &Hello, parts: &StatusParts) -> Option<String> {
+    let status = hello.areas.get(&Area::NetRules);
+    if status.is_some_and(|s| s.detail.as_deref() == Some("paused")) {
+        return Some(copy::STATUS_BLOCKS_PAUSED.to_owned());
+    }
+    let Some(status) = status else {
+        return Some(copy::STATUS_BLOCKS_OLD.to_owned());
+    };
+    if status.reason.as_deref() == Some(super::connections::REASON_CALISTOD_DOWN) {
+        return Some(copy::STATUS_BLOCKS_DOWN.to_owned());
+    }
+    let entries = parts.net_rules.as_ref()?;
+    let rules = entries
+        .iter()
+        .filter(|e| matches!(e, NetRulesEntry::Rule(_)))
+        .count();
+    let pending = entries
+        .iter()
+        .any(|e| matches!(e, NetRulesEntry::Pending(_)));
+    Some(copy::status_blocks(rules, pending))
+}
+
 /// The summary. Lines are not cut to the width: the preview's longest is 82 characters.
 pub fn render_status(
     overview: &OverviewItem,
@@ -161,6 +187,7 @@ pub fn render_status(
             Area::Connections,
             Some(super::connections::status_line(overview, hello)),
         ),
+        (copy::LABEL_BLOCKS, Area::NetRules, blocks(hello, parts)),
         (
             copy::LABEL_SERVICES,
             Area::Services,
@@ -171,6 +198,15 @@ pub fn render_status(
                 .map(|(system, user)| copy::status_services(system, user)),
         ),
         (copy::LABEL_DRIFT, Area::Drift, drift(overview, parts)),
+        (
+            copy::av::LABEL,
+            Area::Scans,
+            overview
+                .antivirus
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|av| super::scans::status_line(av, parts.engine.as_ref(), options.now)),
+        ),
     ];
     let profiles = overview
         .profiles
@@ -256,6 +292,7 @@ mod tests {
                 user_at_boot: Some(4),
             },
             reviews: OverviewReviews { never: Some(2) },
+            antivirus: None,
         }
     }
 
@@ -275,6 +312,7 @@ mod tests {
     fn parts() -> StatusParts {
         StatusParts {
             running: true,
+            engine: None,
             sensors: vec![sensor(
                 SensorKind::Microphone,
                 "Floorp",
@@ -302,6 +340,7 @@ mod tests {
                     payload: Vec::new(),
                 })
                 .collect(),
+            net_rules: None,
             panic_since: None,
         }
     }
@@ -344,13 +383,31 @@ Permisos Flatpak   12 apps con permisos amplios · 7 ajustes huérfanos
 AUR                2 de 5 paquetes sin revisar
 Puertos            2 abiertos a la red (Steam 27036, magnetitad 1760) · 14 locales
 Conexiones         este calisto-session no las conoce; actualízalo
+Bloqueos           no disponible con este servicio
 Inicio             12 unidades de sistema · 4 de usuario
 Cambios (24 h)     1 nuevo: «example.service» arranca al inicio
+Antivirus          no disponible: sin datos
 
 Detalle: calisto vulns | sensors | permissions | reviews | listeners | connections | services | drift";
         assert_eq!(
             render_status(&overview(), &hello(BTreeMap::new()), &parts(), &options(80)),
             expected
+        );
+    }
+
+    #[test]
+    fn status_has_the_antivirus_line() {
+        let mut o = overview();
+        o.antivirus = Some(Some(calisto_proto::OverviewAntivirus {
+            state: calisto_proto::EngineState::Idle,
+            quarantined: 0,
+            old: false,
+            late: false,
+        }));
+        let out = render_status(&o, &hello(BTreeMap::new()), &parts(), &options(80));
+        assert!(
+            out.contains("Antivirus          vigilando · firmas al día · nada en cuarentena\n"),
+            "{out}"
         );
     }
 
