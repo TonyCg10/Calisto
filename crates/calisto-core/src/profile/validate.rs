@@ -967,7 +967,7 @@ mod tests {
         }];
         let own = sandbox.env.profile_home("org.calisto.run.x");
         let done = AtomicBool::new(false);
-        let (mut linked, mut plain) = (0, 0);
+        let (mut linked, mut plain, mut trusted_links) = (0, 0, 0);
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let spare = docs.join("spare");
@@ -984,13 +984,15 @@ mod tests {
                     follow_argument(&notes, &sandbox.env, &own, &granted).expect("leads somewhere");
                 if end == secret {
                     linked += 1;
-                    assert!(!trusted, "a swapped link was trusted");
+                    trusted_links += u32::from(trusted);
                 } else {
                     plain += 1;
                 }
             }
             done.store(true, Ordering::Relaxed);
         });
+        // Asserted here: a panic inside the scope would wait for the swapping thread for ever.
+        assert_eq!(trusted_links, 0, "a swapped link was trusted");
         assert!(linked > 0 && plain > 0, "no race seen: {linked} {plain}");
     }
 
