@@ -217,7 +217,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
         command_of(&words, &setup_flags)?
     };
     let command = match command {
-        Command::Connections { .. } => {
+        Command::Connections { .. } if !subdomains => {
             flags.reject(&[])?;
             Command::Connections { app, new_only }
         }
@@ -225,7 +225,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             app: target,
             dest: Some(dest),
             ..
-        }) if app.is_none() && !new_only => {
+        }) if app.is_none() && !new_only && !(subdomains && is_address(&dest)) => {
             flags.reject(&[])?;
             Command::Net(NetCommand::Block {
                 app: target,
@@ -264,6 +264,11 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
         all,
         config,
     })
+}
+
+/// Whether a `net block` destination is an address or a CIDR rather than a name.
+pub fn is_address(word: &str) -> bool {
+    word.contains('/') || word.parse::<std::net::IpAddr>().is_ok()
 }
 
 /// Applies the unit-action flags to a `services` request.
@@ -825,6 +830,9 @@ mod tests {
         assert!(parse("net keep now").is_err());
         assert!(parse("net frob").is_err());
         assert!(parse("status --subdomains").is_err());
+        assert!(parse("connections --subdomains").is_err());
+        assert!(parse("net block Floorp 10.0.0.1 --subdomains").is_err());
+        assert!(parse("net block Floorp 10.0.0.0/8 --subdomains").is_err());
     }
 
     #[test]

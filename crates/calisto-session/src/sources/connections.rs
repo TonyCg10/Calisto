@@ -641,9 +641,10 @@ fn run(ctx: &Context, link: &Link, mut env: Env, net: &NetState) {
                     } else {
                         live_rules(entries)
                     });
-                    window_notice = rules.publish(ctx, &mut model, entries, tz);
+                    // The detail first: no message announces it, and a client asks for it on the items.
                     ctx.publisher
                         .detail(Area::NetRules, view.net_detail.as_deref());
+                    window_notice = rules.publish(ctx, &mut model, entries, tz);
                 }
             }
             match &view.destinations {

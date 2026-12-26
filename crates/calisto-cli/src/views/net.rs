@@ -1,7 +1,6 @@
 //! `calisto net`: the rule list, `block` with its keep prompt, `unblock`, `revert`, `resume`, `protected`.
 
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
@@ -162,8 +161,7 @@ fn rule_number(id: &str) -> u64 {
 
 /// A name, unless the word is an address or a CIDR.
 fn dest_of(word: &str, subdomains: bool) -> RuleDest {
-    let is_addr = word.contains('/') || word.parse::<IpAddr>().is_ok();
-    if is_addr {
+    if crate::args::is_address(word) {
         RuleDest::Addr(AddrDest {
             addr: word.to_owned(),
         })

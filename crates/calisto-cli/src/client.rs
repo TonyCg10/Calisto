@@ -83,8 +83,19 @@ fn floor_of(areas: &[Area]) -> u32 {
         .fold(PROTOCOL_VERSION, u32::max)
 }
 
-fn is_too_new(line: &[u8]) -> bool {
-    matches!(decode(line), Ok(Message::Error(e)) if e.code == ErrorCode::IncompatibleVersion)
+/// The version to ask again at when `line` refuses `asked` as too new: the newest the service lists, and
+/// never below `floor`, what the request needs. `None` when `line` is the answer.
+fn older_version(line: &[u8], floor: u32, asked: u32) -> Option<u32> {
+    match decode(line) {
+        Ok(Message::Error(e)) if e.code == ErrorCode::IncompatibleVersion && asked > floor => Some(
+            e.supported_versions
+                .into_iter()
+                .filter(|v| (floor..asked).contains(v))
+                .max()
+                .unwrap_or(floor),
+        ),
+        _ => None,
+    }
 }
 
 fn send_at(stream: &mut UnixStream, request: &Request, version: u32) -> Result<(), ClientError> {
@@ -138,16 +149,15 @@ pub fn request_line(socket: &Path, request: &Request) -> Result<Vec<u8>, ClientE
     };
     let version = version_of(request);
     let line = ask(version)?;
-    // A service older than this command line: ask again at the version the request needs at least.
+    // A service older than this command line: ask again at the newest version it knows.
     let floor = match request {
         Request::Hello => PROTOCOL_VERSION,
         Request::Get { area, .. } => area.min_version(),
         _ => version,
     };
-    if version > floor && is_too_new(&line) {
-        ask(floor)
-    } else {
-        Ok(line)
+    match older_version(&line, floor, version) {
+        Some(older) => ask(older),
+        None => Ok(line),
     }
 }
 
@@ -226,9 +236,9 @@ pub fn subscribe_lines(
     };
     let version = version_of(&request);
     let (mut reader, mut line) = open(version)?;
-    // A service that does not know the newest version is asked again as the areas need.
-    if version > floor_of(areas) && is_too_new(&line) {
-        (reader, line) = open(floor_of(areas))?;
+    // A service that does not know the newest version is asked again at the newest it knows.
+    if let Some(older) = older_version(&line, floor_of(areas), version) {
+        (reader, line) = open(older)?;
     }
     if !on(&line) {
         return Ok(());
@@ -442,6 +452,25 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(String::from_utf8_lossy(&got[0]).contains("later"));
         assert_eq!(old_service.join().unwrap(), [u64::from(LATEST_VERSION), 2]);
+    }
+
+    #[test]
+    fn a_refusal_is_asked_again_at_the_newest_version_the_service_knows() {
+        let refusal = |versions: &str| {
+            format!(
+                r#"{{"version":1,"message":{{"type":"error","code":"incompatible_version","message":"old","supported_versions":[{versions}]}}}}"#
+            )
+        };
+        let older = |versions, floor| older_version(refusal(versions).as_bytes(), floor, 6);
+        assert_eq!(older("1,2,3,4,5", 1), Some(5));
+        assert_eq!(older("1,2", 1), Some(2));
+        // Nothing usable listed: the floor, so the service's own refusal reaches the person.
+        assert_eq!(older("1,2", 3), Some(3));
+        assert_eq!(older("", 1), Some(1));
+        assert_eq!(older("7,8", 1), Some(1));
+        assert_eq!(older("1,2,3,4,5", 6), None);
+        let other = br#"{"version":1,"message":{"type":"error","code":"busy","message":"x"}}"#;
+        assert_eq!(older_version(other, 1, 6), None);
     }
 
     #[test]
