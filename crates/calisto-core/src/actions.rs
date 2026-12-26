@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use calisto_proto::{
     Action, ActionResult, Bus, BusPolicy, DriftItem, Effect, EntryState, PendingKind,
-    PendingReview, PendingSeverity, Permission, Reason, ResultStatus, Warning,
+    PendingReview, PendingSeverity, Permission, Reason, ResultStatus, Scope, UnitOp, UnitStateWire,
+    Warning, valid_unit_name,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,7 @@ use crate::portal::PORTAL_TABLES;
 use crate::qstore::{self, RecState, is_hex64, plain_path};
 use crate::scan::allow::{Allow, AllowEntry};
 use crate::scan::paths::{MAX_ADDED, peek_added, save_added, valid_watch};
+use crate::unit_actions::{self, LinkChange, UnitManager};
 
 const MAX_ACTIONS: usize = 256;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -40,7 +42,7 @@ const MAX_TYPED_BYTES: usize = 128;
 const NEW_FILE_MODE: u32 = 0o644;
 const NEW_DIR_MODE: u32 = 0o755;
 
-/// Where the antivirus keeps what the actions of protocol v5 change. Empty paths mean "not available":
+/// Where the antivirus keeps what the actions of protocol v7 change. Empty paths mean "not available":
 /// those actions are refused.
 #[derive(Debug, Clone, Default)]
 pub struct ScanRoots {
@@ -153,6 +155,10 @@ pub trait PortalStore {
     fn known(&self) -> Option<&dyn KnownStore> {
         None
     }
+    /// The systemd managers, when this service can call them; without them unit actions are refused.
+    fn units(&self) -> Option<&dyn UnitManager> {
+        None
+    }
     /// The whole id, `None` when the store has none. The default knows no data.
     ///
     /// # Errors
@@ -190,13 +196,15 @@ pub trait PortalStore {
 }
 
 /// A refusal or failure: the status and the reason the result carries.
-pub(crate) type Fail = (ResultStatus, Reason);
+pub type Fail = (ResultStatus, Reason);
 
-pub(crate) fn refused(reason: Reason) -> Fail {
+#[must_use]
+pub fn refused(reason: Reason) -> Fail {
     (ResultStatus::Refused, reason)
 }
 
-pub(crate) fn failed(reason: Reason) -> Fail {
+#[must_use]
+pub fn failed(reason: Reason) -> Fail {
     (ResultStatus::Failed, reason)
 }
 
@@ -279,6 +287,23 @@ pub(crate) enum JEffect {
         review: PendingReview,
         reversed: bool,
     },
+    /// One unit as a batch changed it. `ops` are the changes that took place, in execution order;
+    /// `reversed` marks an undo, whose ops run as enable, unmask and start. `links` are what the file
+    /// call reported (the symlinks a disable removed, the one a mask made).
+    Unit {
+        scope: Scope,
+        unit: String,
+        ops: Vec<UnitOp>,
+        before: UnitStateWire,
+        after: UnitStateWire,
+        #[serde(default)]
+        links: Vec<LinkChange>,
+        #[serde(default)]
+        reversed: bool,
+        /// Position among the stops of the batch: triggers stop first and start last.
+        #[serde(default)]
+        stop_rank: u32,
+    },
 }
 
 impl JEffect {
@@ -323,6 +348,7 @@ impl JEffect {
             .collect()
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per effect kind
     fn to_wire(&self) -> Effect {
         match self.clone() {
             JEffect::Override {
@@ -364,6 +390,14 @@ impl JEffect {
                     KnownUndo::Ack { app, .. } | KnownUndo::Notify { app, .. } => app,
                 },
             },
+            JEffect::Unit {
+                scope,
+                unit,
+                ops,
+                before,
+                after,
+                ..
+            } => unit_actions::bare_wire(scope, unit, ops, before, after),
             JEffect::Quarantine {
                 id,
                 path,
@@ -538,6 +572,26 @@ impl JEffect {
                 review,
                 reversed: !reversed,
             },
+            // The links belong to the call that made them; the other direction reports its own.
+            JEffect::Unit {
+                scope,
+                unit,
+                ops,
+                before,
+                after,
+                reversed,
+                stop_rank,
+                ..
+            } => JEffect::Unit {
+                scope,
+                unit,
+                ops,
+                before: after,
+                after: before,
+                links: Vec::new(),
+                reversed: !reversed,
+                stop_rank,
+            },
         }
     }
 
@@ -580,6 +634,7 @@ impl JEffect {
                 *before = None;
                 *after = None;
             }
+            JEffect::Unit { links, .. } => links.clear(),
             JEffect::AurApproval { before, after, .. } => {
                 *before = None;
                 *after = None;
@@ -643,6 +698,7 @@ impl JEffect {
                 }
                 KnownUndo::Notify { app, .. } => validate_field(app).is_ok(),
             },
+            JEffect::Unit { .. } => unit_actions::is_sane(self),
             JEffect::Quarantine {
                 id, path, sha256, ..
             } => qstore::is_id(id) && is_hex64(sha256) && plain_path(path),
@@ -691,7 +747,7 @@ impl Side {
         }
     }
 
-    fn pick<'a, T>(self, before: &'a T, after: &'a T) -> &'a T {
+    pub(crate) fn pick<'a, T>(self, before: &'a T, after: &'a T) -> &'a T {
         match self {
             Side::Before => before,
             Side::After => after,
@@ -801,6 +857,9 @@ fn validate(action: &Action) -> Result<(), Reason> {
                 })
         }
         Action::DriftAck { key } => validate_field(key).is_ok(),
+        Action::UnitDisable { unit, .. }
+        | Action::UnitMask { unit, .. }
+        | Action::UnitStop { unit, .. } => valid_unit_name(unit),
         Action::QuarantineRestore { id, .. } | Action::QuarantineMove { id } => qstore::is_id(id),
         Action::ScanAllowRevoke { sha256, signature } => {
             is_hex64(sha256) && valid_signature(signature)
@@ -1003,6 +1062,10 @@ pub(crate) fn matches(
             let store = portal.aur().ok_or(Reason::InvalidTarget)?;
             Ok(store.approval(pkgbase).as_ref() == side.pick(before, after).as_deref())
         }
+        JEffect::Unit { .. } => {
+            let units = portal.units().ok_or(Reason::InvalidTarget)?;
+            unit_actions::at_side(units, effect, side)
+        }
         JEffect::Drift {
             key, after_acked, ..
         } => {
@@ -1114,6 +1177,8 @@ fn apply(
             };
             set_acked(roots, key, item, *index, acked)
         }
+        // Unit effects run through `unit_actions`, which orders their calls across effects.
+        JEffect::Unit { .. } => Err(Reason::InvalidTarget),
         JEffect::Quarantine {
             id,
             path,
@@ -1698,6 +1763,10 @@ impl<'a> Planner<'a> {
                     });
                 }
             }
+            // `run` sends unit batches to `unit_actions`; a mixed batch never gets here.
+            Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. } => {
+                return Err(refused(Reason::InvalidTarget));
+            }
         }
         Ok(())
     }
@@ -1797,6 +1866,13 @@ impl<'a> Planner<'a> {
             },
         })
     }
+}
+
+fn is_unit_action(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::UnitDisable { .. } | Action::UnitMask { .. } | Action::UnitStop { .. }
+    )
 }
 
 fn allow_effects(sim: &AllowSim) -> Vec<JEffect> {
@@ -1940,6 +2016,14 @@ pub fn run(
     if actions.len() > MAX_ACTIONS || actions.iter().any(|a| validate(a).is_err()) {
         return ActionResult::failure(ResultStatus::Refused, Reason::InvalidTarget, dry_run);
     }
+    // Unit actions call systemd and need their own order and undo; they never mix with the rest.
+    let unit_actions = actions.iter().filter(|a| is_unit_action(a)).count();
+    if unit_actions > 0 {
+        if unit_actions != actions.len() {
+            return ActionResult::failure(ResultStatus::Refused, Reason::InvalidTarget, dry_run);
+        }
+        return unit_actions::run(actions, dry_run, roots, portal, now);
+    }
     let mut planned = plan(actions, roots, portal, now);
     if let Ok(first) = &planned {
         let probe = Record::new(now, None, actions.to_vec(), first.effects.clone());
@@ -1973,6 +2057,7 @@ pub fn run(
             reason: None,
             warnings: Vec::new(),
             effects: Vec::new(),
+            protected_by: Vec::new(),
         };
     }
     let wire: Vec<Effect> = effects.iter().flat_map(JEffect::wire).collect();
@@ -1988,6 +2073,7 @@ pub fn run(
             reason: None,
             warnings,
             effects: wire,
+            protected_by: Vec::new(),
         };
     }
     if let Err((status, reason)) = journal::commit(roots, portal, &mut record) {
@@ -2001,6 +2087,7 @@ pub fn run(
         reason: None,
         warnings,
         effects: wire,
+        protected_by: Vec::new(),
     }
 }
 

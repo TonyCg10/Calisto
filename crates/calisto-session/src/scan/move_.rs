@@ -127,6 +127,7 @@ impl Quarantiner {
                 body: copy::MORE_DETECTIONS_BODY.to_owned(),
                 app: None,
                 area: Some("quarantine"),
+                keep: None,
             }),
             Verdict::Silent => {}
         }
@@ -139,6 +140,7 @@ fn notice(summary: String, body: String) -> Notice {
         body,
         app: None,
         area: Some("quarantine"),
+        keep: None,
     }
 }
 

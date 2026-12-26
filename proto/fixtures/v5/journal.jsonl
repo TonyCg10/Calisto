@@ -1,0 +1,2 @@
+{"version":5,"request":{"type":"get","area":"journal"}}
+{"version":5,"message":{"type":"snapshot","area":"journal","revision":4,"truncated":false,"items":[{"key":"j-000060","at":"2026-12-25T09:00:00Z","summary":[{"kind":"unit_disable","unit":"system:avahi-daemon.service"},{"kind":"unit_stop","unit":"system:avahi-daemon.service"}],"state":"applied","undoable":true}]}}

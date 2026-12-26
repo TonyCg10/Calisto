@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use calisto_proto::Area;
+use calisto_proto::{Area, Scope, UnitOp, valid_unit_name};
 
 use crate::copy;
 
@@ -18,15 +18,37 @@ pub enum Command {
         new_only: bool,
     },
     CheckConfig,
-    /// `calisto undo ID`; `None` is `undo --all`.
-    Undo(Option<String>),
+    /// `calisto undo ID [--print]`; a `None` target is `undo --all`.
+    Undo {
+        target: Option<String>,
+        print: bool,
+    },
+    /// `calisto services disable|mask|stop UNIT`.
+    Services(ServiceAct),
     Aur(AurCommand),
+    Net(NetCommand),
+    /// `calisto panic`: stop `calistod` and write the kill switch.
+    Panic,
     /// `calisto scan …` other than the bare status, which is `Area(Scans)`.
     Scan(ScanCommand),
     /// `calisto quarantine restore …`; the bare list is `Area(Quarantine)`.
     Quarantine(QuarantineCommand),
     Version,
     Help,
+}
+
+/// One `calisto services disable|mask|stop` request; `now` is false for `stop`.
+// One bool per command-line flag; a state enum would only rename them.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceAct {
+    pub op: UnitOp,
+    pub unit: String,
+    pub scope: Scope,
+    pub now: bool,
+    pub only: bool,
+    pub dry_run: bool,
+    pub yes: bool,
 }
 
 /// What `calisto aur` was asked to do.
@@ -46,6 +68,23 @@ pub enum AurCommand {
         pkgbase: String,
         revoke: bool,
     },
+}
+
+/// What `calisto net` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetCommand {
+    List,
+    /// `dest` is the word as typed: a name, an address or a CIDR; `None` is the whole network.
+    Block {
+        app: String,
+        dest: Option<String>,
+        subdomains: bool,
+    },
+    Unblock(String),
+    Keep,
+    Revert,
+    Resume,
+    Protected,
 }
 
 /// What `calisto scan` was asked to do.
@@ -89,6 +128,12 @@ pub enum ArgsError {
     UnknownFlag(String),
     MissingValue(&'static str),
     UnexpectedArgument(String),
+    /// A unit name that protocol v5 would refuse.
+    InvalidUnit(String),
+    /// `--json` never asks, so it needs `--yes` or `--dry-run`.
+    JsonNeedsYes,
+    /// `stop` already stops: `--now` has no meaning there.
+    NowOnStop,
 }
 
 impl fmt::Display for ArgsError {
@@ -98,6 +143,37 @@ impl fmt::Display for ArgsError {
 }
 
 impl std::error::Error for ArgsError {}
+
+/// The flags only the unit actions and `undo` take, kept until the command is known.
+// One bool per command-line flag; a state enum would only rename them.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Default)]
+struct ActFlags {
+    user: bool,
+    now: bool,
+    only: bool,
+    dry_run: bool,
+    yes: bool,
+    print: bool,
+}
+
+impl ActFlags {
+    /// The first flag that is set and not in `allowed`.
+    fn reject(&self, allowed: &[&str]) -> Result<(), ArgsError> {
+        let set = [
+            ("--user", self.user),
+            ("--now", self.now),
+            ("--only", self.only),
+            ("--dry-run", self.dry_run),
+            ("--yes", self.yes),
+            ("--print", self.print),
+        ];
+        match set.iter().find(|(name, on)| *on && !allowed.contains(name)) {
+            Some((name, _)) => Err(ArgsError::UnexpectedArgument((*name).to_owned())),
+            None => Ok(()),
+        }
+    }
+}
 
 /// The area a word names; `vulns` and `status` are the short forms of two areas.
 fn area_word(word: &str) -> Option<Area> {
@@ -122,6 +198,8 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
     let mut setup_flags: Vec<String> = Vec::new();
     let mut app: Option<String> = None;
     let mut new_only = false;
+    let mut subdomains = false;
+    let mut flags = ActFlags::default();
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -130,6 +208,13 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
             "--new" => new_only = true,
+            "--subdomains" => subdomains = true,
+            "--user" => flags.user = true,
+            "--now" => flags.now = true,
+            "--only" => flags.only = true,
+            "--dry-run" => flags.dry_run = true,
+            "--yes" => flags.yes = true,
+            "--print" => flags.print = true,
             "--app" => app = Some(args.next().ok_or(ArgsError::MissingValue("--app"))?),
             flag if flag.starts_with("--app=") => app = Some(flag["--app=".len()..].to_owned()),
             "--write" | "--remove" | "--revoke" | "--no-allow" => setup_flags.push(arg),
@@ -155,14 +240,46 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
         command_of(&words, &setup_flags)?
     };
     let command = match command {
-        Command::Connections { .. } => Command::Connections { app, new_only },
+        Command::Connections { .. } => {
+            flags.reject(&[])?;
+            Command::Connections { app, new_only }
+        }
+        Command::Net(NetCommand::Block {
+            app: target,
+            dest: Some(dest),
+            ..
+        }) if app.is_none() && !new_only => {
+            flags.reject(&[])?;
+            Command::Net(NetCommand::Block {
+                app: target,
+                dest: Some(dest),
+                subdomains,
+            })
+        }
+        _ if subdomains => return Err(ArgsError::UnexpectedArgument("--subdomains".to_owned())),
         _ if app.is_some() => return Err(ArgsError::UnexpectedArgument("--app".to_owned())),
         _ if new_only => return Err(ArgsError::UnexpectedArgument("--new".to_owned())),
-        Command::Undo(Some(_)) if all => {
+        Command::Undo {
+            target: Some(_), ..
+        } if all => {
             return Err(ArgsError::UnexpectedArgument("--all".to_owned()));
         }
-        Command::Undo(None) if !all => return Err(ArgsError::MissingValue("undo")),
-        other => other,
+        Command::Undo { target: None, .. } if !all => return Err(ArgsError::MissingValue("undo")),
+        Command::Undo { target, .. } => {
+            flags.reject(&["--print"])?;
+            if target.is_none() && flags.print {
+                return Err(ArgsError::UnexpectedArgument("--print".to_owned()));
+            }
+            Command::Undo {
+                target,
+                print: flags.print,
+            }
+        }
+        Command::Services(act) => services_with_flags(act, &flags, json)?,
+        other => {
+            flags.reject(&[])?;
+            other
+        }
     };
     Ok(Args {
         command,
@@ -170,6 +287,31 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
         all,
         config,
     })
+}
+
+/// Applies the unit-action flags to a `services` request.
+fn services_with_flags(
+    mut act: ServiceAct,
+    flags: &ActFlags,
+    json: bool,
+) -> Result<Command, ArgsError> {
+    flags.reject(&["--user", "--now", "--only", "--dry-run", "--yes"])?;
+    if act.op == UnitOp::Stop && flags.now {
+        return Err(ArgsError::NowOnStop);
+    }
+    if json && !(flags.yes || flags.dry_run) {
+        return Err(ArgsError::JsonNeedsYes);
+    }
+    act.scope = if flags.user {
+        Scope::User
+    } else {
+        Scope::System
+    };
+    act.now = flags.now;
+    act.only = flags.only;
+    act.dry_run = flags.dry_run;
+    act.yes = flags.yes;
+    Ok(Command::Services(act))
 }
 
 fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError> {
@@ -234,6 +376,74 @@ fn aur_of(rest: &[String], setup_flags: &[String]) -> Result<Command, ArgsError>
         other => return Err(ArgsError::UnknownCommand(format!("aur {other}"))),
     };
     Ok(Command::Aur(command))
+}
+
+fn net_of(rest: &[String]) -> Result<Command, ArgsError> {
+    let Some((sub, rest)) = rest.split_first() else {
+        return Ok(Command::Net(NetCommand::List));
+    };
+    let stray = |rest: &[String]| rest.first().cloned().map(ArgsError::UnexpectedArgument);
+    let command = match (sub.as_str(), rest) {
+        ("block", []) => return Err(ArgsError::MissingValue("block")),
+        ("block", [app]) => NetCommand::Block {
+            app: app.clone(),
+            dest: None,
+            subdomains: false,
+        },
+        ("block", [app, dest]) => NetCommand::Block {
+            app: app.clone(),
+            dest: Some(dest.clone()),
+            subdomains: false,
+        },
+        ("block", [_, _, extra, ..]) | ("unblock", [_, extra, ..]) => {
+            return Err(ArgsError::UnexpectedArgument(extra.clone()));
+        }
+        ("unblock", []) => return Err(ArgsError::MissingValue("unblock")),
+        ("unblock", [id]) => NetCommand::Unblock(id.clone()),
+        ("keep" | "revert" | "resume" | "protected", _) => {
+            if let Some(e) = stray(rest) {
+                return Err(e);
+            }
+            match sub.as_str() {
+                "keep" => NetCommand::Keep,
+                "revert" => NetCommand::Revert,
+                "resume" => NetCommand::Resume,
+                _ => NetCommand::Protected,
+            }
+        }
+        _ => return Err(ArgsError::UnknownCommand(format!("net {sub}"))),
+    };
+    Ok(Command::Net(command))
+}
+
+/// `services disable|mask|stop UNIT`; the flags are filled in by the caller.
+fn services_of(rest: &[String]) -> Result<Command, ArgsError> {
+    let (verb, rest) = rest
+        .split_first()
+        .ok_or(ArgsError::MissingValue("services"))?;
+    let (op, missing) = match verb.as_str() {
+        "disable" => (UnitOp::Disable, "disable"),
+        "mask" => (UnitOp::Mask, "mask"),
+        "stop" => (UnitOp::Stop, "stop"),
+        other => return Err(ArgsError::UnexpectedArgument(other.to_owned())),
+    };
+    let unit = match rest {
+        [unit] => unit,
+        [] => return Err(ArgsError::MissingValue(missing)),
+        [_, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+    };
+    if !valid_unit_name(unit) {
+        return Err(ArgsError::InvalidUnit(unit.clone()));
+    }
+    Ok(Command::Services(ServiceAct {
+        op,
+        unit: unit.clone(),
+        scope: Scope::System,
+        now: false,
+        only: false,
+        dry_run: false,
+        yes: false,
+    }))
 }
 
 /// The flags a subcommand takes; any other one in `flags` is a stray argument.
@@ -316,12 +526,22 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
     if let Some(flag) = setup_flags.first() {
         return Err(ArgsError::UnexpectedArgument(flag.clone()));
     }
+    if first == "net" {
+        return net_of(rest);
+    }
     if first == "undo" {
+        let undo = |target| Command::Undo {
+            target,
+            print: false,
+        };
         return match rest {
-            [] => Ok(Command::Undo(None)),
-            [id] => Ok(Command::Undo(Some(id.clone()))),
+            [] => Ok(undo(None)),
+            [id] => Ok(undo(Some(id.clone()))),
             [_, extra, ..] => Err(ArgsError::UnexpectedArgument(extra.clone())),
         };
+    }
+    if first == "services" && !rest.is_empty() {
+        return services_of(rest);
     }
     if first == "watch" {
         let mut areas = Vec::new();
@@ -343,6 +563,7 @@ fn command_of(words: &[String], setup_flags: &[String]) -> Result<Command, ArgsE
         },
         "status" | "overview" => Command::Status,
         "check-config" => Command::CheckConfig,
+        "panic" => Command::Panic,
         "version" => Command::Version,
         "help" => Command::Help,
         other => match area_word(other) {
@@ -416,16 +637,118 @@ mod tests {
         );
     }
 
+    fn undo(target: Option<&str>, print: bool) -> Command {
+        Command::Undo {
+            target: target.map(str::to_owned),
+            print,
+        }
+    }
+
+    fn act(line: &str) -> ServiceAct {
+        match parse(line).unwrap().command {
+            Command::Services(act) => act,
+            other => panic!("not a services action: {other:?}"),
+        }
+    }
+
     #[test]
     fn undo_takes_an_id_or_all() {
         assert_eq!(
             parse("undo j-000042").unwrap().command,
-            Command::Undo(Some("j-000042".to_owned()))
+            undo(Some("j-000042"), false)
         );
-        assert_eq!(parse("undo --all").unwrap().command, Command::Undo(None));
+        assert_eq!(parse("undo --all").unwrap().command, undo(None, false));
         assert!(parse("undo").is_err());
         assert!(parse("undo j-000042 --all").is_err());
         assert!(parse("undo a b").is_err());
+    }
+
+    #[test]
+    fn undo_print_needs_an_id() {
+        assert_eq!(
+            parse("undo j-000042 --print").unwrap().command,
+            undo(Some("j-000042"), true)
+        );
+        assert!(parse("undo --all --print").is_err());
+        assert_eq!(
+            parse("undo j-000042 --yes"),
+            Err(ArgsError::UnexpectedArgument("--yes".to_owned()))
+        );
+    }
+
+    #[test]
+    fn unit_actions_parse_with_every_flag() {
+        let all = act("services disable avahi-daemon.service --user --now --only --dry-run --yes");
+        assert_eq!(
+            all,
+            ServiceAct {
+                op: UnitOp::Disable,
+                unit: "avahi-daemon.service".to_owned(),
+                scope: Scope::User,
+                now: true,
+                only: true,
+                dry_run: true,
+                yes: true,
+            }
+        );
+        let bare = act("services mask a.socket");
+        assert_eq!(bare.op, UnitOp::Mask);
+        assert_eq!(bare.scope, Scope::System);
+        assert!(!bare.now && !bare.only && !bare.dry_run && !bare.yes);
+        let stop = act("--user services stop a.timer --yes");
+        assert_eq!(
+            (stop.op, stop.scope, stop.yes),
+            (UnitOp::Stop, Scope::User, true)
+        );
+        assert_eq!(
+            act("services disable x.service --json --yes").unit,
+            "x.service"
+        );
+    }
+
+    #[test]
+    fn unit_actions_are_checked_before_anything() {
+        assert_eq!(
+            parse("services disable avahi"),
+            Err(ArgsError::InvalidUnit("avahi".to_owned()))
+        );
+        assert_eq!(
+            parse("services mask a.service.d"),
+            Err(ArgsError::InvalidUnit("a.service.d".to_owned()))
+        );
+        assert_eq!(
+            parse("services disable a.service --json"),
+            Err(ArgsError::JsonNeedsYes)
+        );
+        assert!(parse("services disable a.service --json --dry-run").is_ok());
+        assert_eq!(
+            parse("services stop a.service --now"),
+            Err(ArgsError::NowOnStop)
+        );
+        assert_eq!(
+            parse("services disable"),
+            Err(ArgsError::MissingValue("disable"))
+        );
+        assert_eq!(
+            parse("services restart a.service"),
+            Err(ArgsError::UnexpectedArgument("restart".to_owned()))
+        );
+        assert_eq!(
+            parse("services disable a.service b.service"),
+            Err(ArgsError::UnexpectedArgument("b.service".to_owned()))
+        );
+        assert_eq!(
+            parse("services --now"),
+            Err(ArgsError::UnexpectedArgument("--now".to_owned()))
+        );
+        assert_eq!(
+            parse("drift --yes"),
+            Err(ArgsError::UnexpectedArgument("--yes".to_owned()))
+        );
+        assert_eq!(
+            parse("services").unwrap().command,
+            Command::Area(Area::Services)
+        );
     }
 
     #[test]
@@ -626,6 +949,42 @@ mod tests {
             parse("--app x"),
             Err(ArgsError::UnexpectedArgument("--app".to_owned()))
         );
+    }
+
+    #[test]
+    fn net_commands_parse() {
+        let net = |line: &str| parse(line).map(|a| a.command);
+        assert_eq!(net("net"), Ok(Command::Net(NetCommand::List)));
+        assert_eq!(
+            net("net block Floorp mozilla.com --subdomains"),
+            Ok(Command::Net(NetCommand::Block {
+                app: "Floorp".to_owned(),
+                dest: Some("mozilla.com".to_owned()),
+                subdomains: true
+            }))
+        );
+        assert_eq!(
+            net("net block Floorp"),
+            Ok(Command::Net(NetCommand::Block {
+                app: "Floorp".to_owned(),
+                dest: None,
+                subdomains: false
+            }))
+        );
+        assert_eq!(
+            net("net unblock n2"),
+            Ok(Command::Net(NetCommand::Unblock("n2".to_owned())))
+        );
+        assert_eq!(
+            net("net protected"),
+            Ok(Command::Net(NetCommand::Protected))
+        );
+        assert_eq!(net("panic"), Ok(Command::Panic));
+        assert!(parse("net block").is_err());
+        assert!(parse("net block Floorp --subdomains").is_err());
+        assert!(parse("net keep now").is_err());
+        assert!(parse("net frob").is_err());
+        assert!(parse("status --subdomains").is_err());
     }
 
     #[test]

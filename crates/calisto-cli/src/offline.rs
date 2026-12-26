@@ -96,7 +96,7 @@ pub fn read_area(area: Area) -> Result<Vec<Value>, String> {
         // Served by calistod through calisto-session; not read in this process, and without the
         // session nothing says whether calistod runs.
         // `calisto aur pending` reads the pending directory itself.
-        Area::Connections | Area::Destinations | Area::AurPending => {
+        Area::Connections | Area::Destinations | Area::NetRules | Area::AurPending => {
             Err(crate::views::REASON_SESSION_DOWN.to_owned())
         }
     }
@@ -135,6 +135,7 @@ pub fn status(now: SystemTime) -> (OverviewItem, Hello, StatusParts) {
         listeners: decode(items_of(Area::Listeners)),
         drift: decode(items_of(Area::Drift)),
         reviews: decode(items_of(Area::Reviews)),
+        net_rules: None,
         engine: None,
     };
     let hello = Hello {

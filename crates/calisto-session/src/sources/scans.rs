@@ -1,4 +1,4 @@
-//! The `scans` area (protocol v5): the antivirus engine's state, the watched folders, the job in flight and the scan history.
+//! The `scans` area (protocol v7): the antivirus engine's state, the watched folders, the job in flight and the scan history.
 
 use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
@@ -51,6 +51,7 @@ impl LateNotice for BusLate {
             body: copy::LATE_BODY.to_owned(),
             app: None,
             area: None,
+            keep: None,
         });
     }
 }

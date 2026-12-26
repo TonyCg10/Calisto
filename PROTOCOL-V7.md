@@ -1,24 +1,22 @@
-# Calisto local protocol v5
+# Calisto local protocol v7
 
-**Status: draft.** Version 5 extends [PROTOCOL-V4.md](PROTOCOL-V4.md) (the AUR window approval: area `aur_pending`,
-actions `aur_approve` and `aur_reject`) and repeats none of it, nor of [PROTOCOL-V3.md](PROTOCOL-V3.md): transport,
-envelope, state messages, errors, actions and the v1 to v4 areas are as there. A service that speaks 5 also
-answers 1 to 4 unchanged; `PROTOCOL.md`, `PROTOCOL-V2.md`, `PROTOCOL-V3.md`, `PROTOCOL-V4.md` and
-`proto/fixtures/v1/` to `v4/` do not change a byte. This file freezes when the author freezes it.
+**Status: draft.** Version 7 extends [PROTOCOL-V6.md](PROTOCOL-V6.md) and repeats none of it: transport,
+envelope, state messages, errors, actions and the v1 to v6 areas are as there. A service that speaks 7 also
+answers 1 to 6 unchanged; the earlier documents and `proto/fixtures/v1/` to `v6/` do not change a byte. This file
+freezes when the author freezes it.
 
-Added by v5 (F8, antivirus): areas `scans` and `quarantine`; requests `scan` and `scan_stop`; actions
+Added by v7 (F8, antivirus): areas `scans` and `quarantine`; requests `scan` and `scan_stop`; actions
 `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove`; reason `busy`;
 effect targets `quarantine`, `scan_allow`, `scan_path`; `overview.antivirus`; `unwatched` and `dropped` on the engine item.
 
 ## 1. Negotiation
 
-- A client sends `"version":5` on every request. `hello.supported_versions` of `calisto-session` is `[1,2,3,4,5]`.
-  `calistod` is unchanged (`[3]`).
-- A peer at 1 to 4 never sees a v5 addition: its `hello` lists no v5 area and no v5 action kind; `get` or
-  `subscribe` on `scans` or `quarantine`, `scan`, `scan_stop` and the five v5 kinds are `invalid_request`. Its
-  `overview` has no `antivirus` field. One exception, as with v4's kinds before it: the `journal` area is not
-  filtered, so a v2 to v4 peer can see a record whose `summary` kind is a v5 kind (an automatic quarantine writes
-  one) and an `undo` of it returns `quarantine` effects. Clients ignore unknown kinds and effects.
+- A client sends `"version":7` on every request. `hello.supported_versions` of `calisto-session` is
+  `[1,2,3,4,5,6,7]`. `calistod` is unchanged (`[6]`).
+- A peer at 1 to 6 never sees a v7 addition: its `hello` lists no v7 area and no v7 action kind; `get` or
+  `subscribe` on `scans` or `quarantine`, `scan`, `scan_stop` and the five v7 kinds are `invalid_request`. Its
+  `overview` has no `antivirus` field, and its `journal` leaves out the records with a v7 kind (an automatic
+  quarantine writes one), as a peer below 5 gets no unit records.
 
 | Addition | Shape |
 |---|---|
@@ -29,7 +27,7 @@ effect targets `quarantine`, `scan_allow`, `scan_path`; `overview.antivirus`; `u
 | `result` | Reason `busy`; effect targets `quarantine`, `scan_allow`, `scan_path` (section 5) |
 | `overview` | `antivirus`: `{"state":"idle","quarantined":n,"old":bool,"late":bool}`, `null` when not ready |
 
-`hello` at v5 lists the areas and action kinds of v4 (`aur_pending`, `aur_approve`, `aur_reject`) and the two areas and five kinds above.
+`hello` at v7 lists the areas and action kinds of v6 and the two areas and five kinds above.
 
 ## 2. Area `scans`
 
@@ -81,9 +79,9 @@ Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are his
 ## 4. Requests
 
 ```json
-{"version":5,"request":{"type":"scan","what":"quick"}}
-{"version":5,"request":{"type":"scan","what":"path","path":"/home/u/Downloads/archive.zip"}}
-{"version":5,"request":{"type":"scan_stop"}}
+{"version":7,"request":{"type":"scan","what":"quick"}}
+{"version":7,"request":{"type":"scan","what":"path","path":"/home/u/Downloads/archive.zip"}}
+{"version":7,"request":{"type":"scan_stop"}}
 ```
 
 - `scan` answers `result`: `applied` (queued) or `refused` with `busy` (a job runs or is queued), `disabled` or
@@ -91,7 +89,7 @@ Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are his
 - `what` is `quick`, `daily` or `path`. `path` is required with `path` and refused with the others; it is 1 to
   4096 bytes with no NUL. Any other combination is `invalid_request`.
 - `scan_stop` stops the running job; it answers `result` `applied` (also when none runs) and has no fields.
-- Both are `invalid_request` below v5.
+- Both are `invalid_request` below v7.
 
 ## 5. Actions and results
 
@@ -116,6 +114,6 @@ An `id` that is not `q-` and six digits, or any bound broken, is `invalid_reques
 
 ## 6. Fixtures
 
-`proto/fixtures/v5/` holds `hello`, `scans`, `quarantine`, `scan`, `act`, `overview` and `errors`, one JSON
+`proto/fixtures/v7/` holds `hello`, `scans`, `quarantine`, `scan`, `act`, `overview` and `errors`, one JSON
 message or request per line, in the same format as earlier fixtures. Tests parse every line and serialise it
 back to the same value.

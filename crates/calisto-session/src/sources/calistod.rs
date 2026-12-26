@@ -1,4 +1,4 @@
-//! Client of calistod's v3 socket: one subscription to `destinations` and `listeners`, reconnecting with backoff.
+//! Client of calistod's socket: one subscription to `destinations`, `listeners` and `net_rules`, reconnecting with backoff.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calisto_proto::{
-    Area, Change, DestinationItem, ErrorCode, ListenerItem, MAX_MESSAGE_BYTES, Message, Request,
-    RequestEnvelope, decode_message, encode_request,
+    Area, Change, DestinationItem, ErrorCode, ListenerItem, MAX_MESSAGE_BYTES, Message,
+    NetRulesEntry, Request, RequestEnvelope, decode_message, encode_request,
 };
 use serde_json::Value;
 
@@ -65,6 +65,11 @@ pub(crate) struct View {
     pub(crate) generation: u64,
     pub(crate) destinations: Feed<DestinationItem>,
     pub(crate) listeners: Feed<ListenerItem>,
+    /// Protocol v6; down on its own when calistod lacks `CAP_NET_ADMIN`.
+    pub(crate) net_rules: Feed<NetRulesEntry>,
+    /// `net_rules`' detail in calistod's `hello` (`paused`, `bad_file`): no item carries it, so the
+    /// client asks at connect and whenever the pending item comes or goes, the only moments it changes.
+    pub(crate) net_detail: Option<String>,
 }
 
 pub(crate) struct Link {
@@ -84,6 +89,8 @@ impl Link {
                 generation: 0,
                 destinations: Feed::Down(CONNECTING.to_owned()),
                 listeners: Feed::Down(CONNECTING.to_owned()),
+                net_rules: Feed::Down(CONNECTING.to_owned()),
+                net_detail: None,
             }),
             changed: Condvar::new(),
             started: AtomicBool::new(false),
@@ -109,9 +116,20 @@ impl Link {
 
     fn update(&self, change: impl FnOnce(&mut View)) {
         let mut view = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = (view.destinations.clone(), view.listeners.clone());
+        let before = (
+            view.destinations.clone(),
+            view.listeners.clone(),
+            view.net_rules.clone(),
+            view.net_detail.clone(),
+        );
         change(&mut view);
-        if (&view.destinations, &view.listeners) != (&before.0, &before.1) {
+        if (
+            &view.destinations,
+            &view.listeners,
+            &view.net_rules,
+            &view.net_detail,
+        ) != (&before.0, &before.1, &before.2, &before.3)
+        {
             view.generation += 1;
             self.changed.notify_all();
         }
@@ -146,6 +164,8 @@ impl Link {
             // Whatever ended the session, nothing is served now.
             self.update(|view| {
                 view.destinations = Feed::Down(reason.clone());
+                view.net_rules = Feed::Down(reason.clone());
+                view.net_detail = None;
                 view.listeners = Feed::Down(reason);
             });
             let until = Instant::now() + delay;
@@ -166,9 +186,9 @@ impl Link {
             Err(_) => return Ended::Reason(NOT_RUNNING.to_owned()),
         };
         let request = encode_request(&RequestEnvelope {
-            version: 3,
+            version: 6,
             request: Request::Subscribe {
-                areas: vec![Area::Destinations, Area::Listeners],
+                areas: vec![Area::Destinations, Area::Listeners, Area::NetRules],
                 app: None,
             },
         });
@@ -178,6 +198,9 @@ impl Link {
             return Ended::Reason(NOT_RUNNING.to_owned());
         }
         let mut mirror = Mirror::default();
+        let mut pending = None;
+        // When a hello for the detail is owed, and when the last one failed (retried 5 s later).
+        let (mut detail_due, mut detail_tried): (bool, Option<Instant>) = (false, None);
         let mut reader = BufReader::new(&stream);
         let mut line = Vec::new();
         loop {
@@ -192,6 +215,15 @@ impl Link {
                     if let Some(reason) = self.publish(&mirror, outcome) {
                         return Ended::Reason(reason);
                     }
+                    // After the items are out: the hello takes a connection of its own.
+                    let heard =
+                        mirror.net_rules.revision.is_some() && mirror.net_rules.down.is_none();
+                    let now_pending = mirror.net_rules.items.contains_key("pending");
+                    if heard && pending != Some(now_pending) {
+                        pending = Some(now_pending);
+                        detail_due = true;
+                        detail_tried = None;
+                    }
                 }
                 Ok(_) => {}
                 Err(e)
@@ -203,9 +235,43 @@ impl Link {
                     ) => {}
                 Err(_) => return Ended::Reason(NOT_RUNNING.to_owned()),
             }
+            if detail_due && detail_tried.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
+                match self.net_detail() {
+                    Ok(detail) => {
+                        detail_due = false;
+                        self.update(|view| view.net_detail = detail);
+                    }
+                    Err(_) => detail_tried = Some(Instant::now()),
+                }
+            }
             if line.len() > MAX_MESSAGE_BYTES + 4096 {
                 return Ended::Reason("calistod sent a message past the bound".to_owned());
             }
+        }
+    }
+
+    /// `net_rules`' detail from a `hello` on a connection of its own (`Ok(None)`: calistod gives none).
+    fn net_detail(&self) -> io::Result<Option<String>> {
+        let stream = UnixStream::connect(&self.path)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let request = encode_request(&RequestEnvelope {
+            version: 6,
+            request: Request::Hello,
+        });
+        (&stream).write_all(&request)?;
+        let mut line = Vec::new();
+        BufReader::new(io::Read::take(
+            &stream,
+            u64::try_from(MAX_MESSAGE_BYTES).unwrap_or(0),
+        ))
+        .read_until(b'\n', &mut line)?;
+        match decode_message(&line) {
+            Ok((_, Message::Hello(hello))) => Ok(hello
+                .areas
+                .get(&Area::NetRules)
+                .and_then(|status| status.detail.clone())),
+            _ => Err(io::Error::other("calistod gave no hello")),
         }
     }
 
@@ -217,6 +283,7 @@ impl Link {
                 self.update(|view| {
                     view.destinations = mirror.destinations.feed(parse_items);
                     view.listeners = mirror.listeners.feed(parse_items);
+                    view.net_rules = mirror.net_rules.feed(parse_items);
                 });
                 None
             }
@@ -313,6 +380,7 @@ impl AreaMirror {
 struct Mirror {
     destinations: AreaMirror,
     listeners: AreaMirror,
+    net_rules: AreaMirror,
 }
 
 impl Mirror {
@@ -320,6 +388,7 @@ impl Mirror {
         match area {
             Area::Destinations => Some(&mut self.destinations),
             Area::Listeners => Some(&mut self.listeners),
+            Area::NetRules => Some(&mut self.net_rules),
             _ => None,
         }
     }
@@ -358,7 +427,9 @@ impl Mirror {
                 ErrorCode::Unauthorized => REFUSED.to_owned(),
                 _ => calisto_proto::bound_text(&error.message),
             }),
-            Message::Hello(_) | Message::Result(_) => return Applied::Nothing,
+            Message::Hello(_) | Message::Result(_) | Message::NetResult { .. } => {
+                return Applied::Nothing;
+            }
         };
         match result {
             Ok(()) => Applied::Changed,
@@ -439,6 +510,7 @@ pub(crate) mod fake {
             unit: None,
             exe: exe.map(str::to_owned),
             exe_exact: true,
+            blocked: None,
         })
         .unwrap_or_default();
         if let Some(object) = item.as_object_mut() {

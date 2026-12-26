@@ -1,0 +1,3 @@
+table inet calisto { # progname nft
+	flags owner
+}

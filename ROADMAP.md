@@ -223,6 +223,11 @@ and rolls back without ever executing its own extractor.
 
 ## F6: First actions on services and permissions (0.6)
 
+**Status:** Calisto's part (delivery E1, protocol v5, `calisto services disable|mask|stop`) built on branch
+`f6-unit-actions`, not merged. Design, plan and evidence: `docs/superpowers/specs/2026-12-24-f6-unit-actions-design.md`,
+`docs/superpowers/plans/2026-12-24-f6-calisto-0.6.md`, `docs/evidence/2026-12-f6.md`. Barita's actions (E2) are a
+delivery of the Celestina repository, after E1 is on `main`. Acknowledging drift items shipped in F3 (`drift_ack`).
+
 ### Outcome
 
 From the security view the author disables, masks or stops a unit, sees what
@@ -232,7 +237,6 @@ depends on it first, and undoes it.
 
 - Unit actions through systemd with interactive authorisation, the dry run
   that lists dependents, the protected list as tested code.
-- Acknowledging drift items.
 
 ### Out
 
@@ -253,7 +257,8 @@ the block cannot leave them without a network.
 ### In
 
 - The table `inet calisto`, rules by cgroup and destination, the 60-second
-  confirmation with automatic revert, deletion on stop.
+  confirmation with automatic revert, deletion when `calistod` exits (the
+  table's owner flag).
 - `org.calisto.network.modify`, mode `enforce`, the rule editor in Barita,
   `calisto net`.
 - Tests in a network namespace or a virtual machine only.
@@ -270,10 +275,16 @@ the block cannot leave them without a network.
   rules are untouched before and after.
 - The security review runs three rounds.
 
+### Status
+
+Calisto 0.7 is built (`docs/evidence/2026-12-f7.md`): rules in `calistod`,
+protocol version 6, `calisto net` and `calisto panic`. Barita's «Bloqueos»
+(Celestina) follows. Not yet tried on the author's machine.
+
 ## F8: Antivirus (0.8)
 
 **Status:** Calisto's part built on branch `f8-antivirus` (`docs/evidence/2026-12-f8.md`), not merged; protocol
-version 5 (extends the v4 AUR window approval of main b446abf; F6 is expected to merge first as v5 and F8 then as v6, fixed at merge). Barita's pages are delivery E2 in Celestina.
+version 7, `calisto scan` and `calisto quarantine`. Barita's pages are delivery E2 in Celestina.
 
 ### Outcome
 

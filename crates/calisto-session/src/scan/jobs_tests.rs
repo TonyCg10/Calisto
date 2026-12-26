@@ -840,7 +840,7 @@ fn scan_result(
     service: &crate::Service,
     request: calisto_proto::Request,
 ) -> calisto_proto::ActionResult {
-    match crate::testutil::ask_at(service, 5, request) {
+    match crate::testutil::ask_at(service, calisto_proto::LATEST_VERSION, request) {
         calisto_proto::Message::Result(result) => result,
         other => panic!("a result, got {other:?}"),
     }
@@ -887,7 +887,7 @@ fn the_socket_routes_scan_requests_to_the_jobs() {
     // The area carries the engine item and the history the stop left.
     let calisto_proto::Message::Snapshot { items, .. } = crate::testutil::ask_at(
         &service,
-        5,
+        calisto_proto::LATEST_VERSION,
         Request::Get {
             area: calisto_proto::Area::Scans,
             app: None,

@@ -76,6 +76,7 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
             connections::Env::system(),
         )),
         Box::new(connections::DestinationsSource),
+        Box::new(connections::NetRulesSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
         Box::new(aur_pending::AurPendingSource::new(state.as_deref())),

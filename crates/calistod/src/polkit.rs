@@ -1,4 +1,5 @@
-//! Authorisation of a socket peer through polkit's `CheckAuthorization`, with a pidfd subject and no interaction.
+//! Authorisation of a socket peer through polkit's `CheckAuthorization`, with a pidfd subject: reads without
+//! interaction, network changes with the password dialog (`org.calisto.network.modify`, F7).
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
@@ -12,17 +13,22 @@ use crate::log;
 use zbus::zvariant::{Fd, Value};
 
 pub const ACTION_ID: &str = "org.calisto.read";
+pub const MODIFY: &str = "org.calisto.network.modify";
 /// A slow polkit is a refusal, not a wait.
 pub const DEADLINE: Duration = Duration::from_secs(2);
+/// The person types a password for a network change: polkit may take this long.
+pub const INTERACTIVE_DEADLINE: Duration = Duration::from_secs(120);
 
-/// Who connected: the uid from `SO_PEERCRED`, a handle on the process from `SO_PEERPIDFD`.
+/// Who connected: uid and pid from `SO_PEERCRED`, a handle on the process from `SO_PEERPIDFD`.
 pub struct Peer {
     pub uid: u32,
+    pub pid: i32,
     pub pidfd: OwnedFd,
 }
 
 pub trait Authority: Send + Sync {
-    fn allowed(&self, peer: &Peer) -> bool;
+    /// Whether the peer may do `action`; [`MODIFY`] lets polkit ask for the password.
+    fn allowed(&self, peer: &Peer, action: &str) -> bool;
 }
 
 /// The system bus connection, made on the first check and reused.
@@ -40,7 +46,12 @@ impl PolkitAuthority {
     }
 }
 
-fn check(connection: &Connection, peer: &Peer, action: &str) -> zbus::Result<bool> {
+fn check(
+    connection: &Connection,
+    peer: &Peer,
+    action: &str,
+    interactive: bool,
+) -> zbus::Result<bool> {
     let mut subject: HashMap<&str, Value<'_>> = HashMap::new();
     subject.insert("pidfd", Value::Fd(Fd::from(&peer.pidfd)));
     // polkit reads the uid as an int32.
@@ -51,8 +62,14 @@ fn check(connection: &Connection, peer: &Peer, action: &str) -> zbus::Result<boo
         "/org/freedesktop/PolicyKit1/Authority",
         Some("org.freedesktop.PolicyKit1.Authority"),
         "CheckAuthorization",
-        // flags 0: AllowUserInteraction is not set.
-        &(("unix-process", subject), action, details, 0u32, ""),
+        // flags 1 is AllowUserInteraction: only a network change asks for the password.
+        &(
+            ("unix-process", subject),
+            action,
+            details,
+            u32::from(interactive),
+            "",
+        ),
     )?;
     let (authorized, _challenge, _details): (bool, bool, HashMap<String, String>) =
         reply.body().deserialize()?;
@@ -60,20 +77,23 @@ fn check(connection: &Connection, peer: &Peer, action: &str) -> zbus::Result<boo
 }
 
 impl Authority for PolkitAuthority {
-    fn allowed(&self, peer: &Peer) -> bool {
+    fn allowed(&self, peer: &Peer, action: &str) -> bool {
         let Ok(pidfd) = peer.pidfd.try_clone() else {
             return false;
         };
         let owned = Peer {
             uid: peer.uid,
+            pid: peer.pid,
             pidfd,
         };
+        let interactive = action == MODIFY;
+        let action = action.to_owned();
         let connection = self.connection.clone();
         let (tx, rx) = mpsc::channel();
         let spawned = thread::Builder::new()
             .name("calistod-polkit".to_owned())
             .spawn(move || {
-                let answer = check(&connection, &owned, ACTION_ID).unwrap_or_else(|e| {
+                let answer = check(&connection, &owned, &action, interactive).unwrap_or_else(|e| {
                     log::warn(&format!("polkit CheckAuthorization failed: {e}"));
                     false
                 });
@@ -82,21 +102,29 @@ impl Authority for PolkitAuthority {
         if spawned.is_err() {
             return false;
         }
-        rx.recv_timeout(DEADLINE).unwrap_or_else(|_| {
+        let deadline = if interactive {
+            INTERACTIVE_DEADLINE
+        } else {
+            DEADLINE
+        };
+        rx.recv_timeout(deadline).unwrap_or_else(|_| {
             log::warn("polkit did not answer within the deadline");
             false
         })
     }
 }
 
-/// Answers from a fixed rule; the tests' stand-in for polkit.
 #[cfg(test)]
-pub struct FakeAuthority(pub Box<dyn Fn(u32) -> bool + Send + Sync>);
+pub type Decide = Box<dyn Fn(u32, &str) -> bool + Send + Sync>;
+
+/// Answers from a fixed rule of uid and action; the tests' stand-in for polkit.
+#[cfg(test)]
+pub struct FakeAuthority(pub Decide);
 
 #[cfg(test)]
 impl Authority for FakeAuthority {
-    fn allowed(&self, peer: &Peer) -> bool {
-        (self.0)(peer.uid)
+    fn allowed(&self, peer: &Peer, action: &str) -> bool {
+        (self.0)(peer.uid, action)
     }
 }
 
@@ -118,6 +146,7 @@ mod probe {
         .unwrap();
         let peer = Peer {
             uid: rustix::process::getuid().as_raw(),
+            pid: rustix::process::getpid().as_raw_nonzero().get(),
             pidfd,
         };
         let connection = Connection::system().unwrap();
@@ -125,6 +154,7 @@ mod probe {
             &connection,
             &peer,
             "org.freedesktop.NetworkManager.network-control",
+            false,
         );
         println!("polkit answered: {answer:?}");
         assert!(answer.is_ok());

@@ -294,9 +294,9 @@ speak its newest.
 | F3 | Actions: `act` with `dry_run`, `undo`, area `journal`. First action kinds: edit and reset a Flatpak override, set or delete a portal permission, acknowledge a drift item |
 | F4 | Version 3 ([PROTOCOL-V3.md](PROTOCOL-V3.md)): areas `connections` and `destinations`, an `app` filter on `get` and `subscribe`, actions `connection_notify` and `destination_ack`, `listeners` with `full` attribution while `calistod` answers |
 | F5 | Areas `profiles` and `appimages`; actions to create and edit a profile and to install, update and roll back an AppImage |
-| F6 | Actions on units: disable, mask, stop, with the dependent units in the dry run |
-| F7 | Network rules on the system socket, with the confirmation window; mode `enforce` |
-| F8 | Version 5 ([PROTOCOL-V5.md](PROTOCOL-V5.md), extends the v4 AUR window approval): areas `scans` and `quarantine`, requests `scan` and `scan_stop`, actions `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove`, `overview.antivirus`. The number is fixed at merge |
+| F6 | Version 5 ([PROTOCOL-V5.md](PROTOCOL-V5.md)): actions `unit_disable`, `unit_mask`, `unit_stop` with the dependent units in the dry run, reason `protected`, `services` items with `protected_by` and `triggered_by` |
+| F7 | Version 6 ([PROTOCOL-V6.md](PROTOCOL-V6.md)): area `net_rules`, requests `net_rule_add`, `net_rule_remove`, `net_keep`, `net_revert`, `net_resume`, reply `net_result`, error `refused` with a reason; mode `enforce` |
+| F8 | Version 7 ([PROTOCOL-V7.md](PROTOCOL-V7.md)): areas `scans` and `quarantine`, requests `scan` and `scan_stop`, actions `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove`, `overview.antivirus` |
 
 An action's result will carry one status, in the vocabulary Celestina and
 Melibea already use: `applied`, `already`, `refused` (Calisto did not try),

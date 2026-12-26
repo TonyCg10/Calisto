@@ -12,6 +12,8 @@ pub enum Mode {
     Observe,
     /// Protocol v2: actions are served.
     Manage,
+    /// Protocol v6, `calistod`: the table `inet calisto` is up and enforces rules.
+    Enforce,
     Disabled,
 }
 

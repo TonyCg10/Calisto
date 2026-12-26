@@ -18,9 +18,10 @@ serde_json.workspace = true
 serde.workspace = true
 # rustix: process-group signals for children and getuid, without unsafe.
 rustix.workspace = true
-
-# zbus: the portal permission store and its Changed signal, blocking API on the session bus.
+# zbus: the portal permission store and systemd's managers, blocking API on the session and system buses.
 zbus.workspace = true
+# nix: SO_PEERCRED of the socket peer (who asked for an action or a net change), read without unsafe; the workspace entry already has the `socket` feature.
+nix.workspace = true
 
 [dev-dependencies]
 # p2p: the permission store tests serve a fake store on a private peer connection, never on a bus.

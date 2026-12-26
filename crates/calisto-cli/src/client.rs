@@ -41,19 +41,50 @@ fn connect(socket: &Path) -> Result<UnixStream, ClientError> {
     })
 }
 
-/// Version 1 unless an area needs version 2. `hello` asks at the newest version: a version-1
+/// Version 1 unless an area needs more. `hello` asks at the newest version: a version-1
 /// answer always says `observe`, whatever the service does.
 fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
-        Request::Hello => return LATEST_VERSION,
+        // Services gained unit fields in version 5, connections and destinations their block marks
+        // in version 6: older versions strip them.
+        Request::Hello
+        | Request::Get {
+            area: Area::Services | Area::Connections | Area::Destinations,
+            ..
+        }
+        | Request::NetRuleAdd { .. }
+        | Request::NetRuleRemove { .. }
+        | Request::NetKeep { .. }
+        | Request::NetRevert { .. }
+        | Request::NetResume => return LATEST_VERSION,
         Request::Get { area, .. } => std::slice::from_ref(area),
-        Request::Subscribe { areas, .. } => areas,
+        Request::Subscribe { areas, .. } => {
+            // These items gained fields in versions 4 to 6.
+            if areas.iter().any(|a| {
+                matches!(
+                    a,
+                    Area::Journal | Area::Services | Area::Connections | Area::Destinations
+                )
+            }) {
+                return LATEST_VERSION;
+            }
+            areas
+        }
         _ => &[],
     };
+    floor_of(areas)
+}
+
+/// The version the areas need at least; the one asked when the service does not know the newest.
+fn floor_of(areas: &[Area]) -> u32 {
     areas
         .iter()
         .map(|area| area.min_version())
         .fold(PROTOCOL_VERSION, u32::max)
+}
+
+fn is_too_new(line: &[u8]) -> bool {
+    matches!(decode(line), Ok(Message::Error(e)) if e.code == ErrorCode::IncompatibleVersion)
 }
 
 fn send_at(stream: &mut UnixStream, request: &Request, version: u32) -> Result<(), ClientError> {
@@ -62,10 +93,6 @@ fn send_at(stream: &mut UnixStream, request: &Request, version: u32) -> Result<(
         request: request.clone(),
     });
     stream.write_all(&line).map_err(ClientError::Io)
-}
-
-fn send(stream: &mut UnixStream, request: &Request) -> Result<(), ClientError> {
-    send_at(stream, request, version_of(request))
 }
 
 /// One message line, newline included, or `Closed` at end of stream.
@@ -111,12 +138,14 @@ pub fn request_line(socket: &Path, request: &Request) -> Result<Vec<u8>, ClientE
     };
     let version = version_of(request);
     let line = ask(version)?;
-    // A service older than this command line knows only version 1: ask again as it expects.
-    let too_new = version > PROTOCOL_VERSION
-        && matches!(request, Request::Hello)
-        && matches!(decode(&line), Ok(Message::Error(e)) if e.code == ErrorCode::IncompatibleVersion);
-    if too_new {
-        ask(PROTOCOL_VERSION)
+    // A service older than this command line: ask again at the version the request needs at least.
+    let floor = match request {
+        Request::Hello => PROTOCOL_VERSION,
+        Request::Get { area, .. } => area.min_version(),
+        _ => version,
+    };
+    if version > floor && is_too_new(&line) {
+        ask(floor)
     } else {
         Ok(line)
     }
@@ -143,6 +172,38 @@ pub fn request(socket: &Path, request: &Request) -> Result<Message, ClientError>
     decode(&request_line(socket, request)?)
 }
 
+/// A password prompt (polkit, up to 120 s inside `calistod`) sits behind a net request.
+const NET_REPLY_TIMEOUT: Duration = Duration::from_secs(130);
+
+/// One connection that carries several net requests: the session lets only the connection that
+/// got a change id keep or revert it (B14).
+pub struct NetConn {
+    reader: BufReader<UnixStream>,
+}
+
+impl NetConn {
+    /// # Errors
+    /// `NotRunning` when nothing listens; otherwise I/O.
+    pub fn open(socket: &Path) -> Result<NetConn, ClientError> {
+        let stream = connect(socket)?;
+        stream
+            .set_read_timeout(Some(NET_REPLY_TIMEOUT))
+            .map_err(ClientError::Io)?;
+        Ok(NetConn {
+            reader: BufReader::new(stream),
+        })
+    }
+
+    /// One net request and its decoded reply; an `error` message is returned, not raised.
+    ///
+    /// # Errors
+    /// I/O, framing, or a service that closed the connection.
+    pub fn ask(&mut self, request: &Request) -> Result<Message, ClientError> {
+        send_at(self.reader.get_mut(), request, version_of(request))?;
+        decode(&read_line(&mut self.reader)?)
+    }
+}
+
 /// Subscribes and hands each message line, as it arrived, to `on` until it returns false.
 ///
 /// # Errors
@@ -152,15 +213,26 @@ pub fn subscribe_lines(
     areas: &[Area],
     on: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<(), ClientError> {
-    let mut stream = connect(socket)?;
-    send(
-        &mut stream,
-        &Request::Subscribe {
-            areas: areas.to_vec(),
-            app: None,
-        },
-    )?;
-    let mut reader = BufReader::new(stream);
+    let request = Request::Subscribe {
+        areas: areas.to_vec(),
+        app: None,
+    };
+    let open = |version: u32| {
+        let mut stream = connect(socket)?;
+        send_at(&mut stream, &request, version)?;
+        let mut reader = BufReader::new(stream);
+        let first = read_line(&mut reader)?;
+        Ok::<_, ClientError>((reader, first))
+    };
+    let version = version_of(&request);
+    let (mut reader, mut line) = open(version)?;
+    // A service that does not know the newest version is asked again as the areas need.
+    if version > floor_of(areas) && is_too_new(&line) {
+        (reader, line) = open(floor_of(areas))?;
+    }
+    if !on(&line) {
+        return Ok(());
+    }
     loop {
         if !on(&read_line(&mut reader)?) {
             return Ok(());
@@ -254,7 +326,10 @@ mod tests {
             panic!("not a hello")
         };
         assert_eq!(hello.calisto_version, "0.2.0");
-        assert_eq!(old_service.join().unwrap(), [5, 1]);
+        assert_eq!(
+            old_service.join().unwrap(),
+            [u64::from(calisto_proto::LATEST_VERSION), 1]
+        );
     }
 
     #[test]
@@ -273,7 +348,7 @@ mod tests {
         let Message::Hello(hello) = request(&socket, &Request::Hello).unwrap() else {
             panic!("not a hello")
         };
-        assert_eq!(hello.areas.len(), 15);
+        assert_eq!(hello.areas.len(), Area::ALL.len());
         assert_eq!(hello.mode, calisto_proto::Mode::Observe);
         let Message::Error(error) = request(
             &socket,
@@ -318,5 +393,95 @@ mod tests {
         assert!(
             matches!(&seen[2], Message::Unavailable { area: Area::Sensors, reason, .. } if reason == "later")
         );
+    }
+
+    #[test]
+    fn a_subscription_with_the_journal_or_services_asks_for_the_latest_version() {
+        let subscribe = |areas: &[Area]| Request::Subscribe {
+            areas: areas.to_vec(),
+            app: None,
+        };
+        assert_eq!(version_of(&subscribe(&[Area::Journal])), LATEST_VERSION);
+        assert_eq!(
+            version_of(&subscribe(&[Area::Sensors, Area::Services])),
+            LATEST_VERSION
+        );
+        assert_eq!(version_of(&subscribe(&[Area::Sensors])), PROTOCOL_VERSION);
+        assert_eq!(version_of(&subscribe(&[Area::Flatpak])), 2);
+    }
+
+    #[test]
+    fn a_subscription_falls_back_for_a_service_that_does_not_know_the_latest() {
+        use std::io::{BufRead, BufReader, Write};
+        let tmp = Tmp::new("old-subscribe");
+        let socket = tmp.0.join("calisto.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let old_service = thread::spawn(move || {
+            let mut versions = Vec::new();
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                versions.push(asked["version"].as_u64().unwrap());
+                let reply = if versions.len() == 1 {
+                    r#"{"version":2,"message":{"type":"error","code":"incompatible_version","message":"old","supported_versions":[1,2]}}"#
+                } else {
+                    r#"{"version":2,"message":{"type":"unavailable","area":"journal","reason":"later"}}"#
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+            versions
+        });
+        let mut got = Vec::new();
+        subscribe_lines(&socket, &[Area::Journal], &mut |line| {
+            got.push(line.to_vec());
+            false
+        })
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(String::from_utf8_lossy(&got[0]).contains("later"));
+        assert_eq!(old_service.join().unwrap(), [u64::from(LATEST_VERSION), 2]);
+    }
+
+    #[test]
+    fn connections_fall_back_to_version_three() {
+        use std::io::{BufRead, BufReader, Write};
+        let tmp = Tmp::new("old-connections");
+        let socket = tmp.0.join("calisto.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let old_service = thread::spawn(move || {
+            let mut versions = Vec::new();
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                versions.push(asked["version"].as_u64().unwrap());
+                let reply = if versions.len() == 1 {
+                    r#"{"version":3,"message":{"type":"error","code":"incompatible_version","message":"old","supported_versions":[1,2,3]}}"#
+                } else {
+                    r#"{"version":3,"message":{"type":"unavailable","area":"connections","reason":"later"}}"#
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+            versions
+        });
+        let get = Request::Get {
+            area: Area::Connections,
+            app: None,
+        };
+        let line = request_line(&socket, &get).unwrap();
+        assert!(String::from_utf8_lossy(&line).contains("later"));
+        assert_eq!(old_service.join().unwrap(), [u64::from(LATEST_VERSION), 3]);
+    }
+
+    #[test]
+    fn items_with_later_fields_are_asked_at_the_latest_version() {
+        let get = |area| Request::Get { area, app: None };
+        assert_eq!(version_of(&get(Area::Services)), LATEST_VERSION);
+        assert_eq!(version_of(&get(Area::Connections)), LATEST_VERSION);
+        assert_eq!(version_of(&get(Area::Destinations)), LATEST_VERSION);
+        assert_eq!(version_of(&get(Area::Sensors)), PROTOCOL_VERSION);
     }
 }

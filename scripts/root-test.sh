@@ -116,8 +116,8 @@ while time.monotonic() < end:
             print(question.get("name"), addresses, flush=True)
 PY
 
-HELLO='{"version":3,"request":{"type":"hello"}}'
-GET_DEST='{"version":3,"request":{"type":"get","area":"destinations"}}'
+HELLO='{"version":6,"request":{"type":"hello"}}'
+GET_DEST='{"version":6,"request":{"type":"get","area":"destinations"}}'
 
 # start_unit NAME SOCKET [extra systemd-run properties...]: the real unit's hardening as properties.
 start_unit() {

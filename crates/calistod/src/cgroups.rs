@@ -38,16 +38,42 @@ impl CgroupMap {
         self.paths.get(&id).map(String::as_str)
     }
 
-    fn rebuild(&mut self, now: Instant) {
+    /// Every cgroup with its path, from a fresh walk, and whether the walk saw the whole tree (no bound
+    /// hit, no unreadable directory): only a whole walk proves a cgroup is gone.
+    pub fn all(&mut self, now: Instant) -> (Vec<(u64, String)>, bool) {
+        let complete = self.rebuild(now);
+        let all = self
+            .paths
+            .iter()
+            .map(|(id, path)| (*id, path.clone()))
+            .collect();
+        (all, complete)
+    }
+
+    fn rebuild(&mut self, now: Instant) -> bool {
         let mut paths = HashMap::new();
-        walk(&self.root, "", 0, &mut paths);
+        let mut complete = true;
+        walk(&self.root, "", 0, &mut paths, &mut complete);
         self.paths = paths;
         self.walked = Some(now);
+        complete
     }
 }
 
-fn walk(dir: &Path, relative: &str, depth: u32, paths: &mut HashMap<u64, String>) {
-    if depth > MAX_DEPTH || paths.len() >= MAX_DIRS {
+fn walk(
+    dir: &Path,
+    relative: &str,
+    depth: u32,
+    paths: &mut HashMap<u64, String>,
+    complete: &mut bool,
+) {
+    // Below the depth bound no cgroup can hold a rule's element (8 levels), so cutting there leaves
+    // the walk complete; the directory bound does not.
+    if depth > MAX_DEPTH {
+        return;
+    }
+    if paths.len() >= MAX_DIRS {
+        *complete = false;
         return;
     }
     if let Ok(meta) = fs::metadata(dir) {
@@ -55,20 +81,29 @@ fn walk(dir: &Path, relative: &str, depth: u32, paths: &mut HashMap<u64, String>
         paths.insert(meta.ino(), shown.to_owned());
     }
     let Ok(entries) = fs::read_dir(dir) else {
+        *complete = false;
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            *complete = false;
+            continue;
+        };
         // `file_type` of a directory entry does not follow symlinks.
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
+        let Some(name) = name.to_str() else {
+            *complete = false;
+            continue;
+        };
         walk(
             &entry.path(),
             &format!("{relative}/{name}"),
             depth + 1,
             paths,
+            complete,
         );
     }
 }
@@ -115,5 +150,7 @@ mod tests {
         let id = fs::metadata(tmp.path().join(&deep)).unwrap().ino();
         let mut map = CgroupMap::new(tmp.path());
         assert_eq!(map.path_of(id, Instant::now()), None);
+        // Nothing that deep holds an element, so the cut does not make the walk partial.
+        assert!(map.all(Instant::now()).1);
     }
 }

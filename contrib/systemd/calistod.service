@@ -1,5 +1,5 @@
 [Unit]
-Description=Calisto: observe which application connects where (no blocking)
+Description=Calisto: observe which application connects where and enforce its network rules
 
 [Service]
 Type=simple
@@ -7,8 +7,12 @@ ExecStart=/usr/local/lib/calisto/calistod
 Restart=on-failure
 RestartSec=5
 RuntimeDirectory=calisto
-CapabilityBoundingSet=CAP_BPF CAP_PERFMON
-AmbientCapabilities=CAP_BPF CAP_PERFMON
+# Kept rules (rules.json) and the start counter; nothing else is written there.
+StateDirectory=calisto
+StateDirectoryMode=0700
+# CAP_NET_ADMIN only for the owned nftables table inet calisto.
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -22,7 +26,7 @@ LockPersonality=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service bpf perf_event_open
 MemoryMax=96M

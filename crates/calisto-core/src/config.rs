@@ -138,7 +138,17 @@ impl Default for AvConfig {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct ProtectedConfig {
+    /// Units added to the protected list; nothing here removes a named unit.
+    pub units: Vec<String>,
+}
+
+const MAX_PROTECTED_UNITS: usize = 64;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub protected: ProtectedConfig,
     pub actions: ActionsConfig,
     pub aur: AurConfig,
     pub vulnerabilities: VulnConfig,
@@ -173,6 +183,21 @@ pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
         return Err(ConfigError(
             "connections.learning_days must be between 0 and 30".to_owned(),
         ));
+    }
+    if config.protected.units.len() > MAX_PROTECTED_UNITS {
+        return Err(ConfigError(format!(
+            "protected.units holds at most {MAX_PROTECTED_UNITS} entries"
+        )));
+    }
+    if let Some(bad) = config
+        .protected
+        .units
+        .iter()
+        .find(|unit| !calisto_proto::valid_unit_name(unit))
+    {
+        return Err(ConfigError(format!(
+            "protected.units: {bad:?} is not a valid unit name"
+        )));
     }
     let av = &config.antivirus;
     for (key, value, max) in [
@@ -291,6 +316,41 @@ mod tests {
                 .notifications
                 .destinations
         );
+    }
+
+    #[test]
+    fn protected_units_extend_the_list() {
+        assert!(parse_config("").unwrap().protected.units.is_empty());
+        let c = parse_config("[protected]\nunits = [\"sshd.service\", \"a@b.socket\"]\n").unwrap();
+        assert_eq!(c.protected.units, ["sshd.service", "a@b.socket"]);
+        assert!(parse_config("[protected]\nunit = []\n").is_err());
+    }
+
+    #[test]
+    fn protected_units_are_checked() {
+        let many = (0..65)
+            .map(|i| format!("\"u{i}.service\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let e = parse_config(&format!("[protected]\nunits = [{many}]\n")).unwrap_err();
+        assert!(e.to_string().contains("at most 64"), "{e}");
+        let few = (0..64)
+            .map(|i| format!("\"u{i}.service\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_config(&format!("[protected]\nunits = [{few}]\n")).is_ok());
+        for bad in [
+            "sshd",
+            "a b.service",
+            "../x.service",
+            "x@.service",
+            ".service",
+        ] {
+            assert!(
+                parse_config(&format!("[protected]\nunits = [\"{bad}\"]\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

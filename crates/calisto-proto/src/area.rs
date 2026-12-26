@@ -1,4 +1,4 @@
-//! The areas of protocols v1 to v5 and their wire names.
+//! The areas of protocols v1 to v7 and their wire names.
 
 use serde::{Deserialize, Serialize};
 
@@ -23,14 +23,16 @@ pub enum Area {
     Destinations,
     /// Protocol v4.
     AurPending,
-    /// Protocol v5.
+    /// Protocol v6.
+    NetRules,
+    /// Protocol v7.
     Scans,
-    /// Protocol v5.
+    /// Protocol v7.
     Quarantine,
 }
 
 impl Area {
-    pub const ALL: [Area; 15] = [
+    pub const ALL: [Area; 16] = [
         Area::Overview,
         Area::Vulnerabilities,
         Area::Services,
@@ -44,6 +46,7 @@ impl Area {
         Area::Connections,
         Area::Destinations,
         Area::AurPending,
+        Area::NetRules,
         Area::Scans,
         Area::Quarantine,
     ];
@@ -64,6 +67,7 @@ impl Area {
             Area::Connections => "connections",
             Area::Destinations => "destinations",
             Area::AurPending => "aur_pending",
+            Area::NetRules => "net_rules",
             Area::Scans => "scans",
             Area::Quarantine => "quarantine",
         }
@@ -73,8 +77,9 @@ impl Area {
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
-            Area::Scans | Area::Quarantine => 5,
+            Area::Scans | Area::Quarantine => 7,
             Area::AurPending => 4,
+            Area::NetRules => 6,
             Area::Connections | Area::Destinations => 3,
             Area::Flatpak | Area::Journal => 2,
             _ => 1,
@@ -115,8 +120,9 @@ mod tests {
         assert_eq!(Area::Connections.min_version(), 3);
         assert_eq!(Area::Destinations.min_version(), 3);
         assert_eq!(Area::AurPending.min_version(), 4);
-        assert_eq!(Area::Scans.min_version(), 5);
-        assert_eq!(Area::Quarantine.min_version(), 5);
+        assert_eq!(Area::NetRules.min_version(), 6);
+        assert_eq!(Area::Scans.min_version(), 7);
+        assert_eq!(Area::Quarantine.min_version(), 7);
         assert_eq!(Area::Reviews.min_version(), 1);
     }
 }

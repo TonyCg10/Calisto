@@ -11,6 +11,7 @@ use calisto_proto::{
     ActionKind, Area, AreaState, Change, Hello, Item, MAX_MESSAGE_BYTES, Message, Mode,
     PROTOCOL_VERSION, SUPPORTED_VERSIONS, encode_message,
 };
+use serde::Deserialize;
 use serde_json::Value;
 
 /// How long `get` on a `starting` area waits for its first publish.
@@ -210,25 +211,66 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
     app.filter(|_| area == Area::Destinations)
 }
 
-/// Takes from an overview what a peer at `version` must not see: `connections` below v3,
-/// `antivirus` below v5.
-fn strip_overview_item(version: u32, item: &mut Value) {
-    if let Some(object) = item.as_object_mut() {
-        if version < 3 {
-            object.remove("connections");
+/// Takes from an item what a peer at `version` must not see: the overview's `connections` below
+/// v3, the protected rule's and trigger fields of a `services` item below v5, the F7 fields
+/// (`blocked`, `cut`, `blockable`, `why`) below v6, the overview's `antivirus` below v7, and the
+/// journal items of a kind from v5 on that the peer does not have.
+fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
+    let fields: &[&str] = match area {
+        Area::Overview if version < 3 => &["connections", "antivirus"],
+        Area::Overview if version < 7 => &["antivirus"],
+        Area::Services if version < 5 => &[
+            "protected_by",
+            "protected_by_more",
+            "triggered_by",
+            "triggered_by_more",
+        ],
+        Area::Destinations if version < 6 => &["blocked"],
+        Area::Connections if version < 6 => &["cut", "blockable", "why"],
+        Area::Journal if version < 7 => {
+            items.retain(|item| !has_later_kind(item, version));
+            if version < 5 {
+                for item in items.iter_mut() {
+                    for summary in summaries(item) {
+                        remove_fields(summary, &["unit"]);
+                    }
+                }
+            }
+            return;
         }
-        if version < 5 {
-            object.remove("antivirus");
-        }
+        _ => return,
+    };
+    for item in items {
+        remove_fields(item, fields);
     }
 }
 
-fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    if version >= 5 || area != Area::Overview {
-        return;
-    }
-    for item in items {
-        strip_overview_item(version, item);
+fn summaries(item: &mut Value) -> impl Iterator<Item = &mut Value> {
+    item.get_mut("summary")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+}
+
+/// Kinds up to v4 were sent to every peer before v5 and still are.
+fn has_later_kind(item: &Value, version: u32) -> bool {
+    item.get("summary")
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            list.iter().any(|summary| {
+                summary
+                    .get("kind")
+                    .and_then(|kind| ActionKind::deserialize(kind).ok())
+                    .is_some_and(|kind| kind.min_version() > version.max(4))
+            })
+        })
+}
+
+fn remove_fields(item: &mut Value, fields: &[&str]) {
+    if let Some(object) = item.as_object_mut() {
+        for field in fields {
+            object.remove(*field);
+        }
     }
 }
 
@@ -283,13 +325,17 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            if version < 5 && *area == Area::Overview {
-                for change in &mut changes {
-                    if let Change::Upsert { item, .. } = change {
-                        strip_overview_item(version, item);
-                    }
-                }
-            }
+            changes.retain_mut(|change| {
+                let Change::Upsert { item, .. } = change else {
+                    return true;
+                };
+                let mut one = vec![std::mem::take(item)];
+                strip_overview(version, *area, &mut one);
+                one.pop().is_some_and(|kept| {
+                    *item = kept;
+                    true
+                })
+            });
             Message::Changes {
                 area: *area,
                 revision: *revision,
@@ -384,7 +430,7 @@ impl Broker {
         let switched_off = self
             .manage
             .as_ref()
-            .is_some_and(|path| std::fs::symlink_metadata(path).is_ok());
+            .is_some_and(|path| crate::actions::kill_switch_present(path));
         let manage = self.manage.is_some() && version >= 2 && !switched_off;
         Hello {
             service: "calisto-session".to_owned(),
@@ -761,7 +807,7 @@ mod tests {
         let (_tmp, service) = start(vec![]);
         let mut stream = connect(&service);
         stream
-            .write_all(b"{\"version\":7,\"request\":{\"type\":\"hello\"}}\n")
+            .write_all(b"{\"version\":99,\"request\":{\"type\":\"hello\"}}\n")
             .unwrap();
         let Some(Message::Error(error)) = read_message(&mut BufReader::new(stream)) else {
             panic!("no error")
@@ -1053,13 +1099,131 @@ mod tests {
     }
 
     #[test]
+    fn a_v4_peer_gets_no_v5_fields_in_units_items() {
+        let item = serde_json::json!({
+            "key": "system:dbus.socket", "unit": "dbus.socket", "protected": false,
+            "protected_by": ["dbus-broker.service"], "protected_by_more": 2,
+            "triggered_by": [], "triggered_by_more": 1,
+        });
+        let snapshot = Message::Snapshot {
+            area: Area::Services,
+            revision: 1,
+            truncated: false,
+            items: vec![item.clone()],
+        };
+        let change = Message::Changes {
+            area: Area::Services,
+            revision: 2,
+            changes: vec![Change::Upsert {
+                key: "system:dbus.socket".to_owned(),
+                item: item.clone(),
+            }],
+        };
+        for message in [&snapshot, &change] {
+            let seen = |version| {
+                let adapted = crate::broker::adapt_for_tests(message, version, None);
+                match adapted {
+                    Message::Snapshot { items, .. } => items,
+                    Message::Changes { changes, .. } => changes
+                        .into_iter()
+                        .filter_map(|c| match c {
+                            Change::Upsert { item, .. } => Some(item),
+                            Change::Remove { .. } => None,
+                        })
+                        .collect(),
+                    other => panic!("unexpected {other:?}"),
+                }
+            };
+            for field in [
+                "protected_by",
+                "protected_by_more",
+                "triggered_by",
+                "triggered_by_more",
+            ] {
+                assert!(seen(3)[0].get(field).is_none(), "{field} at v3");
+                assert!(seen(4)[0].get(field).is_none(), "{field} at v4");
+                assert!(seen(5)[0].get(field).is_some(), "{field} at v5");
+            }
+            assert_eq!(seen(3)[0]["unit"], "dbus.socket");
+            assert_eq!(seen(4)[0]["unit"], "dbus.socket");
+        }
+    }
+
+    #[test]
+    fn a_v3_peer_gets_no_unit_kinds_or_unit_field_in_journal_items() {
+        let unit_item = serde_json::json!({
+            "key": "j-1", "summary": [{"kind": "unit_disable", "unit": "system:a.service"}],
+        });
+        let flatpak_item = serde_json::json!({
+            "key": "j-2", "summary": [{"kind": "flatpak_entry", "app": "x", "unit": "stray"}],
+        });
+        let snapshot = Message::Snapshot {
+            area: Area::Journal,
+            revision: 1,
+            truncated: false,
+            items: vec![unit_item.clone(), flatpak_item.clone()],
+        };
+        let changes = Message::Changes {
+            area: Area::Journal,
+            revision: 2,
+            changes: vec![
+                Change::Upsert {
+                    key: "j-1".to_owned(),
+                    item: unit_item,
+                },
+                Change::Upsert {
+                    key: "j-2".to_owned(),
+                    item: flatpak_item,
+                },
+            ],
+        };
+        let Message::Snapshot { items, .. } = crate::broker::adapt_for_tests(&snapshot, 3, None)
+        else {
+            panic!("snapshot")
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["key"], "j-2");
+        assert!(items[0]["summary"][0].get("unit").is_none());
+        let Message::Snapshot { items, .. } = crate::broker::adapt_for_tests(&snapshot, 5, None)
+        else {
+            panic!("snapshot")
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["summary"][0]["unit"], "system:a.service");
+        let Message::Changes { changes: kept, .. } =
+            crate::broker::adapt_for_tests(&changes, 3, None)
+        else {
+            panic!("changes")
+        };
+        assert_eq!(kept.len(), 1, "{kept:?}");
+    }
+
+    #[test]
+    fn a_v6_peer_gets_no_antivirus_kind_in_the_journal() {
+        let snapshot = Message::Snapshot {
+            area: Area::Journal,
+            revision: 1,
+            truncated: false,
+            items: vec![
+                serde_json::json!({"key": "j-1", "summary": [{"kind": "quarantine_move"}]}),
+                serde_json::json!({"key": "j-2", "summary": [{"kind": "unit_stop", "unit": "system:a.service"}]}),
+            ],
+        };
+        let seen = |version| match crate::broker::adapt_for_tests(&snapshot, version, None) {
+            Message::Snapshot { items, .. } => items.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!((seen(4), seen(5), seen(6), seen(7)), (0, 1, 1, 2));
+    }
+
+    #[test]
     fn the_overview_loses_what_the_peer_cannot_know() {
         let item = serde_json::json!({"key": "overview", "connections": null, "antivirus": null, "drift": 1});
         let snapshot = Message::Snapshot {
             area: Area::Overview,
             revision: 1,
             truncated: false,
-            items: vec![item.clone()],
+            items: vec![item],
         };
         let keys = |version: u32| -> Vec<String> {
             let Message::Snapshot { items, .. } = super::adapt_for_tests(&snapshot, version, None)
@@ -1077,7 +1241,7 @@ mod tests {
         };
         assert_eq!(keys(2), ["drift", "key"]);
         assert_eq!(keys(3), ["connections", "drift", "key"]);
-        assert_eq!(keys(4), ["connections", "drift", "key"]);
-        assert_eq!(keys(5), ["antivirus", "connections", "drift", "key"]);
+        assert_eq!(keys(6), ["connections", "drift", "key"]);
+        assert_eq!(keys(7), ["antivirus", "connections", "drift", "key"]);
     }
 }

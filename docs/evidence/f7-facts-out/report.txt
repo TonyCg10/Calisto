@@ -1,0 +1,74 @@
+f7-facts 2026-12-25T16:50:03Z kernel 7.3.9-2-cachyos nftables v1.1.7 (Commodore Bullmoose #8)
+namespace calistofacts-3459830; test cgroups calistofacts-3459830 (level 1) and calistofacts-leak-3459830/<n> (level 2)
+
+== fact 1: the spec section 5 ruleset
+loaded: form typeof
+map element by cgroup path: added
+listed ruleset: docs/evidence/f7-facts-out/fact1-ruleset.txt
+blocked tcp 127.0.0.1:9 (lo)  -> refused 2.8ms
+blocked tcp 10.99.0.2:53      -> timeout 1504.0ms
+blocked udp 10.99.0.2:53      -> timeout 1001.0ms
+blocked udp 10.99.0.2:67      -> timeout 1001.0ms
+counter r2 after the passes (expect 0 packets): table inet facts { 	counter r2 { 		packets 0 bytes 0 	} } 
+blocked tcp 10.99.0.2:80      -> refused 2.6ms
+blocked udp 10.99.0.2:9       -> denied 0.0ms
+unblocked tcp 10.99.0.2:80    -> timeout 1503.9ms
+counter r2 after two blocked attempts: table inet facts { 	counter r2 { 		packets 2 bytes 89 	} } 
+timeout element: 10.99.0.7 timeout 2s expires 1s999ms 
+interval element: added
+
+== fact 2: flags owner
+owned table present: flags owner
+non-owner delete refused: Error: Could not process rule: Operation not permitted delete table inet calisto                   ^^^^^^^ Error: Operation not permitted (perhaps you must be root?) 
+non-owner add chain refused: Error: Could not process rule: Operation not permitted add chain inet calisto intruder                ^^^^^^^ Error: Operation not permitted (perhaps you must be root?) 
+after kill -9 of the holder: still there after 2 s
+
+== fact 3: leak window (polling stand-in for the cgroup_mkdir tracepoint)
+btf_trace_cgroup_mkdir is in the kernel BTF: SEC("tp_btf/cgroup_mkdir") can attach
+  run 0: watcher added the element 1.3 ms after it saw the directory
+  run 0: 0 connection attempts left before the first refusal, refused at 4.5 ms after mkdir
+  run 1: watcher added the element 1.3 ms after it saw the directory
+  run 1: 0 connection attempts left before the first refusal, refused at 5.5 ms after mkdir
+  run 2: watcher added the element 1.4 ms after it saw the directory
+  run 2: 0 connection attempts left before the first refusal, refused at 6.3 ms after mkdir
+  run 3: watcher added the element 1.3 ms after it saw the directory
+  run 3: 0 connection attempts left before the first refusal, refused at 3.3 ms after mkdir
+  run 4: watcher added the element 1.4 ms after it saw the directory
+  run 4: 0 connection attempts left before the first refusal, refused at 3.3 ms after mkdir
+
+== fact 4: netlink goldens into docs/evidence/f7-netlink-golden/
+  g01-table-owner: ok
+  g02-chain-out: ok
+  g03-chain-app: ok
+  g04-chain-rej: ok
+  g05-counter: ok
+  g06-set-addr4-timeout: ok
+  g07-set-addr6-timeout: ok
+  g08-set-addr4-interval: ok
+  g09-set-addr6-interval: ok
+  g10-map-level2: ok
+  g11-rule-loopback: ok
+  g12-rule-never-ports: ok
+  g13-rule-vmap: ok
+  g14-rule-fallback: ok
+  g15-rule-dest4: ok
+  g16-rule-dest6: ok
+  g17-rule-all: ok
+  g18-rule-rej-tcp: ok
+  g19-rule-rej-icmpx: ok
+  g20-elem-vmap: ok
+  g21-elem-addr4-timeout: ok
+  g22-elem-addr6-timeout: ok
+  g23-elem-addr4-interval: ok
+  g24-elem-addr6-interval: ok
+  g25-del-elem-vmap: ok
+  g26-list-counters: ok
+  g27-flush-chain: ok
+  g28-delete-chain: FAILED: ----------------	------------------ | 00 00 00 0a  |	|  extra header  | ----------------	------------------ 
+  g29-delete-table: ok
+
+== fact 5: a resolved monitor message (host, read only, one query for example.org)
+  first message with answers saved; keys seen: address, ifindex, key, raw, rr
+  ttl present: no
+
+done; the namespace, the test cgroups and /run/calisto-f7facts-3459830 are removed on exit

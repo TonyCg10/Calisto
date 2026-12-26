@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::{
     Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_PATH_BYTES, MAX_REQUEST_BYTES,
-    MAX_SUBSCRIBE_AREAS, ProtocolError, SUPPORTED_VERSIONS, ScanWhat,
+    MAX_RULE_ADDR, MAX_RULE_NAME, MAX_SUBSCRIBE_AREAS, ProtocolError, RuleDest, SUPPORTED_VERSIONS,
+    ScanWhat, bound_text, valid_unit_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,13 +34,32 @@ pub enum Request {
     Undo {
         id: String,
     },
-    /// Protocol v5: queue a scan; `path` only with `what: path`.
+    /// Protocol v6: block `app` (an identity key) wholly (`dest` null) or one destination.
+    NetRuleAdd {
+        app: String,
+        dest: Option<RuleDest>,
+    },
+    /// Protocol v6: remove rule `id` (`n<k>`) at once.
+    NetRuleRemove {
+        id: String,
+    },
+    /// Protocol v6: keep the pending change (32 hex digits).
+    NetKeep {
+        change: String,
+    },
+    /// Protocol v6: undo the pending change.
+    NetRevert {
+        change: String,
+    },
+    /// Protocol v6: lift a pause of enforcement; opens a window.
+    NetResume,
+    /// Protocol v7: queue a scan; `path` only with `what: path`.
     Scan {
         what: ScanWhat,
         #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
-    /// Protocol v5: stop the running job.
+    /// Protocol v7: stop the running job.
     ScanStop,
 }
 
@@ -78,6 +98,20 @@ enum RawRequest {
     Undo {
         id: String,
     },
+    NetRuleAdd {
+        app: String,
+        dest: Option<RuleDest>,
+    },
+    NetRuleRemove {
+        id: String,
+    },
+    NetKeep {
+        change: String,
+    },
+    NetRevert {
+        change: String,
+    },
+    NetResume {},
     Scan {
         what: ScanWhat,
         path: Option<String>,
@@ -143,7 +177,7 @@ fn check_path(path: &str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-fn check_v5_action(action: &Action) -> Result<(), ProtocolError> {
+fn check_v7_action(action: &Action) -> Result<(), ProtocolError> {
     match action {
         Action::QuarantineRestore { id, .. } | Action::QuarantineMove { id } => {
             if !is_quarantine_id(id) {
@@ -179,9 +213,46 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
         {
             return Err(invalid("destination_ack takes one to 64 keys"));
         }
-        check_v5_action(action)?;
+        if let Action::UnitDisable { unit, .. }
+        | Action::UnitMask { unit, .. }
+        | Action::UnitStop { unit, .. } = action
+            && !valid_unit_name(unit)
+        {
+            return Err(invalid("not a valid unit name"));
+        }
+        check_v7_action(action)?;
     }
     Ok(())
+}
+
+fn check_net_id(id: &str) -> Result<(), ProtocolError> {
+    let digits = id.strip_prefix('n').unwrap_or_default();
+    if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid("a rule id is n and digits"));
+    }
+    Ok(())
+}
+
+fn check_net_change(change: &str) -> Result<(), ProtocolError> {
+    if change.len() != 32 || !change.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("a change id is 32 hex digits"));
+    }
+    Ok(())
+}
+
+fn check_net_add(app: &str, dest: Option<&RuleDest>) -> Result<(), ProtocolError> {
+    if app.is_empty() || bound_text(app) != app || app.bytes().any(|b| b.is_ascii_control()) {
+        return Err(invalid("app is an identity key of 1 to 512 units"));
+    }
+    match dest {
+        Some(RuleDest::Name(n)) if n.name.is_empty() || n.name.len() > MAX_RULE_NAME => {
+            Err(invalid("dest name is 1 to 253 bytes"))
+        }
+        Some(RuleDest::Addr(a)) if a.addr.is_empty() || a.addr.len() > MAX_RULE_ADDR => {
+            Err(invalid("dest addr is 1 to 64 bytes"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Decodes one request line.
@@ -246,8 +317,8 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             Request::Undo { id }
         }
         RawRequest::Scan { what, path } => {
-            if version < 5 {
-                return Err(invalid("scan needs protocol version 5"));
+            if version < 7 {
+                return Err(invalid("scan needs protocol version 7"));
             }
             match (what, &path) {
                 (ScanWhat::Path, Some(p)) => check_path(p)?,
@@ -258,10 +329,34 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             Request::Scan { what, path }
         }
         RawRequest::ScanStop {} => {
-            if version < 5 {
-                return Err(invalid("scan_stop needs protocol version 5"));
+            if version < 7 {
+                return Err(invalid("scan_stop needs protocol version 7"));
             }
             Request::ScanStop
+        }
+        net => {
+            if version < 6 {
+                return Err(invalid("network requests need protocol version 6"));
+            }
+            match net {
+                RawRequest::NetRuleAdd { app, dest } => {
+                    check_net_add(&app, dest.as_ref())?;
+                    Request::NetRuleAdd { app, dest }
+                }
+                RawRequest::NetRuleRemove { id } => {
+                    check_net_id(&id)?;
+                    Request::NetRuleRemove { id }
+                }
+                RawRequest::NetKeep { change } => {
+                    check_net_change(&change)?;
+                    Request::NetKeep { change }
+                }
+                RawRequest::NetRevert { change } => {
+                    check_net_change(&change)?;
+                    Request::NetRevert { change }
+                }
+                _ => Request::NetResume,
+            }
         }
     };
     Ok(RequestEnvelope { version, request })
@@ -285,9 +380,9 @@ mod tests {
 
     #[test]
     fn version_is_probed_before_the_request() {
-        let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
+        let e = code(r#"{"version":99,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3, 4, 5]);
+        assert_eq!(e.supported_versions, SUPPORTED_VERSIONS);
     }
 
     #[test]

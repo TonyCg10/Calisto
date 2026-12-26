@@ -61,6 +61,24 @@ pub(crate) fn destinations_body(names: &[String], sites: usize) -> String {
     }
 }
 
+/// The label of the unconfirmed-block notice's action: it keeps the block.
+pub(crate) const KEEP_ACTION: &str = "Mantener";
+
+/// `dest` is a name or an address; none means the whole network.
+pub(crate) fn unconfirmed_title(app: &str, dest: Option<&str>) -> String {
+    match dest {
+        Some(dest) => format!("Bloqueo sin confirmar: {app} → {dest}"),
+        None => format!("Bloqueo sin confirmar: {app} → toda su red"),
+    }
+}
+
+/// The notice of a pending resume: every kept rule applies again.
+pub(crate) const RESUME_TITLE: &str = "Bloqueos reanudados sin confirmar";
+
+pub(crate) fn unconfirmed_body(seconds: u64) -> String {
+    format!("Se deshace solo en {seconds} s si no lo mantienes.")
+}
+
 /// The action of a notice about an area (preview section 4, «Ver en Barita»).
 pub(crate) const VIEW_IN_BARITA: &str = "Ver en Barita";
 

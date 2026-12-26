@@ -44,6 +44,8 @@ const STRAY: &str = "stray";
 const MAX_STRAYS: u32 = 1000;
 /// The note of a move whose file has other names.
 const LINKED: &str = "the file has other hard links; they still name it and keep its mode";
+/// The reason of a detection past the cap of automatic moves.
+const BURST_REASON: &str = "too many detections in one job";
 const RECORD: &str = "record.json";
 const SEQ: &str = ".seq";
 const DATA_MODE: u32 = 0o400;
@@ -887,6 +889,29 @@ fn existing_held(root: &Path, record: &QRecord) -> Option<String> {
     })
 }
 
+/// Writes the record of a detection that stays where it is. A repeat writes nothing, except that a file
+/// held before for another reason takes the mark of the move cap, or the next job would move it.
+fn keep_held(root: &Path, id: String, record: QRecord, kind: HeldKind, fresh: bool) -> Intake {
+    let write = if fresh {
+        Some(record)
+    } else {
+        read_record(root, &id)
+            .filter(|old| record.burst && !old.burst)
+            .map(|old| QRecord {
+                burst: true,
+                reason: record.reason,
+                ..old
+            })
+    };
+    let fresh = write.is_some();
+    if let Some(record) = write {
+        if let Err(e) = write_record(root, &id, &record) {
+            return fail(format!("cannot write the record: {e}"));
+        }
+    }
+    Intake::Held { id, kind, fresh }
+}
+
 /// Files a detection: an exemption match is only reported; a held one gets a record and stays; any
 /// other is moved into quarantine, with the journal record written before the move. The move needs the
 /// path to still name the scanned inode.
@@ -942,22 +967,12 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
         reason,
         fresh,
     };
-    if held.is_none() && !fresh && read_record(root, &id).is_some_and(|r| r.burst) {
-        return Intake::Held {
-            id,
-            kind: HeldKind::Burst,
-            fresh,
-        };
-    }
+    let capped = !fresh && read_record(root, &id).is_some_and(|r| r.burst);
+    let held = held.or(capped.then_some((HeldKind::Burst, BURST_REASON)));
     if let Some((kind, why)) = held {
         record.reason = Some(why.to_owned());
         record.burst = kind == HeldKind::Burst;
-        if fresh {
-            if let Err(e) = store(&record) {
-                return fail(format!("cannot write the record: {e}"));
-            }
-        }
-        return Intake::Held { id, kind, fresh };
+        return keep_held(root, id, record, kind, fresh);
     }
     record.reason = Some("move not finished".to_owned());
     if let Err(e) = store(&record) {
@@ -992,7 +1007,7 @@ pub fn intake(roots: &Roots, found: &Found<'_>, now: &str) -> Intake {
             Intake::Quarantined(id.clone())
         }
         Err(error) => {
-            journal::forget(roots, &entry.id);
+            journal::discard(roots, &entry.id);
             let why = error.to_string();
             record.reason = Some(why.chars().take(MAX_REASON_BYTES).collect());
             let _ = store(&record);
@@ -1063,7 +1078,7 @@ fn hold_reason(
             match kind {
                 HeldKind::Running => "a running program",
                 HeldKind::Startup => "a program that starts with the session",
-                HeldKind::Burst => "too many detections in one job",
+                HeldKind::Burst => BURST_REASON,
                 HeldKind::ActionsOff => "actions are off",
                 HeldKind::Unsafe => "not a file Calisto moves on its own",
             },
@@ -2010,6 +2025,34 @@ mod tests {
         let moved = act(&f, Action::QuarantineMove { id: id.clone() }, false);
         assert_eq!(moved.status, ResultStatus::Applied);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_file_held_for_another_reason_takes_the_mark_of_the_move_cap() {
+        let mut f = Fixture::new("qstore");
+        let path = download(&f, "a.bin", BODY);
+        f.roots.enabled = false;
+        assert!(matches!(
+            arrive(&f, &path),
+            Intake::Held {
+                kind: HeldKind::ActionsOff,
+                fresh: true,
+                ..
+            }
+        ));
+        f.roots.enabled = true;
+        let file = File::open(&path).unwrap();
+        let mut capped = found(&file, &path, false);
+        capped.held = Some(HeldKind::Burst);
+        for first in [true, false] {
+            assert!(matches!(
+                intake(&f.roots, &capped, NOW),
+                Intake::Held { kind: HeldKind::Burst, fresh, .. } if fresh == first
+            ));
+        }
+        assert!(matches!(arrive(&f, &path), Intake::Held { .. }));
+        assert!(path.exists());
+        assert_eq!(items(&f.roots).0.len(), 1);
     }
 
     #[test]

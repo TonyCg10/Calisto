@@ -7,13 +7,16 @@ mod copy;
 mod desktop;
 mod follow;
 mod log;
+mod netrules;
 mod netstate;
 mod notify;
 mod pacman;
 mod proc;
+mod relay;
 pub mod scan;
 mod socket;
 pub mod sources;
+mod systemd;
 #[cfg(test)]
 mod testutil;
 
@@ -27,7 +30,7 @@ use std::time::Duration;
 use calisto_core::Config;
 use calisto_proto::Area;
 
-pub use actions::{ActionsBackend, DbusPortalStore, user_roots};
+pub use actions::{ActionsBackend, DbusPortalStore, kill_switch_present, user_roots};
 pub use broker::{Publisher, TapMessage};
 pub use child::{ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output};
 pub use desktop::{DesktopEntry, default_data_dirs, desktop_entry, display_name};
@@ -38,7 +41,9 @@ pub use pacman::{
 pub use proc::{app_of_pid, fd_links, own_pids};
 pub use socket::{SOCKET_ENV, SocketError, socket_path};
 pub use sources::sources;
+pub use systemd::DbusUnitManager;
 
+use actions::Lanes;
 use broker::Command;
 use socket::{BoundSocket, SocketIdentity};
 
@@ -49,6 +54,8 @@ pub struct Context {
     /// Set when the service stops; a source's loop ends and its children are killed.
     pub shutdown: Arc<AtomicBool>,
     pub state_dir: PathBuf,
+    /// The network rule relay: who holds a change, what was undone.
+    pub(crate) relay: Arc<relay::Relay>,
 }
 
 /// One area's producer: a thread that publishes through `ctx.publisher`.
@@ -93,6 +100,7 @@ pub struct Service {
     identity: SocketIdentity,
     accept: Option<JoinHandle<()>>,
     broker: Option<JoinHandle<()>>,
+    relay: Arc<relay::Relay>,
 }
 
 impl Service {
@@ -122,6 +130,18 @@ impl Service {
         state_dir: &Path,
         backend: Option<ActionsBackend>,
     ) -> Result<Service, SocketError> {
+        let relay = Arc::new(relay::Relay::system(sources::calistod::socket_path()));
+        Service::start_with_relay(path, sources, config, state_dir, backend, relay)
+    }
+
+    pub(crate) fn start_with_relay(
+        path: &Path,
+        sources: Vec<Box<dyn Source>>,
+        config: &Config,
+        state_dir: &Path,
+        backend: Option<ActionsBackend>,
+        relay: Arc<relay::Relay>,
+    ) -> Result<Service, SocketError> {
         let manage = backend.as_ref().and_then(ActionsBackend::offered);
         let BoundSocket { listener, identity } = socket::bind(path)?;
         let (tx, rx) = mpsc::channel();
@@ -134,8 +154,12 @@ impl Service {
                 source,
             })?;
         let publisher = Publisher::new(tx.clone());
-        let (jobs, job_rx) = mpsc::channel();
-        actions::spawn(job_rx, backend, publisher.clone());
+        let (apply, apply_rx) = mpsc::channel();
+        let (dry, dry_rx) = mpsc::channel();
+        let backend = backend.map(Arc::new);
+        actions::spawn(apply_rx, backend.clone(), publisher.clone());
+        actions::spawn_dry(dry_rx, backend);
+        let lanes = Lanes { apply, dry };
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut covered = Vec::new();
         let mut scans = None;
@@ -148,6 +172,7 @@ impl Service {
                 publisher: publisher.clone(),
                 shutdown: Arc::clone(&shutdown),
                 state_dir: state_dir.to_owned(),
+                relay: Arc::clone(&relay),
             }));
         }
         for area in Area::ALL.into_iter().filter(|area| !covered.contains(area)) {
@@ -157,8 +182,10 @@ impl Service {
         let accept = thread::Builder::new()
             .name("calisto-accept".to_owned())
             .spawn({
-                let (tx, running) = (tx.clone(), Arc::clone(&running));
-                move || socket::accept_loop(&listener, &tx, &jobs, scans.as_ref(), &running)
+                let (tx, running, relay) = (tx.clone(), Arc::clone(&running), Arc::clone(&relay));
+                move || {
+                    socket::accept_loop(&listener, &tx, &lanes, &relay, scans.as_ref(), &running);
+                }
             });
         Ok(Service {
             path: path.to_owned(),
@@ -168,7 +195,14 @@ impl Service {
             identity,
             accept: accept.ok(),
             broker: Some(broker),
+            relay,
         })
+    }
+
+    /// Starts the listener of the `Mantener` action of unconfirmed-block notices on the session
+    /// bus. Apart from `start_with`, so tests never touch a bus.
+    pub fn watch_notice_actions(&self) {
+        notify::spawn_keep_listener(Arc::clone(&self.relay));
     }
 
     #[must_use]

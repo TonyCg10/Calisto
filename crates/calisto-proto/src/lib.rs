@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v5: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v7: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -11,11 +11,13 @@ mod journal_item;
 mod message;
 mod net_item;
 mod pending_item;
+mod rule_item;
 mod scan_item;
 mod text;
 
 pub use action::{
-    Action, ActionKind, ActionResult, Effect, EntryState, Reason, ResultStatus, Warning,
+    Action, ActionKind, ActionResult, Effect, EntryState, Reason, ResultStatus, UnitOp,
+    UnitStateWire, Warning, valid_unit_name,
 };
 pub use app::{AppKind, AppRef};
 pub use area::Area;
@@ -36,9 +38,15 @@ pub use items::{
     OverviewReviews, OverviewSensors, OverviewServices, OverviewVulnerabilities,
 };
 pub use journal_item::{JournalItem, JournalState, JournalSummary};
-pub use message::{Change, ErrorCode, Message, ProtocolError, decode_message, encode_message};
+pub use message::{
+    Change, ErrorCode, Message, ProtocolError, REFUSAL_REASONS, decode_message, encode_message,
+};
 pub use net_item::{ConnectionItem, DestinationItem, ProgramRef};
 pub use pending_item::{PendingHost, PendingKind, PendingReview, PendingSeverity, PendingWarning};
+pub use rule_item::{
+    AddrDest, BlockWhy, NameDest, NetRuleItem, NetRulesEntry, PendingItem, RevertWhy, RevertedItem,
+    RuleDest, RuleState,
+};
 pub use scan_item::{
     AllowEntry, AllowItem, EngineState, QuarantineItem, QuarantineState, ScanDaily, ScanEngineItem,
     ScanHistoryItem, ScanJob, ScanKind, ScanWhat, Signatures, WatchKind, WatchedPath,
@@ -47,14 +55,17 @@ pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5];
-pub const LATEST_VERSION: u32 = 5;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
+pub const LATEST_VERSION: u32 = 7;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
+/// Net rule ids and change ids are short; these bound what a request may carry (protocol v6).
+pub const MAX_RULE_NAME: usize = 253;
+pub const MAX_RULE_ADDR: usize = 64;
 /// Keys in one `destination_ack`.
 pub const MAX_ACK_KEYS: usize = 64;
 pub const MAX_ACTIONS: usize = 64;
-/// Bytes of a path in a `scan` request or a scan-path action (protocol v5).
+/// Bytes of a path in a `scan` request or a scan-path action (protocol v7).
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Bounds of the `flatpak` area (PROTOCOL-V2.md): list entries and `raw` bytes.
 pub const MAX_FLATPAK_LIST: usize = 256;
@@ -94,6 +105,14 @@ mod fixture_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v5")
     }
 
+    fn fixture_dir_v6() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v6")
+    }
+
+    fn fixture_dir_v7() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v7")
+    }
+
     fn typed_round_trip(area: Area, item: &Value) {
         fn go<T: Item + serde::de::DeserializeOwned>(item: &Value) {
             let typed: T = serde_json::from_value(item.clone()).expect("typed item");
@@ -123,6 +142,7 @@ mod fixture_tests {
             }
             Area::Quarantine => go::<QuarantineItem>(item),
             Area::AurPending => go::<PendingReview>(item),
+            Area::NetRules => go::<NetRulesEntry>(item),
         }
     }
 
@@ -148,7 +168,163 @@ mod fixture_tests {
 
     #[test]
     fn v5_fixtures_round_trip() {
-        assert_eq!(round_trip_dir(&fixture_dir_v5()), 7);
+        assert_eq!(round_trip_dir(&fixture_dir_v5()), 6);
+    }
+
+    #[test]
+    fn v6_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v6()), 6);
+    }
+
+    #[test]
+    fn v7_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v7()), 7);
+    }
+
+    /// A peer below v6 sees no `net_rules` area, no net request, no `blocked`, `cut`, `blockable`
+    /// or `why`: the encoder's v6 items carry them, and the service strips them for older peers
+    /// (the session's `strip_item`); here the protocol side of that rule.
+    #[test]
+    fn older_versions_see_no_f7_field() {
+        for version in [1, 2, 3, 4, 5] {
+            assert!(
+                !Area::for_version(version).contains(&Area::NetRules),
+                "{version}"
+            );
+            for request in [
+                r#"{"type":"get","area":"net_rules"}"#,
+                r#"{"type":"subscribe","areas":["net_rules"]}"#,
+                r#"{"type":"net_rule_add","app":"desktop:a","dest":null}"#,
+                r#"{"type":"net_rule_remove","id":"n1"}"#,
+                r#"{"type":"net_keep","change":"0123456789abcdef0123456789abcdef"}"#,
+                r#"{"type":"net_revert","change":"0123456789abcdef0123456789abcdef"}"#,
+                r#"{"type":"net_resume"}"#,
+            ] {
+                let line = format!(r#"{{"version":{version},"request":{request}}}"#);
+                assert_eq!(
+                    decode_request(line.as_bytes()).unwrap_err().code,
+                    ErrorCode::InvalidRequest,
+                    "{line}"
+                );
+            }
+        }
+        // Unchanged items serialise without any new field.
+        let text = std::fs::read_to_string(fixture_dir_v3().join("destinations.jsonl")).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: DestinationItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.blocked, None);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("blocked")
+                .is_none()
+        );
+        let text = std::fs::read_to_string(fixture_dir_v3().join("connections.jsonl")).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: ConnectionItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert!(item.blockable && item.cut.is_none() && item.why.is_none());
+        let value = serde_json::to_value(&item).unwrap();
+        for field in ["cut", "blockable", "why"] {
+            assert!(value.get(field).is_none(), "{field}");
+        }
+        let text = std::fs::read_to_string(fixture_dir_v3().join("hello.jsonl")).unwrap();
+        assert!(!text.contains("net_rules") && !text.contains("enforce"));
+    }
+
+    #[test]
+    fn valid_unit_name_table() {
+        for ok in [
+            "avahi-daemon.service",
+            "getty@tty1.service",
+            "dbus-org.freedesktop.login1.service",
+            "avahi-daemon.socket",
+            "fstrim.timer",
+        ] {
+            assert!(valid_unit_name(ok), "{ok}");
+        }
+        let long = format!("{}.service", "a".repeat(249));
+        assert_eq!(long.len(), 257);
+        let max = format!("{}.service", "a".repeat(248));
+        assert!(valid_unit_name(&max));
+        for bad in [
+            "",
+            "a/b.service",
+            "../x.service",
+            "x.mount",
+            "foo@.service",
+            "a\u{0}.service",
+            "a b.service",
+            ".service",
+            "x.service.d",
+            &long,
+        ] {
+            assert!(!valid_unit_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn v5_unit_actions_need_v5_and_a_valid_name() {
+        let line = |version: u32, unit: &str| {
+            format!(
+                r#"{{"version":{version},"request":{{"type":"act","dry_run":true,"actions":[{{"kind":"unit_stop","scope":"system","unit":"{unit}"}}]}}}}"#
+            )
+        };
+        assert!(decode_request(line(5, "a.service").as_bytes()).is_ok());
+        for (version, unit) in [
+            (4, "a.service"),
+            (3, "a.service"),
+            (5, "a/b.service"),
+            (5, "x.mount"),
+        ] {
+            assert_eq!(
+                decode_request(line(version, unit).as_bytes())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRequest,
+                "{version} {unit}"
+            );
+        }
+    }
+
+    #[test]
+    fn v5_service_fields_are_absent_below_v5() {
+        let text = std::fs::read_to_string(fixture_dir().join("services.jsonl")).unwrap();
+        let line = text.lines().find(|l| l.contains("snapshot")).unwrap();
+        let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let item: ServiceItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(item.protected_by, None);
+        assert_eq!(item.triggered_by, None);
+        let wire = serde_json::to_value(&item).unwrap();
+        for field in [
+            "protected_by",
+            "protected_by_more",
+            "triggered_by",
+            "triggered_by_more",
+        ] {
+            assert!(wire.get(field).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn v3_hello_lists_no_unit_action() {
+        assert!(
+            ActionKind::ALL
+                .iter()
+                .filter(|k| k.min_version() <= 3)
+                .all(|k| !matches!(
+                    k,
+                    ActionKind::UnitDisable | ActionKind::UnitMask | ActionKind::UnitStop
+                ))
+        );
+        assert_eq!(round_trip_dir(&fixture_dir_v7()), 7);
     }
 
     #[test]
@@ -175,12 +351,14 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v1_to_v4_hellos_list_no_v5_area_or_kind() {
+    fn v1_to_v6_hellos_list_no_v7_area_or_kind() {
         for (dir, version) in [
             (fixture_dir(), 1),
             (fixture_dir_v2(), 2),
             (fixture_dir_v3(), 3),
             (fixture_dir_v4(), 4),
+            (fixture_dir_v5(), 5),
+            (fixture_dir_v6(), 6),
         ] {
             let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
             for line in text.lines().filter(|l| !l.contains("request")) {
@@ -191,12 +369,12 @@ mod fixture_tests {
                 assert!(hello.actions.iter().all(|k| k.min_version() <= version));
             }
         }
-        assert!(!Area::for_version(4).contains(&Area::Scans));
-        assert!(Area::for_version(5).contains(&Area::Quarantine));
+        assert!(!Area::for_version(6).contains(&Area::Scans));
+        assert!(Area::for_version(7).contains(&Area::Quarantine));
     }
 
     #[test]
-    fn v5_overview_antivirus_is_absent_below_v5_and_null_when_not_ready() {
+    fn v7_overview_antivirus_is_absent_below_v7_and_null_when_not_ready() {
         let text = std::fs::read_to_string(fixture_dir_v3().join("overview.jsonl")).unwrap();
         let line = text.lines().next().unwrap();
         let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
@@ -210,7 +388,7 @@ mod fixture_tests {
                 .get("antivirus")
                 .is_none()
         );
-        let text = std::fs::read_to_string(fixture_dir_v5().join("overview.jsonl")).unwrap();
+        let text = std::fs::read_to_string(fixture_dir_v7().join("overview.jsonl")).unwrap();
         let line = text.lines().last().unwrap();
         let (_, Message::Snapshot { items, .. }) = decode_message(line.as_bytes()).unwrap() else {
             panic!("not a snapshot");
@@ -219,13 +397,13 @@ mod fixture_tests {
         assert_eq!(item.antivirus, Some(None));
     }
 
-    fn v5_line(request: &str) -> String {
-        format!(r#"{{"version":5,"request":{request}}}"#)
+    fn v7_line(request: &str) -> String {
+        format!(r#"{{"version":7,"request":{request}}}"#)
     }
 
-    fn invalid_at_v5(request: &str) {
+    fn invalid_at_v7(request: &str) {
         assert_eq!(
-            decode_request(v5_line(request).as_bytes())
+            decode_request(v7_line(request).as_bytes())
                 .unwrap_err()
                 .code,
             ErrorCode::InvalidRequest,
@@ -234,29 +412,29 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v5_scan_path_rules() {
-        invalid_at_v5(r#"{"type":"scan","what":"quick","path":"/home/u"}"#);
-        invalid_at_v5(r#"{"type":"scan","what":"daily","path":"/home/u"}"#);
-        invalid_at_v5(r#"{"type":"scan","what":"path"}"#);
-        invalid_at_v5(r#"{"type":"scan","what":"path","path":""}"#);
-        invalid_at_v5(r#"{"type":"scan","what":"path","path":"/a\u0000b"}"#);
-        invalid_at_v5(r#"{"type":"scan","what":"other"}"#);
-        invalid_at_v5(r#"{"type":"scan_stop","x":1}"#);
+    fn v7_scan_path_rules() {
+        invalid_at_v7(r#"{"type":"scan","what":"quick","path":"/home/u"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"daily","path":"/home/u"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"path"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"path","path":""}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"path","path":"/a\u0000b"}"#);
+        invalid_at_v7(r#"{"type":"scan","what":"other"}"#);
+        invalid_at_v7(r#"{"type":"scan_stop","x":1}"#);
         let long = format!(
             r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
             "a".repeat(4096)
         );
-        invalid_at_v5(&long);
+        invalid_at_v7(&long);
         let edge = format!(
             r#"{{"type":"scan","what":"path","path":"/{}"}}"#,
             "a".repeat(4095)
         );
-        assert!(decode_request(v5_line(&edge).as_bytes()).is_ok());
-        assert!(decode_request(v5_line(r#"{"type":"scan_stop"}"#).as_bytes()).is_ok());
+        assert!(decode_request(v7_line(&edge).as_bytes()).is_ok());
+        assert!(decode_request(v7_line(r#"{"type":"scan_stop"}"#).as_bytes()).is_ok());
     }
 
     #[test]
-    fn v5_requests_and_actions_are_refused_below_v5() {
+    fn v7_requests_and_actions_are_refused_below_v7() {
         for request in [
             r#"{"type":"scan","what":"quick"}"#,
             r#"{"type":"scan_stop"}"#,
@@ -264,17 +442,19 @@ mod fixture_tests {
             r#"{"type":"subscribe","areas":["quarantine"]}"#,
             r#"{"type":"act","dry_run":false,"actions":[{"kind":"scan_path_add","path":"/home/u/x"}]}"#,
         ] {
-            let line = format!(r#"{{"version":4,"request":{request}}}"#);
-            assert_eq!(
-                decode_request(line.as_bytes()).unwrap_err().code,
-                ErrorCode::InvalidRequest,
-                "{request}"
-            );
+            for version in 1..7 {
+                let line = format!(r#"{{"version":{version},"request":{request}}}"#);
+                assert_eq!(
+                    decode_request(line.as_bytes()).unwrap_err().code,
+                    ErrorCode::InvalidRequest,
+                    "{line}"
+                );
+            }
         }
     }
 
     #[test]
-    fn v5_quarantine_ids_must_be_q_and_six_digits() {
+    fn v7_quarantine_ids_must_be_q_and_six_digits() {
         for id in [
             "q-1",
             "q-0000001",
@@ -288,17 +468,17 @@ mod fixture_tests {
                 format!(r#"{{"kind":"quarantine_restore","id":"{id}","allow":false}}"#),
                 format!(r#"{{"kind":"quarantine_move","id":"{id}"}}"#),
             ] {
-                invalid_at_v5(&format!(
+                invalid_at_v7(&format!(
                     r#"{{"type":"act","dry_run":false,"actions":[{kind}]}}"#
                 ));
             }
         }
         let ok = r#"{"type":"act","dry_run":false,"actions":[{"kind":"quarantine_move","id":"q-000123"}]}"#;
-        assert!(decode_request(v5_line(ok).as_bytes()).is_ok());
+        assert!(decode_request(v7_line(ok).as_bytes()).is_ok());
     }
 
     #[test]
-    fn v5_allow_revoke_and_path_actions_are_checked() {
+    fn v7_allow_revoke_and_path_actions_are_checked() {
         let sha = "a".repeat(64);
         for action in [
             format!(
@@ -313,7 +493,7 @@ mod fixture_tests {
             r#"{"kind":"scan_path_add","path":""}"#.to_string(),
             r#"{"kind":"scan_path_remove","path":"/a\u0000"}"#.to_string(),
         ] {
-            invalid_at_v5(&format!(
+            invalid_at_v7(&format!(
                 r#"{{"type":"act","dry_run":false,"actions":[{action}]}}"#
             ));
         }
