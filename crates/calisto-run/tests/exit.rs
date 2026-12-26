@@ -433,3 +433,40 @@ fn panic_makes_calisto_run_exec_the_entry_command() {
     assert!(marker.exists(), "the entry's own command did not run");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn an_appimage_tree_runs_in_the_box_read_only_at_app() {
+    if !ready() {
+        return;
+    }
+    let mut s = setup("appimage", false);
+    // The probe stands in for an extracted tree's `AppRun`: a test program, never an AppImage.
+    let data = s.host.env().profile.data_home.clone();
+    let store = data.join("calisto/appimages/probe");
+    fs::create_dir_all(store.join("v1/tree")).unwrap();
+    std::os::unix::fs::symlink("v1", store.join("current")).unwrap();
+    let program = store.join("current/tree/AppRun");
+    fs::copy(probe_binary(), &program).unwrap();
+    let profiles = s.host.env().profiles_dir();
+    let mut profile = calisto_core::profile::load(&profiles.join("probe.toml")).unwrap();
+    profile.exec = vec![program.display().to_string()];
+    profile.paths.clear();
+    profile.appimage = Some(calisto_core::profile::AppimageTable {
+        name: "probe".into(),
+        electron: true,
+    });
+    fs::write(profiles.join("probe.toml"), render(&profile)).unwrap();
+
+    let report = s.probe_home.join("report.txt");
+    let argv: Vec<OsString> = vec!["probe".into(), "--".into(), program.clone().into_os_string(), "app".into()];
+    let outcome = run(&argv, &mut s.host);
+    assert_eq!(outcome, Outcome::Exited(0), "refused: {:?}", s.host.refused);
+    let report = fs::read_to_string(report).unwrap_or_default();
+    assert!(report.contains("appdir /app"), "{report}");
+    assert!(report.contains("write denied"), "{report}");
+    assert!(
+        report.contains("argv /app/AppRun --no-sandbox --ozone-platform-hint=auto app"),
+        "{report}"
+    );
+    assert!(!store.join("v1/tree/written").exists());
+}

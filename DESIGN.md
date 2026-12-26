@@ -276,23 +276,35 @@ installed through another front end stay outside Calisto.
 
 ### 6.2 AppImage
 
-- **Read without running.** Calisto finds the payload after the ELF runtime
-  and extracts it with a Rust squashfs reader. It never calls
-  `--appimage-extract`, which runs code from the file.
-- **Signature.** When the file carries the signature and key sections,
-  Calisto verifies them and pins the key on first use. A later version signed
-  by another key, or unsigned after a signed one, is a warning that needs an
-  explicit approval.
-- **Scan.** The file and its extracted tree pass through the antivirus area
-  once that exists.
-- **Integrate.** Desktop entry and icon under the user's data directory, with
-  `Exec` pointing to `calisto-run`.
-- **Update.** Calisto reads the embedded update information, checks the
-  release it names, downloads the new file, verifies it against the pinned
-  key and keeps the previous version for rollback.
+Built in F5-B (0.10, protocol v9). Design: `docs/superpowers/specs/2026-12-26-calisto-f5b-appimage-design.md`.
 
-Write this area; no existing tool does it without running the file or adding
-a resident daemon.
+- **Read without running.** Type 2 images only (ELF runtime, squashfs payload at the end of the section header
+  table), the machine's architecture, at most 2 GiB. `calisto-appimage-read` (crate `calisto-appimage`, backhand)
+  reads the image from a read-only descriptor and extracts it in bubblewrap with every namespace unshared and only
+  the target bound: tree at most 8 GiB, 200 000 inodes, depth 64; device nodes skipped, setuid bits cleared, hard
+  links copied, no write through a link. Calisto never runs the file, never makes it executable and never calls
+  `--appimage-extract`. In the service the box is a transient user unit, as the antivirus engine.
+- **Facts from the tree.** One root desktop entry, its `Exec` (no shell line; a bare name means `AppRun`), icon,
+  version, Electron (the Chromium signs of 6.3 or `app.asar` with a binary naming `libnode.so`/`Electron/`), the X11
+  rule of 6.3, and proposals for network, GPU and sound from the libraries the tree names. Proposals are never
+  ticked by Calisto.
+- **Signature.** `.sha256_sig` and `.sig_key`: SHA-256 of the file with both sections zeroed, signed as its
+  lowercase hex; `gpg --show-keys` and `gpgv` check it in bubblewrap. The first signed version pins the key; a
+  version signed by another key, or unsigned after a signed one, waits as `pending.AppImage` until the person types
+  the app's name. Unsigned images install, said «Sin firma».
+- **Scan.** The new tree is one F8 job before the switch; a detection refuses and deletes it; no engine means
+  «sin analizar». A later detection in the current tree writes `detected.json`, and `calisto-run` then refuses the
+  profiled launch with the notice («Abrir sin perfil esta vez» still opens it).
+- **Integrate.** An F5-A profile with an `[appimage]` table and `exec` in `current/tree/`; its menu entry
+  `org.calisto.run.<name>.desktop` with the icon's absolute path. The box binds the current tree read-only at
+  `/app` by descriptor, sets `APPDIR=/app`, and adds `--no-sandbox --ozone-platform-hint=auto` after an Electron's
+  program inside the box only. Panic and «Abrir sin perfil esta vez» run the host tree with `APPDIR`.
+- **Update and rollback.** Only on request (`calisto appimage buscar`, Malaquita): `zsync|…` and
+  `gh-releases-zsync|…` lines, the `.zsync` header (first 64 KiB), the whole file by curl, checked against its
+  length and SHA-1, then read like a new file and against the pin. The current version is kept extracted with its
+  file, the previous one as its file only; rollback re-extracts it. A tree in use is deleted once no instance runs.
+- **Remove.** Tree, profile and menu entry go; both files go to the freedesktop trash; the home stays. Every step
+  is journalled and `calisto undo` reverses it.
 
 ### 6.3 Running isolated
 
@@ -555,6 +567,8 @@ F8 design: `docs/superpowers/specs/2026-12-24-f8-antivirus-design.md`.
   the hash, recreates a missing directory and never overwrites: an occupied
   path gets `name (devuelto).ext`. «No volver a avisar» adds an exemption keyed
   by SHA-256 and signature. Calisto deletes nothing.
+- **AppImage store (F5-B).** `$XDG_DATA_HOME/calisto/appimages` is report-only: a detection there is `held` and
+  never moved; its trees join the daily pass. A new tree is scanned before it is switched in (6.2).
 
 ClamAV detects by signature and its signatures lean toward Windows malware.
 
@@ -690,7 +704,8 @@ The second `rm` line also drops an own entry Calisto replaced;
 | `$XDG_STATE_HOME/calisto/scan/` | Antivirus state: added folders (`paths.json`), exemptions (`allow.json`, at most 1024), the daily pass cursor (`pass.json`), scan history |
 | `$XDG_DATA_HOME/calisto/quarantine/q-NNNNNN/` | A quarantined file: `data` (0400) and `record.json` (0600) in a 0700 directory |
 | `$XDG_RUNTIME_DIR/calisto/clamd/` | The engine's configuration and socket while it runs (0700) |
-| `$XDG_DATA_HOME/calisto/` | AppImage versions |
+| `$XDG_DATA_HOME/calisto/appimages/<name>/` | AppImage store: `v<k>/file.AppImage` (0600), `v<k>/tree/` (current only), `v<k>/icon.<ext>`, links `current`, `previous` and `icon.<ext>`, `pending.AppImage` (a version waiting for review), `key.json` and `key.gpg` (the pin), `state.json` (0600, at most 64 KiB), `detected.json`; `.job.lock` beside them |
+| `$XDG_DATA_HOME/Trash/` | Only `calisto appimage quitar` writes there: the two `.AppImage` files and their `.trashinfo`, so undo takes them back |
 | `$XDG_CONFIG_HOME/paru/paru.conf` | Two `[bin]` keys and `MinimumReleaseAge`, only on `calisto aur setup --write`, with a `.calisto-backup` copy; paru keeps its own clones |
 | `$XDG_RUNTIME_DIR/calisto.sock` | Session socket |
 | `/etc/calisto/calistod.toml`, `/etc/calisto/disabled` | System settings, the kill switch |
@@ -709,7 +724,7 @@ Calisto makes four kinds of request, each with a switch in the configuration:
 |---|---|---|
 | Advisory list | `security.archlinux.org` | Nothing about the machine; it downloads the whole list |
 | AUR metadata | `aur.archlinux.org/rpc/v5/info` | The package base being reviewed, once per gate; paru does the git fetch |
-| AppImage update check | The address embedded in each AppImage | A request for the latest release |
+| AppImage update check | The image's own `zsync` host, `api.github.com` for `gh-releases-zsync`, and GitHub's asset hosts | The control file request, the release query (no token) and the download, only when asked; `[appimage] updates = false` turns it off |
 | Sources of an AUR build | The hosts in the approved `.SRCINFO` | What makepkg sends today |
 
 ClamAV's signatures come from the system's `freshclam`, which Calisto does
@@ -792,3 +807,10 @@ Approved by the author on 2026-12-24.
 | D51 | GPU and sound | `renderD*` only; the `pulse` socket only, labelled as including the microphone | Whole `/dev/dri`; the native PipeWire socket |
 | D52 | X11 | Not offered: an app that needs it gets no profile | Offered as a broad grant |
 | D53 | Portals | Filtered per interface in xdg-dbus-proxy; the profile's list is enforced | The whole `org.freedesktop.portal.Desktop` name, as Flatpak |
+| D54 | Who does AppImage (F5-B B1) | Calisto reads, checks, installs, updates, rolls back and removes over protocol v9; Malaquita is the door; Barita shows the profile and the key review | Everything in Barita; both install |
+| D55 | Permissions at install (B2) | The closed F5-A profile; proposals from the tree, never ticked | Proposals ticked; no proposals |
+| D56 | Electron (B3) | Detected; `--no-sandbox --ozone-platform-hint=auto` inside the box only, said out loud | Refusing Electron; dropping `--disable-userns` for it |
+| D57 | Versions on disk (B4) | Current extracted with its file, previous as its file only | Both extracted |
+| D58 | Squashfs reader (N1) | `backhand`, pure Rust, bundled C for xz and zstd; 25 new crates (C0) | An own reader |
+| D59 | Signatures (N2) | `gpg --show-keys` and `gpgv` as boxed children, keys pinned on first use | An OpenPGP crate |
+| D60 | Downloads (N3) | The whole file by curl; no zsync delta | Delta: a large parser surface |

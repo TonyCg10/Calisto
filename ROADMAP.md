@@ -20,7 +20,7 @@ F0 Documents (done)
       -> F4 calistod: see the network          0.4
           -> F7 Block the network              0.7
       -> F5-A Run isolated                     0.9
-          -> F5-B AppImage, on top of A
+          -> F5-B AppImage, on top of A         0.10
           -> F9 Mark isolated windows (niri fork)
       -> F8 Antivirus                          0.8
   -> 1.0: every area delivered, protocol frozen, threat model reviewed
@@ -227,7 +227,10 @@ portals, and `calisto panic` starts every application unprofiled again.
 
 ## F5-B: AppImage
 
-**Status:** not designed. It is designed after F5-A, on top of it.
+**Status:** Calisto's part (E1, 0.10, protocol v9, `calisto appimage`) built on branch `f5b-appimage`, not merged.
+Design, plan and evidence: `docs/superpowers/specs/2026-12-26-calisto-f5b-appimage-design.md`,
+`docs/superpowers/plans/2026-12-26-calisto-f5b-plan.md`, `docs/evidence/2026-12-f5b.md`. Barita's part (E2) is a
+Celestina delivery after E1 is on `main`; Malaquita's door is Malaquita's program.
 
 ### Outcome
 

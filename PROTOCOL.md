@@ -298,7 +298,7 @@ its release and is installed together with `calisto-session`.
 | F7 | Version 6 ([PROTOCOL-V6.md](PROTOCOL-V6.md)): area `net_rules`, requests `net_rule_add`, `net_rule_remove`, `net_keep`, `net_revert`, `net_resume`, reply `net_result`, error `refused` with a reason; mode `enforce` |
 | F8 | Version 7 ([PROTOCOL-V7.md](PROTOCOL-V7.md)): areas `scans` and `quarantine`, requests `scan` and `scan_stop`, actions `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove`, `overview.antivirus` |
 | F5-A | Version 8 ([PROTOCOL-V8.md](PROTOCOL-V8.md)): areas `profiles` and `profile_candidates`; actions to create, edit and remove a profile and to set the panic flag |
-| F5-B | Area `appimages`; actions to install, update and roll back an AppImage; later |
+| F5-B | Version 9 ([PROTOCOL-V9.md](PROTOCOL-V9.md)): area `appimages`; requests `appimage_inspect` and `appimage_check`; actions to install, update, roll back, remove, review a key, cancel and dismiss |
 
 An action's result will carry one status, in the vocabulary Celestina and
 Melibea already use: `applied`, `already`, `refused` (Calisto did not try),

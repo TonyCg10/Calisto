@@ -1346,3 +1346,105 @@ fn profile_remove_refuses_an_appimage_profile() {
     }
     assert!(rig.profile().is_file());
 }
+
+/// Every `.AppImage` copy under `dir`: none ever gains an execute bit.
+fn images_not_executable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in fs::read_dir(dir).expect("dir").flatten() {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).expect("meta");
+        if meta.is_dir() && !path.ends_with("tree") {
+            images_not_executable(&path);
+        } else if meta.is_file() && path.extension().is_some_and(|e| e == "AppImage") {
+            assert_eq!(meta.permissions().mode() & 0o111, 0, "{}", path.display());
+        }
+    }
+}
+
+#[test]
+fn install_inspect_update_rollback_never_execute_the_file() {
+    let Some(rig) = rig() else { return };
+    let marker = rig.tmp.path().join("ran");
+    // The tree's AppRun writes the marker if anything ever runs it; the image's runtime stub cannot be
+    // run at all (no program headers), so its file mode is what is checked.
+    let image = |version: &str| {
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=App\nExec=AppRun %U\nIcon=app\nX-AppImage-Version={version}\n"
+        );
+        let apprun = format!("#!/bin/sh\necho ran > '{}'\n", marker.display());
+        build_image(&FixtureSpec {
+            nodes: vec![
+                Node::file("AppRun", apprun.as_bytes(), 0o755),
+                Node::file("app.desktop", entry.as_bytes(), 0o644),
+                Node::file("app.png", b"\x89PNG\r\n\x1a\n\0\0\0\0", 0o644),
+                Node::file("release", version.as_bytes(), 0o644),
+            ],
+            ..FixtureSpec::default()
+        })
+    };
+    let (path, _) = rig.download("App-1.AppImage", &image("1.0"));
+    assert!(super::inspect(&rig.env, &path).is_ok());
+    rig.run(&rig.install_action(&image("1.0"))).expect("install");
+    let (path, sha256) = rig.download("App-2.AppImage", &image("2.0"));
+    let update = Action::AppimageInstall {
+        path,
+        sha256,
+        replace: true,
+        grants: Grants {
+            network: false,
+            dri: false,
+            pulseaudio: false,
+        },
+    };
+    let done = rig.run(&update).expect("update by hand");
+    assert_eq!(done.status, ResultStatus::Applied, "{done:?}");
+    assert_eq!(rig.version().as_deref(), Some("2.0"));
+    let back = rig
+        .run(&Action::AppimageRollback {
+            name: "app".to_owned(),
+        })
+        .expect("rollback");
+    assert_eq!(back.status, ResultStatus::Applied, "{back:?}");
+    assert_eq!(rig.version().as_deref(), Some("1.0"));
+    assert!(!marker.exists(), "something ran the image's code");
+    images_not_executable(rig.tmp.path());
+}
+
+/// C0's real samples, read only (`appimage_inspect`), never run: `CALISTO_SAMPLES=<dir>`.
+#[test]
+fn samples_are_inspected_and_never_run() {
+    let Some(dir) = std::env::var_os("CALISTO_SAMPLES") else {
+        eprintln!("skipped: CALISTO_SAMPLES is not set");
+        return;
+    };
+    let Some(rig) = rig() else { return };
+    for entry in fs::read_dir(&dir).expect("samples").flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "AppImage") {
+            continue;
+        }
+        let before = fs::metadata(&path).expect("sample").permissions();
+        let inspected = super::inspect(&rig.env, path.to_str().expect("utf-8"));
+        eprintln!("{}: {inspected:?}", path.display());
+        let inspected = inspected.expect("inspects");
+        assert!(!inspected.name.is_empty());
+        assert_eq!(fs::metadata(&path).expect("sample").permissions(), before);
+    }
+}
+
+/// The service's path: the reader's box as a transient user unit. Only with `CALISTO_UNITS_TEST=1`, since it
+/// asks the running user manager for a unit (which ends with the reader).
+#[test]
+fn the_reader_runs_as_a_transient_unit() {
+    if std::env::var_os("CALISTO_UNITS_TEST").is_none_or(|v| v != "1") {
+        eprintln!("skipped: CALISTO_UNITS_TEST is not 1");
+        return;
+    }
+    let Some(mut rig) = rig() else { return };
+    rig.env.tools.units = true;
+    let (path, sha256) = rig.download("App-x86_64.AppImage", &Fixture::default().bytes());
+    let inspected = super::inspect(&rig.env, &path).expect("inspects through systemd-run");
+    assert_eq!((inspected.name.as_str(), inspected.sha256.as_str()), ("app", sha256.as_str()));
+    rig.install(&Fixture::default());
+    assert!(rig.app().tree(rig.current()).join("AppRun").is_file());
+}

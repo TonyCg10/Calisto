@@ -51,8 +51,9 @@ Read when the trigger applies, before acting on that matter:
 
 ## Checks
 
-The workspace has seven crates (`calisto-proto`, `calisto-core`, `calisto-session`, `calisto-cli`,
-`calisto-aur`, `calisto-run`, `calistod`); none needs clang or root to build or test. The kernel programs in `bpf/`
+The workspace has eight crates (`calisto-proto`, `calisto-core`, `calisto-session`, `calisto-cli`,
+`calisto-aur`, `calisto-run`, `calisto-appimage`, `calistod`); `calisto-appimage` is the AppImage reader, which the
+session and the command line run only inside bubblewrap. None needs clang or root to build or test. The kernel programs in `bpf/`
 build with `scripts/build-bpf.sh` (clang, `llvm-objdump`, `/usr/include/bpf`) and `calistod --features embed`
 needs that object (`scripts/install.sh` does both). Run:
 

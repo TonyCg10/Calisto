@@ -22,7 +22,11 @@ fn main() {
 
 fn report() -> Vec<String> {
     let mut out = Vec::new();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Options the launcher puts before the words (an Electron's flags) are not the mode.
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .skip_while(|a| a.starts_with("--"))
+        .collect();
     let Some((mode, rest)) = args.split_first() else {
         out.push("usage".into());
         return out;
@@ -48,6 +52,17 @@ fn report() -> Vec<String> {
                     Err(e) => out.push(format!("ls {dir} denied {}", e.kind())),
                 }
             }
+        }
+        "app" => {
+            // An AppImage's tree: where `APPDIR` points, and whether the box can change it.
+            let dir = std::env::var("APPDIR").unwrap_or_default();
+            out.push(format!("appdir {dir}"));
+            let written = fs::write(format!("{dir}/written"), "x");
+            out.push(format!(
+                "write {}",
+                written.map_or_else(|e| format!("denied {}", e.kind()), |()| "ok".to_owned())
+            ));
+            out.push(format!("argv {}", std::env::args().collect::<Vec<_>>().join(" ")));
         }
         "tcp" => {
             for addr in rest {
