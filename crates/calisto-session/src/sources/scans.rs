@@ -47,6 +47,7 @@ struct BusLate(Bus);
 impl LateNotice for BusLate {
     fn late(&mut self, days: u64) {
         self.0.send(&Notice {
+            urgent: false,
             summary: copy::late_summary(days),
             body: copy::LATE_BODY.to_owned(),
             app: None,

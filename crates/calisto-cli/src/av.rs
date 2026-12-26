@@ -18,7 +18,8 @@ use crate::aur::{Terminal, answer, put};
 use crate::client::{ClientError, request, request_at};
 use crate::copy::{self, av};
 use crate::offline;
-use crate::views::{RenderOptions, decode, tilde};
+use crate::services_act::KILL_SWITCH;
+use crate::views::{decode, tilde};
 
 const EXIT_ERROR: u8 = 1;
 const EXIT_DECLINED: u8 = 1;
@@ -114,6 +115,7 @@ fn quarantine_files(items: &[Value]) -> Vec<QuarantineItem> {
 fn act(
     socket: Option<&Path>,
     action: &Action,
+    config: Option<&Path>,
     local: &dyn Fn(&calisto_core::Roots, &str) -> ActionResult,
 ) -> Result<ActionResult, String> {
     if let Some(socket) = socket {
@@ -129,8 +131,22 @@ fn act(
             Err(e) => return Err(copy::client_error(&e)),
         }
     }
-    let roots = offline::journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
+    let roots = local_roots(action, config)?;
     Ok(local(&roots, &rfc3339(SystemTime::now())))
+}
+
+/// Giving a file back only undoes what Calisto did, so it runs with the actions off too, like `calisto
+/// undo`. Any other change obeys the switches the service obeys.
+fn local_roots(action: &Action, config: Option<&Path>) -> Result<calisto_core::Roots, String> {
+    if matches!(action, Action::QuarantineRestore { .. }) {
+        return offline::journal_roots().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned());
+    }
+    let path = config
+        .map(Path::to_owned)
+        .or_else(calisto_session::config_path)
+        .ok_or_else(|| copy::NO_CONFIG.to_owned())?;
+    let state = calisto_session::state_dir().ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())?;
+    offline::action_roots(Some(&path), Path::new(KILL_SWITCH), &state)
 }
 
 fn act_local(action: &Action) -> impl Fn(&calisto_core::Roots, &str) -> ActionResult + '_ {
@@ -140,7 +156,7 @@ fn act_local(action: &Action) -> impl Fn(&calisto_core::Roots, &str) -> ActionRe
     }
 }
 
-pub fn run_scan(command: &ScanCommand, _options: &RenderOptions) -> ExitCode {
+pub fn run_scan(command: &ScanCommand, config: Option<&Path>) -> ExitCode {
     match command {
         ScanCommand::Quick => start(ScanWhat::Quick, None),
         ScanCommand::Path(path) => match absolute(path) {
@@ -149,14 +165,14 @@ pub fn run_scan(command: &ScanCommand, _options: &RenderOptions) -> ExitCode {
         },
         ScanCommand::Stop => stop(),
         ScanCommand::Watch { path, remove } => match absolute(path) {
-            Ok(path) => watch(&path, *remove),
+            Ok(path) => watch(&path, *remove, config),
             Err(why) => fail(&why),
         },
-        ScanCommand::AllowRevoke(id) => revoke(id),
+        ScanCommand::AllowRevoke(id) => revoke(id, config),
     }
 }
 
-fn watch(path: &str, remove: bool) -> ExitCode {
+fn watch(path: &str, remove: bool, config: Option<&Path>) -> ExitCode {
     let action = if remove {
         Action::ScanPathRemove {
             path: path.to_owned(),
@@ -167,7 +183,7 @@ fn watch(path: &str, remove: bool) -> ExitCode {
         }
     };
     let socket = socket();
-    match act(socket.as_deref(), &action, &act_local(&action)) {
+    match act(socket.as_deref(), &action, config, &act_local(&action)) {
         Ok(result) => match result.status {
             ResultStatus::Applied => {
                 let name = base_name(path);
@@ -201,7 +217,7 @@ fn split_allow_id(id: &str) -> Option<(&str, &str)> {
     (calisto_proto::is_sha256_hex(sha) && !signature.is_empty()).then_some((sha, signature))
 }
 
-fn revoke(id: &str) -> ExitCode {
+fn revoke(id: &str, config: Option<&Path>) -> ExitCode {
     let Some((sha256, signature)) = split_allow_id(id) else {
         return fail(av::BAD_ALLOW_ID);
     };
@@ -210,7 +226,7 @@ fn revoke(id: &str) -> ExitCode {
         signature: signature.to_owned(),
     };
     let socket = socket();
-    match act(socket.as_deref(), &action, &act_local(&action)) {
+    match act(socket.as_deref(), &action, config, &act_local(&action)) {
         Ok(result) => match result.status {
             ResultStatus::Applied => {
                 let name = result.effects.iter().find_map(|e| match e {
@@ -376,7 +392,7 @@ fn finish_lines(
     lines
 }
 
-pub fn run_quarantine(command: &QuarantineCommand, _options: &RenderOptions) -> ExitCode {
+pub fn run_quarantine(command: &QuarantineCommand) -> ExitCode {
     let QuarantineCommand::Restore { id, allow } = command;
     let socket = socket();
     let items = match quarantine_items(socket.as_deref()) {
@@ -394,7 +410,7 @@ pub fn run_quarantine(command: &QuarantineCommand, _options: &RenderOptions) -> 
         allow: *allow,
     };
     let apply = || {
-        act(socket.as_deref(), &action, &|roots, now| {
+        act(socket.as_deref(), &action, None, &|roots, now| {
             calisto_core::qstore::restore(roots, id, *allow, now)
         })
     };
@@ -434,16 +450,21 @@ fn restore_flow(
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect::<String>()
     };
-    let mut prompt = av::restore_intro(&clean(&item.signature), &clean(&tilde(&item.from, home)));
+    let name = clean(&item.name);
+    let mut prompt = av::restore_intro(
+        &name,
+        &clean(&item.signature),
+        &clean(&tilde(&item.from, home)),
+    );
     if Path::new(&item.from).symlink_metadata().is_ok() {
-        prompt.push_str(&av::restore_busy(&clean(&item.name)));
+        prompt.push_str(&av::restore_busy(&name));
     }
-    prompt.push_str(av::restore_prompt());
+    prompt.push_str(&av::restore_prompt(&name));
     let typed = put(&mut t.output, &prompt)
         .ok()
         .and_then(|()| answer(&mut t.input));
-    if typed.as_deref() != Some(item.name.as_str()) {
-        println!("{}", av::NOT_RESTORED);
+    if typed.as_deref() != Some(name.as_str()) {
+        println!("{}", av::not_restored(&name));
         return EXIT_DECLINED;
     }
     let result = match apply() {
@@ -605,6 +626,41 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(calisto_core::qstore::items(&roots).0.len(), 1);
         assert_eq!(allowed(&roots), 0);
+    }
+
+    #[test]
+    fn the_question_names_the_file_and_not_the_signature() {
+        let intro = av::restore_intro("tool.exe", SIG, "~/Descargas/tool.exe");
+        assert!(intro.starts_with("Archivo: tool.exe\n"), "{intro}");
+        assert!(av::restore_prompt("tool.exe").contains("tool.exe"));
+        assert!(av::not_restored("tool.exe").contains("tool.exe"));
+    }
+
+    #[test]
+    fn with_the_service_stopped_a_new_change_obeys_the_switches() {
+        let (tmp, _) = roots("switches");
+        let (config, kill) = (tmp.0.join("config.toml"), tmp.0.join("disabled"));
+        let enabled =
+            || offline::action_roots(Some(&config), &kill, &tmp.0.join("state")).map(|r| r.enabled);
+        std::fs::write(&config, "").unwrap();
+        assert_eq!(enabled(), Ok(true));
+        std::fs::write(&kill, "").unwrap();
+        assert_eq!(enabled(), Ok(false), "the kill switch");
+        std::fs::remove_file(&kill).unwrap();
+        std::fs::write(&config, "[actions]\nenabled = false\n").unwrap();
+        assert_eq!(enabled(), Ok(false), "[actions] enabled = false");
+        std::fs::write(&config, "[actions\n").unwrap();
+        assert!(enabled().is_err(), "a broken configuration");
+        let watch = Action::ScanPathAdd {
+            path: "/x".to_owned(),
+        };
+        std::fs::write(&config, "[actions]\nenabled = false\n").unwrap();
+        assert!(local_roots(&watch, Some(&config)).is_ok_and(|r| !r.enabled));
+        let restore = Action::QuarantineRestore {
+            id: "q-000001".to_owned(),
+            allow: false,
+        };
+        assert!(local_roots(&restore, Some(&config)).is_ok_and(|r| r.enabled));
     }
 
     #[test]

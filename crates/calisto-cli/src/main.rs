@@ -745,8 +745,8 @@ fn main() -> ExitCode {
         Command::Services(ref act) => services_act::run(act, &args),
         Command::Net(ref command) => net_command(command, &args),
         Command::Panic => panic_command(),
-        Command::Scan(ref command) => av::run_scan(command, &render_options(&args)),
-        Command::Quarantine(ref command) => av::run_quarantine(command, &render_options(&args)),
+        Command::Scan(ref command) => av::run_scan(command, args.config.as_deref()),
+        Command::Quarantine(ref command) => av::run_quarantine(command),
         Command::Aur(ref command) => aur::run(command, &args, &render_options(&args)),
         _ => match talk(&args) {
             Ok(()) => ExitCode::SUCCESS,

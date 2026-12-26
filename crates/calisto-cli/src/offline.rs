@@ -1,6 +1,7 @@
 //! Direct reading for a stopped service: the session library's collectors, run in-process.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::SystemTime;
 
 use calisto_core::overview;
@@ -31,6 +32,19 @@ const AREAS: [Area; 9] = [
 /// The user's roots with actions on: the command line reads and undoes with the service stopped.
 pub fn journal_roots() -> Option<calisto_core::Roots> {
     calisto_session::user_roots(&state_dir()?, true)
+}
+
+/// The user's roots for a new change made with the service stopped: off when `[actions]` or the kill
+/// switch say so, as in the service. A configuration that does not load is an error.
+pub fn action_roots(
+    config: Option<&Path>,
+    kill_switch: &Path,
+    state: &Path,
+) -> Result<calisto_core::Roots, String> {
+    let config = calisto_core::load_config(config).map_err(|e| copy::config_invalid(&e))?;
+    calisto_session::user_roots(state, config.actions.enabled)
+        .map(|roots| crate::services_act::gated(roots, kill_switch))
+        .ok_or_else(|| copy::NO_JOURNAL_DIR.to_owned())
 }
 
 fn values<T: Serialize>(items: &[T]) -> Vec<Value> {

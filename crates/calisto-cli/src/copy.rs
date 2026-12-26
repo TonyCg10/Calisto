@@ -1454,7 +1454,6 @@ No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Q
     pub const STOP_NONE: &str = "No hay ningún análisis en marcha.";
     pub const STOPPED: &str = "Detenido. Lo analizado hasta ahora cuenta.";
     pub const NOTHING_FOUND: &str = "Nada encontrado.";
-    pub const NOT_RESTORED: &str = "No se ha devuelto nada.";
     pub const NO_TERMINAL: &str = "no hay terminal para preguntar; nada cambia";
     pub const WAIT_LOST: &str = "No se pudo ver cómo acabó el análisis; mira calisto scan.";
     pub const BAD_PATH: &str = "no se puede leer esa ruta";
@@ -1636,9 +1635,9 @@ No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Q
 
     // ---- restore ----
 
-    pub fn restore_intro(signature: &str, dest: &str) -> String {
+    pub fn restore_intro(name: &str, signature: &str, dest: &str) -> String {
         format!(
-            "ClamAV reconoce en este archivo «{signature}».\nVuelve con los mismos bytes a {dest}.\n"
+            "Archivo: {name}\nClamAV reconoce en él «{signature}».\nVuelve con los mismos bytes a {dest}.\n"
         )
     }
 
@@ -1649,8 +1648,12 @@ No mira la memoria (ClamAV solo lo hace en Windows) ni /usr (para eso: pacman -Q
         )
     }
 
-    pub fn restore_prompt() -> &'static str {
-        "Escribe su nombre para devolverlo: "
+    pub fn restore_prompt(name: &str) -> String {
+        format!("Para devolverlo, escribe el nombre del archivo ({name}): ")
+    }
+
+    pub fn not_restored(name: &str) -> String {
+        format!("No se ha devuelto nada: había que escribir el nombre del archivo, {name}.")
     }
 
     pub const RESTORED: &str = "Devuelto.";
