@@ -775,32 +775,40 @@ fn net_command(command: &NetCommand, args: &Args) -> ExitCode {
     }
 }
 
-/// The flag of the isolated applications is the person's, in their state directory; the network blocks are
-/// root's. Each user raises its own, and is told about the other.
+/// Both halves of `calisto panic`. As the person: their applications first, then the network with the
+/// password. As root: the network, then the applications as whoever ran `sudo`.
 fn panic_command(on: bool, args: &Args) -> ExitCode {
-    let uid = panic::effective_uid();
-    if uid == 0 && (!on || args.dry_run) {
-        println!(
-            "{}",
-            if on {
-                copy::PANIC_ROOT_DRY
-            } else {
-                copy::PANIC_ROOT_OFF
-            }
-        );
-        return ExitCode::SUCCESS;
-    }
-    if uid != 0 {
-        let done = profile_command(None, args);
-        if !on || args.dry_run || args.json || done != ExitCode::SUCCESS {
-            return done;
+    let json = args.json;
+    let mut say = |line: &str| {
+        if !json {
+            println!("{line}");
         }
-        println!();
+    };
+    if panic::effective_uid() == 0 {
+        let report = panic::as_root(on, args.dry_run, &mut panic::System, &mut say);
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"panic": on, "apps": report.apps, "network": report.network})
+            );
+        }
+        return if report.complete() {
+            ExitCode::SUCCESS
+        } else {
+            fail(copy::PANIC_PARTIAL)
+        };
     }
-    match panic::run(uid, &mut panic::System, &mut |line| println!("{line}")) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(why) => fail(&why),
+    let apps = profile_command(None, args);
+    if json {
+        // The person's half only; root's half reads this answer when it runs this very command.
+        return apps;
     }
+    let ask = panic::can_ask();
+    let network = panic::network_as_person(on, args.dry_run, ask, &mut panic::System, &mut say);
+    if matches!(network, "failed" | "needs_root") {
+        return fail(copy::PANIC_PARTIAL);
+    }
+    apps
 }
 
 fn main() -> ExitCode {

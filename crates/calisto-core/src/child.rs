@@ -60,9 +60,18 @@ pub struct Output {
     pub stdout: Vec<u8>,
 }
 
+/// Who a child of a root process runs as: the ids, no supplementary group, and nothing of root's environment
+/// but `env`.
+pub struct RunAs<'a> {
+    pub uid: u32,
+    pub gid: u32,
+    pub env: &'a [(&'a str, &'a str)],
+}
+
 fn spawn_child(
     argv: &[&str],
     input: Option<&[u8]>,
+    run_as: Option<&RunAs>,
 ) -> Result<(Child, Receiver<Vec<u8>>), ChildError> {
     let Some((program, rest)) = argv.split_first() else {
         return Err(ChildError::Io(io::Error::new(
@@ -70,7 +79,17 @@ fn spawn_child(
             "empty argv",
         )));
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(who) = run_as {
+        // With a uid and no group list, the standard library drops root's supplementary groups.
+        command
+            .env_clear()
+            .envs(who.env.iter().copied())
+            .current_dir("/")
+            .gid(who.gid)
+            .uid(who.uid);
+    }
+    let mut child = command
         .args(rest)
         .env("LC_ALL", "C")
         .stdin(if input.is_some() {
@@ -153,7 +172,19 @@ fn terminate(child: &mut Child) {
 /// # Errors
 /// `Missing`, `TooLarge`, `TimedOut`, `Interrupted` or `Io`; the group is gone when it returns.
 pub fn run_child_output(spec: &ChildSpec, shutdown: &AtomicBool) -> Result<Output, ChildError> {
-    run_output(spec, None, shutdown)
+    run_output(spec, None, None, shutdown)
+}
+
+/// Like [`run_child_output`], as another user; only root can.
+///
+/// # Errors
+/// Those of [`run_child_output`]; `Io` when the ids could not be taken, and then nothing ran.
+pub fn run_child_as(
+    spec: &ChildSpec,
+    who: &RunAs,
+    shutdown: &AtomicBool,
+) -> Result<Output, ChildError> {
+    run_output(spec, None, Some(who), shutdown)
 }
 
 /// Like [`run_child`], with `input` written to the child's stdin, which then closes.
@@ -165,7 +196,7 @@ pub fn run_child_with_input(
     input: &[u8],
     shutdown: &AtomicBool,
 ) -> Result<Vec<u8>, ChildError> {
-    let output = run_output(spec, Some(input), shutdown)?;
+    let output = run_output(spec, Some(input), None, shutdown)?;
     if output.code == Some(0) {
         Ok(output.stdout)
     } else {
@@ -176,10 +207,11 @@ pub fn run_child_with_input(
 fn run_output(
     spec: &ChildSpec,
     input: Option<&[u8]>,
+    run_as: Option<&RunAs>,
     shutdown: &AtomicBool,
 ) -> Result<Output, ChildError> {
     let started = Instant::now();
-    let (mut child, rx) = spawn_child(spec.argv, input)?;
+    let (mut child, rx) = spawn_child(spec.argv, input, run_as)?;
     let mut stdout = Vec::new();
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -252,7 +284,7 @@ impl StreamChild {
     /// # Errors
     /// `Missing` or `Io`.
     pub fn spawn(argv: &[&str]) -> Result<Self, ChildError> {
-        let (child, pieces) = spawn_child(argv, None)?;
+        let (child, pieces) = spawn_child(argv, None, None)?;
         Ok(StreamChild { child, pieces })
     }
 
@@ -301,6 +333,37 @@ mod tests {
             stdout_cap: cap,
             deadline: Duration::from_millis(deadline_ms),
         }
+    }
+
+    /// As root (`unshare --map-auto --map-root-user` is enough) the child has the ids, no other group and only
+    /// the environment given; as anyone else nothing runs.
+    #[test]
+    fn a_child_takes_the_ids_of_another_user_or_does_not_run() {
+        let spec = ChildSpec {
+            argv: &["/usr/bin/sh", "-c", "id -u; id -G; pwd; env"],
+            stdout_cap: 4096,
+            deadline: Duration::from_secs(5),
+        };
+        let who = RunAs {
+            uid: 7,
+            gid: 9,
+            env: &[("HOME", "/h")],
+        };
+        let result = run_child_as(&spec, &who, &AtomicBool::new(false));
+        if !rustix::process::geteuid().is_root() {
+            assert!(matches!(result, Err(ChildError::Io(_))));
+            return;
+        }
+        let output = result.unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("7"));
+        assert_eq!(lines.next(), Some("9"));
+        assert_eq!(lines.next(), Some("/"));
+        assert!(
+            text.contains("HOME=/h") && !text.contains("USER="),
+            "{text}"
+        );
     }
 
     #[test]

@@ -482,7 +482,7 @@ impl Cmd<'_> {
         if self.flags.json {
             let via = if by_service { "service" } else { "direct" };
             let status = if dry_run { "dry_run" } else { "applied" };
-            let value = serde_json::json!({"status": status, "panic": on, "via": via});
+            let value = serde_json::json!({"status": status, "panic": on, "via": via, "network": "untouched"});
             self.print_json(&value)?;
             return Ok(Done::Ok);
         }

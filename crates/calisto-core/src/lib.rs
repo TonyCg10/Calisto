@@ -39,7 +39,8 @@ pub use actions::{
 };
 pub use advisories::{AdvisoryError, Group, MAX_GROUPS, findings, parse_tracker};
 pub use child::{
-    ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output, run_child_with_input,
+    ChildError, ChildSpec, Output, RunAs, StreamChild, run_child, run_child_as, run_child_output,
+    run_child_with_input,
 };
 pub use config::{
     ActionsConfig, AvConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig,

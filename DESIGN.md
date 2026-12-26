@@ -618,12 +618,16 @@ example `app-niri-sh-<n>.scope`).
 
 **Undo.** Each service keeps an append-only journal: the action, its inverse
 and its state. `calisto undo <id>` and `calisto undo --all` replay inverses.
-`calisto panic` has two halves. Run by the person, it writes the flag
+`calisto panic` does two things in one order. It writes the flag
 `$XDG_STATE_HOME/calisto/panic`, which makes `calisto-run` start every
-application without its profile (`calisto panic --off` removes it), and prints
-the two commands that end the network blocks. Run as root, it stops `calistod`,
-which takes its table with it, and writes `/etc/calisto/disabled`; the person
-removes that file by hand. `calisto-run` reads the flag and nothing else, so
+application without its profile, and it ends the network blocks: it writes
+`/etc/calisto/disabled` and stops `calistod`, which takes its table with it.
+Run by the person, it raises the flag and asks for the password through `sudo`
+on a terminal, or prints the two commands. Run with `sudo`, it does the network
+first and then runs itself as the user in `SUDO_UID`, so root never writes in a
+home; without a clear user it does the network only. It says what it did and
+what it did not, and exits with 1 when a half is missing. `--off` removes the
+flag and prints how to bring the blocks back. `calisto-run` reads the flag and nothing else, so
 panic and undo work with the services stopped. The manual equivalents (`nft
 delete table inet calisto` is refused while its owner lives):
 

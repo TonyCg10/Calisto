@@ -29,8 +29,8 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
                          net unblock ID, net revert, net resume, net protected
   perfil                 aplicaciones que se abren aisladas
   perfil crear|ver|quitar|editar|buscar NOMBRE
-  panic [--off]          las aplicaciones aisladas arrancan sin perfil; --off lo quita
-  sudo calisto panic     quita todos los bloqueos de red: para calistod y lo desactiva
+  panic [--off]          quita los bloqueos de red (pide la contraseña) y abre sin perfil
+                         las aplicaciones aisladas; --off vuelve a aislarlas
   scan                   antivirus: estado, carpetas vigiladas y firmas
   scan quick             examen rápido de lo que podría volver a arrancar
   scan RUTA | scan stop  analiza un archivo o carpeta; para el análisis en marcha
@@ -1173,11 +1173,13 @@ pub fn net_failed(why: &str) -> String {
 
 // ---- panic ----
 
+pub const PANIC_ASK: &str = "\nQuitar también los bloqueos de red necesita tu contraseña. Si la cancelas, los bloqueos siguen.";
 pub const PANIC_NEEDS_ROOT: &str =
-    "Los bloqueos de red siguen: quitarlos necesita ser root. Corre estas dos órdenes:";
+    "\nLos bloqueos de red siguen puestos: quitarlos necesita ser root. Corre estas dos órdenes:";
 pub const PANIC_CMD_STOP: &str = "sudo systemctl stop calistod";
-pub const PANIC_CMD_DISABLE: &str = "sudo touch /etc/calisto/disabled";
-pub const PANIC_ALL: &str = "O, en una sola orden: sudo calisto panic";
+pub const PANIC_CMD_DISABLE: &str = "sudo install -D -m 0644 /dev/null /etc/calisto/disabled";
+pub const PANIC_NO_CALISTOD: &str =
+    "calistod no está instalado: no hay bloqueos de red que quitar.";
 pub const PANIC_STOPPED: &str =
     "calistod parado: la tabla de bloqueos murió con él y no queda ningún bloqueo.";
 pub const PANIC_MARKED: &str =
@@ -1192,10 +1194,31 @@ pub fn panic_mark_failed(why: &str) -> String {
 pub fn panic_stop_failed(why: &str) -> String {
     format!("no se pudo parar calistod ({why}); prueba: {PANIC_CMD_STOP}")
 }
-pub const PANIC_ROOT_NO_PROFILES: &str = "Las aplicaciones aisladas siguen con su perfil: para abrirlas sin él, corre calisto panic sin sudo.";
 pub const PANIC_ROOT_DRY: &str = "Prueba hecha: se escribiría /etc/calisto/disabled y se pararía calistod. No se ha cambiado nada.";
-pub const PANIC_ROOT_OFF: &str = "Con sudo, --off no hace nada: la marca de las aplicaciones aisladas se quita con calisto panic --off, sin sudo.";
-pub const PANIC_PARTIAL: &str = "panic no terminó: repite las órdenes que fallaron";
+pub const PANIC_NETWORK_STILL_OFF: &str =
+    "La red sigue sin los bloqueos de Calisto: /etc/calisto/disabled está puesto.";
+pub const PANIC_NO_PERSON: &str = "No está claro qué usuario pidió esto (falta SUDO_UID): sus aplicaciones aisladas no se han tocado. Corre como ese usuario calisto panic, sin sudo.";
+pub const PANIC_PARTIAL: &str = "panic no terminó: queda por hacer lo que se dice arriba";
+
+/// `home` names the flag's default place: `sudo` hides an `XDG_STATE_HOME` of the person's own.
+pub fn panic_apps_done(on: bool, name: &str, home: &str) -> String {
+    if on {
+        format!(
+            "Las aplicaciones aisladas de {name} arrancan ahora sin perfil (marca en {home}/.local/state/calisto/panic). Para volver: calisto panic --off"
+        )
+    } else {
+        format!("Las aplicaciones de {name} con perfil vuelven a arrancar aisladas.")
+    }
+}
+
+pub fn panic_apps_dry(on: bool, name: &str) -> String {
+    let what = if on { "sin perfil" } else { "aisladas" };
+    format!("Prueba hecha: las aplicaciones de {name} con perfil arrancarían {what}.")
+}
+
+pub fn panic_apps_failed(why: &str) -> String {
+    format!("Las aplicaciones aisladas siguen igual ({why}). Corre calisto panic, sin sudo.")
+}
 
 // ---------------------------------------------------------------- unit actions (F6)
 
