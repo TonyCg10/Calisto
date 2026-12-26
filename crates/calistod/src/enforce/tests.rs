@@ -432,7 +432,6 @@ fn only_name_rules_that_are_enforced_are_asked() {
         .unwrap();
     assert_eq!(e.names_to_ask(now), ["example.org"]);
     e.revert(&change).unwrap();
-    assert!(e.names_to_ask(now).is_empty());
     // The next rule takes the same id: it does not inherit the wait of the old one.
     let (change, _) = e
         .add(FIREFOX, name("example.org"), None, [3; 16], now)

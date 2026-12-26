@@ -771,7 +771,7 @@ Approved by the author on 2026-12-24.
 | D8 | Name of the Celestina window | Barita (barite, the shielding mineral) | Galena, Obsidiana |
 | D9 | ufw | Stays for inbound; Calisto shows its state | Replacing it |
 | D10 | Language of the command line | Spanish for people, English for `--json`, the protocol and diagnostics | English throughout |
-| D11 | Outbound requests | The five of section 10, each switchable | None proposed |
+| D11 | Outbound requests | The first four of section 10, each switchable; the fifth, a rule's name, was approved on 2026-12-26 with 0.10.3 | None proposed |
 | D12 | Language of the kernel programs | C with CO-RE (`clang -target bpf`, a minimal `vmlinux_min.h`), loaded by aya from Rust | Rust eBPF: it cannot emit field relocations (the language side is a pre-RFC), so bindings fit one kernel and this machine's changes weekly. Checked 2026-12-24 |
 | D13 | `calistod` capabilities in F4 | `CAP_BPF` and `CAP_PERFMON`; `CAP_NET_ADMIN` arrives with F7 | Granting the third now: nothing uses it |
 | D14 | Who persists the known destinations | `calisto-session`, under `$XDG_STATE_HOME/calisto/net/`; `calistod` writes nothing | `calistod` persisting: more root code and state parsing as root |

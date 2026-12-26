@@ -29,9 +29,9 @@ const TYPE_CNAME: u16 = 5;
 const DNS_ONLY: u64 = 1;
 const READ_TICK: Duration = Duration::from_millis(250);
 
-/// Every address of one monitor message, under each name that was asked to reach it. When a name is an alias
-/// resolved reports the target as the question and what was asked before in `collectedQuestions`; the name
-/// asked first comes last, so a cache that keeps the newest name shows that one.
+/// Every address of one monitor message, under each name that was asked to reach it. When an
+/// alias is answered in steps (part of the chain was cached) resolved reports the target as the question and
+/// what was asked before in `collectedQuestions`; the name asked first comes last, so a cache that keeps the newest name shows that one.
 #[must_use]
 pub fn parse_message(bytes: &[u8]) -> Vec<(IpAddr, String)> {
     if bytes.len() > MAX_MESSAGE {
@@ -45,7 +45,7 @@ pub fn parse_message(bytes: &[u8]) -> Vec<(IpAddr, String)> {
     for key in ["question", "collectedQuestions"] {
         let asked = params[key].as_array().into_iter().flatten().rev();
         for name in asked.filter_map(|question| question["name"].as_str()) {
-            if !names.contains(&name) && names.len() < MAX_ALIASES {
+            if !names.contains(&name) && names.len() <= MAX_ALIASES {
                 names.push(name);
             }
         }
@@ -182,17 +182,25 @@ pub fn parse_dump(bytes: &[u8]) -> io::Result<Vec<(IpAddr, String)>> {
 }
 
 /// The reply to `ResolveHostname` for `name`.
-#[must_use]
-pub fn parse_lookup(bytes: &[u8], name: &str) -> Vec<(IpAddr, String)> {
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
-        return Vec::new();
-    };
-    value["parameters"]["addresses"]
+///
+/// # Errors
+/// The reply is not JSON, or it is an error: the name does not exist, there is no DNS server.
+pub fn parse_lookup(bytes: &[u8], name: &str) -> io::Result<Vec<(IpAddr, String)>> {
+    let value: Value = serde_json::from_slice(bytes)?;
+    if let Some(error) = value["error"].as_str() {
+        let error: String = error
+            .chars()
+            .filter(char::is_ascii_graphic)
+            .take(100)
+            .collect();
+        return Err(io::Error::other(error));
+    }
+    Ok(value["parameters"]["addresses"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|found| Some((address_of(&found["address"])?, name.to_owned())))
-        .collect()
+        .collect())
 }
 
 /// One varlink call on its own connection: the reply's bytes, bounded in size and time.
@@ -238,14 +246,14 @@ pub fn cached(monitor: &Path) -> io::Result<Vec<(IpAddr, String)>> {
 /// Asks resolved for the addresses of `name`; it answers from its cache or asks the system's DNS server.
 ///
 /// # Errors
-/// The socket is missing, or the reply is late or too large.
+/// The socket is missing, or the reply is late, too large or an error.
 pub fn lookup(resolve: &Path, name: &str) -> io::Result<Vec<(IpAddr, String)>> {
     let mut request = serde_json::to_vec(&serde_json::json!({
         "method": "io.systemd.Resolve.ResolveHostname",
         "parameters": { "name": name, "flags": DNS_ONLY },
     }))?;
     request.push(0);
-    call(resolve, &request, MAX_MESSAGE, LOOKUP_WAIT).map(|reply| parse_lookup(&reply, name))
+    call(resolve, &request, MAX_MESSAGE, LOOKUP_WAIT).and_then(|reply| parse_lookup(&reply, name))
 }
 
 /// Splits a growing buffer into `\0`-terminated frames. A frame past the bound is dropped whole.
@@ -441,6 +449,18 @@ mod tests {
         assert_eq!(asked["method"], "io.systemd.Resolve.ResolveHostname");
         assert_eq!(asked["parameters"]["name"], "example.org");
         assert_eq!(asked["parameters"]["flags"], 1);
+    }
+
+    #[test]
+    fn a_lookup_that_fails_says_why() {
+        let error = parse_lookup(
+            br#"{"error":"io.systemd.Resolve.NoNameServers","parameters":{}}"#,
+            "a.b",
+        );
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "io.systemd.Resolve.NoNameServers"
+        );
     }
 
     #[test]
