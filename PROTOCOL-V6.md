@@ -2,7 +2,8 @@
 
 **Status: draft.** Version 6 extends [PROTOCOL-V5.md](PROTOCOL-V5.md) and repeats none of it: transport,
 envelope, state messages, errors, actions and the v1 to v5 areas are as there. A service that speaks 6 also
-answers 1 to 5 unchanged; `calisto-session` lists `[1,2,3,4,5,6]`, `calistod` lists `[6]`. The earlier documents
+answers 1 to 5 unchanged; `calisto-session` lists `[1,2,3,4,5,6]`, `calistod` lists `[6]` and speaks no earlier
+version, so it is installed together with `calisto-session`. The earlier documents
 and `proto/fixtures/v1` to `v5` do not change a byte. This file freezes when the author freezes it.
 
 ## 1. Negotiation
@@ -14,8 +15,8 @@ no `net_rules`, and `get`/`subscribe` on it, every net request, and the fields `
 | Addition | Shape |
 |---|---|
 | Area `net_rules` (`calistod`; relayed by `calisto-session`, which adds `name` and `hits_today`) | Section 2 |
-| `hello` of `calistod` | `mode` adds `enforce`; area `net_rules` may be `unavailable` (`reason` `no CAP_NET_ADMIN`) or `ready` with `detail` `paused` or `bad_file` |
-| `hello` of `calisto-session` | area `net_rules` carries the same `detail`, read from `calistod`'s `hello`. No item carries it: it changes only when `calistod` starts and when the `pending` item comes or goes, so a client of `calistod` asks `hello` again at those moments |
+| `hello` of `calistod` | `mode` adds `enforce`, said while rules apply (paused, it is `observe`); area `net_rules` may be `unavailable` (`reason` `no CAP_NET_ADMIN`) or `ready` with `detail` `paused` or `bad_file` |
+| `hello` of `calisto-session` | area `net_rules` carries the same `detail`, read from `calistod`'s `hello`. No item carries it: it changes only when `calistod` starts and when the `pending` item comes or goes, so a client of `calistod` asks `hello` again at those moments. The session updates the detail before it sends the items of that change |
 | Requests | `net_rule_add`, `net_rule_remove`, `net_keep`, `net_revert`, `net_resume` (section 3) |
 | Reply | `net_result` |
 | Error | `refused` with `reason`; `busy`, `unauthorized`, `unavailable` as before |

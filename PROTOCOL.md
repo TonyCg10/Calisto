@@ -286,7 +286,8 @@ targets.
 
 Each phase that changes the wire adds one version. The services accept every
 version they ever supported, and a client downgrades when a service does not
-speak its newest.
+speak its newest. `calistod` is the exception: it speaks only the version of
+its release and is installed together with `calisto-session`.
 
 | Phase | Adds |
 |---|---|

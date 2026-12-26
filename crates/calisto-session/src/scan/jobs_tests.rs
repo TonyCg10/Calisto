@@ -561,6 +561,10 @@ fn scan_requests_are_refused_when_busy_disabled_or_invalid() {
     let busy = Jobs::new(true);
     assert_eq!(busy.submit(Job::Arrival(PathBuf::from("/x"))), Ok(()));
     assert_eq!(busy.request(ScanWhat::Quick, None), Ok(()));
+    // And `scan_stop` forgets the queued scan, not the arrivals.
+    busy.stop();
+    assert_eq!(busy.take_manual(), None);
+    assert_eq!(busy.waiting_arrivals(), 1);
 }
 
 #[test]

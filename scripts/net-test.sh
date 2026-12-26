@@ -274,6 +274,15 @@ kill_unit() {
     kill -9 "$main_pid"
 }
 ask() { python3 "$dir/client.py" "$sock" "$@" 2>&1; }
+# all_programs ASK...: ASK prints a hello; waits up to 5 s for the areas to leave `starting`.
+all_programs() {
+    i=0
+    until out=$("$@" 2>&1 | python3 "$repo_root/scripts/check-programs.py" 2>&1); do
+        i=$((i + 1)); [ "$i" -lt 10 ] || { echo "$out"; return 1; }
+        sleep 0.5
+    done
+    echo "$out"
+}
 # hold SCOPE: a long-lived system scope whose cgroup the probes join.
 hold() {
     systemd-run --scope --quiet --unit="$1" sleep 900 >/dev/null 2>&1 &
@@ -303,6 +312,12 @@ case "$hello" in
         *) fail "net_rules is not ready" "$(printf '%s' "$hello" | cut -c1-400)";; esac;;
     *) fail "hello" "$(printf '%s' "$hello" | cut -c1-400)";;
 esac
+# The rules work without the connection programs, so a program the kernel refuses must fail here by itself.
+if out=$(all_programs ask '{"type":"hello"}'); then
+    pass "every kernel program is attached on $(uname -r) ($out)"
+else
+    fail "kernel programs on $(uname -r)" "$out"
+fi
 
 echo "== item 1: a rule not kept rejects at once and ends after 60 s"
 out=$(ask "{\"type\":\"net_rule_add\",\"app\":\"$key\",\"dest\":null}")

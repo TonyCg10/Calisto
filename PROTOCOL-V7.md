@@ -84,11 +84,13 @@ Two item shapes. Key `engine` is the single engine item; keys `s-NNNNNN` are his
 {"version":7,"request":{"type":"scan_stop"}}
 ```
 
-- `scan` answers `result`: `applied` (queued) or `refused` with `busy` (a job runs or is queued), `disabled` or
-  `invalid_target`.
+- `scan` answers `result`: `applied` (queued) or `refused` with `busy` (a `daily`, `quick` or `path` job runs or
+  is queued), `disabled` or `invalid_target`. An `arrival` job is never a reason for `busy`: the scan waits behind
+  it, and an arrival during a scan goes first (`job.paused`).
 - `what` is `quick`, `daily` or `path`. `path` is required with `path` and refused with the others; it is 1 to
   4096 bytes with no NUL. Any other combination is `invalid_request`.
-- `scan_stop` stops the running job; it answers `result` `applied` (also when none runs) and has no fields.
+- `scan_stop` stops the running `daily`, `quick` or `path` job, or forgets the queued one. An `arrival` job goes on:
+  no request stops it. It answers `result` `applied` (also when none runs) and has no fields.
 - Both are `invalid_request` below v7.
 
 ## 5. Actions and results

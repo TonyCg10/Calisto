@@ -183,7 +183,7 @@ mod fixture_tests {
 
     /// A peer below v6 sees no `net_rules` area, no net request, no `blocked`, `cut`, `blockable`
     /// or `why`: the encoder's v6 items carry them, and the service strips them for older peers
-    /// (the session's `strip_item`); here the protocol side of that rule.
+    /// (the session's `strip_overview`); here the protocol side of that rule.
     #[test]
     fn older_versions_see_no_f7_field() {
         for version in [1, 2, 3, 4, 5] {
