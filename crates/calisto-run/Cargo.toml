@@ -21,6 +21,8 @@ serde_json.workspace = true
 rustix.workspace = true
 # nix: closes, without unsafe, the descriptors the launcher left open (rustix's close is unsafe).
 nix.workspace = true
+# landlock: keeps a box with network away from the host's abstract sockets, X11 among them.
+landlock.workspace = true
 # zbus: systemd's transient scope, the document portal and the notice, blocking API on the session bus.
 zbus.workspace = true
 # wayland-client, wayland-protocols: the security-context socket (spec 4.5).

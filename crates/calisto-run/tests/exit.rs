@@ -8,15 +8,17 @@ use std::fs;
 use std::io;
 use std::net::TcpListener;
 use std::os::fd::BorrowedFd;
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use calisto_core::profile::{Env, Offered, default_profile, render};
 use calisto_proto::PathMode;
 use calisto_run::real::RealHost;
-use calisto_run::{Choice, Host, Outcome, Refusal, RunEnv, run};
+use calisto_run::{Choice, Host, Outcome, Reach, Refusal, RunEnv, run};
 
 const HIDDEN: [&str; 7] = [
     "zwlr_screencopy_manager_v1",
@@ -98,8 +100,13 @@ impl Host for Exit {
     fn add_documents(&mut self, _: &str, _: &[PathBuf]) -> Result<Vec<String>, String> {
         Err("no documents in tests".into())
     }
-    fn spawn(&mut self, argv: &[OsString], keep: &[BorrowedFd<'_>]) -> io::Result<Child> {
-        self.real.spawn(argv, keep)
+    fn spawn(
+        &mut self,
+        argv: &[OsString],
+        keep: &[BorrowedFd<'_>],
+        reach: Reach,
+    ) -> io::Result<Child> {
+        self.real.spawn(argv, keep, reach)
     }
     fn notify(&mut self, _: &str, body: &str, _: &str) -> Choice {
         self.refused = Some(body.to_owned());
@@ -108,7 +115,15 @@ impl Host for Exit {
     fn say(&mut self, _: &str) {}
 }
 
+/// One launch at a time, as in a real `calisto-run`: a child inherits what the whole process left
+/// inheritable, so parallel boxes in one test process would see each other's descriptors.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 struct Setup {
+    _alone: MutexGuard<'static, ()>,
     root: PathBuf,
     host: Exit,
     probe_home: PathBuf,
@@ -123,6 +138,7 @@ impl Drop for Setup {
 }
 
 fn setup(tag: &str, network: bool) -> Setup {
+    let alone = alone();
     let root = std::env::temp_dir().join(format!("calisto-exit-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let home = root.join("home");
@@ -166,6 +182,7 @@ fn setup(tag: &str, network: bool) -> Setup {
         proxy: PathBuf::from("/usr/bin/xdg-dbus-proxy"),
     };
     Setup {
+        _alone: alone,
         host: Exit {
             real: RealHost::new(run_env),
             refused: None,
@@ -260,6 +277,30 @@ fn without_network_nothing_connects() {
     assert!(!report.contains("connected"), "{report}");
 }
 
+/// X11 listens on an abstract socket; a stand-in one here, so the test touches no real display.
+#[test]
+fn with_network_the_hosts_abstract_sockets_stay_out_of_reach() {
+    if !ready() {
+        return;
+    }
+    let name = format!("calisto-exit-{}", std::process::id());
+    let address = SocketAddr::from_abstract_name(&name).unwrap();
+    let _host = UnixListener::bind_addr(&address).unwrap();
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = tcp.local_addr().unwrap().to_string();
+    let mut s = setup("abstract", true);
+    let report = probe(&mut s, &["abstract", &name]);
+    assert!(report.contains("abstract host refused"), "{report}");
+    assert!(report.contains("abstract own connected"), "{report}");
+    let report = probe(&mut s, &["tcp", &local]);
+    assert!(
+        report.contains(&format!("tcp {local} connected")),
+        "{report}"
+    );
+    // Only the box is confined: an unprofiled launch after it must not be.
+    UnixStream::connect_addr(&address).unwrap();
+}
+
 #[test]
 fn nested_user_namespaces_fail() {
     if !ready() {
@@ -313,6 +354,7 @@ fn a_mount_that_fails_is_a_refusal_not_an_exit() {
 #[test]
 fn descriptors_the_launcher_left_open_are_closed() {
     use rustix::io::{FdFlags, fcntl_setfd};
+    let _alone = alone();
     let root = std::env::temp_dir().join(format!("calisto-exit-{}-leak", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let leaked = fs::File::create(root.join("leaked")).unwrap();

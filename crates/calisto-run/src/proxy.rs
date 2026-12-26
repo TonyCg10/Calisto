@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use calisto_core::profile::BoxSpec;
 
-use crate::{Host, Refusal, copy, info};
+use crate::{Host, Reach, Refusal, copy, info};
 
 pub const READY: Duration = Duration::from_secs(5);
 
@@ -24,7 +24,7 @@ pub fn start(host: &mut dyn Host, spec: &mut BoxSpec, bwrap: &Path) -> Result<Ch
     let mut argv = spec.proxy_argv();
     argv[0] = OsString::from(bwrap);
     let mut child = host
-        .spawn(&argv, &[identity.as_fd()])
+        .spawn(&argv, &[identity.as_fd()], Reach::Namespace)
         .map_err(|e| Refusal::new(copy::host_failed(&format!("xdg-dbus-proxy: {e}"))))?;
     let deadline = Instant::now() + READY;
     loop {

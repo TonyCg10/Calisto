@@ -17,7 +17,7 @@ use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 use zbus::blocking::Connection;
 use zbus::zvariant::{Fd, OwnedValue};
 
-use crate::{Choice, Host, Refusal, RunEnv, notice, scope, secctx};
+use crate::{Choice, Host, Reach, Refusal, RunEnv, landlocked, notice, scope, secctx};
 
 const MAX_LISTED: usize = 2048;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -42,12 +42,17 @@ pub fn close_inherited_fds() {
 pub struct RealHost {
     env: RunEnv,
     bus: Option<Connection>,
+    held: Vec<landlocked::Held>,
 }
 
 impl RealHost {
     #[must_use]
     pub fn new(env: RunEnv) -> RealHost {
-        RealHost { env, bus: None }
+        RealHost {
+            env,
+            bus: None,
+            held: Vec::new(),
+        }
     }
 
     fn bus(&mut self) -> Result<&Connection, String> {
@@ -213,7 +218,12 @@ impl Host for RealHost {
         Ok(ids)
     }
 
-    fn spawn(&mut self, argv: &[OsString], keep: &[BorrowedFd<'_>]) -> io::Result<Child> {
+    fn spawn(
+        &mut self,
+        argv: &[OsString],
+        keep: &[BorrowedFd<'_>],
+        reach: Reach,
+    ) -> io::Result<Child> {
         let Some((program, rest)) = argv.split_first() else {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         };
@@ -221,11 +231,16 @@ impl Host for RealHost {
             .iter()
             .map(|fd| Inherit::new(*fd))
             .collect::<io::Result<Vec<_>>>()?;
-        Command::new(program)
-            .args(rest)
-            .stdin(Stdio::null())
-            .process_group(0)
-            .spawn()
+        let mut command = Command::new(program);
+        command.args(rest).stdin(Stdio::null()).process_group(0);
+        match reach {
+            Reach::Namespace => command.spawn(),
+            Reach::OwnSockets => {
+                let (child, held) = landlocked::spawn(command)?;
+                self.held.push(held);
+                Ok(child)
+            }
+        }
     }
 
     fn notify(&mut self, summary: &str, body: &str, app_id: &str) -> Choice {

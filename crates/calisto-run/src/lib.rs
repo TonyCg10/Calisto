@@ -5,6 +5,7 @@ pub mod cleanup;
 pub mod copy;
 pub mod docs;
 pub mod info;
+pub mod landlocked;
 pub mod launch;
 pub mod notice;
 pub mod proxy;
@@ -47,6 +48,16 @@ pub enum Choice {
     Dismissed,
 }
 
+/// Which abstract Unix sockets a child may connect to. They belong to the network namespace, so a box with
+/// network sees the host's: Xwayland listens on one and asks for no cookie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Whatever its network namespace has.
+    Namespace,
+    /// Only those its own processes open.
+    OwnSockets,
+}
+
 /// The outside world of a launch. [`real::RealHost`] is the live one.
 pub trait Host {
     /// The host's directories and variables.
@@ -82,8 +93,13 @@ pub trait Host {
     /// Starts `argv` with stdin on `/dev/null`, in its own process group, inheriting `keep`.
     ///
     /// # Errors
-    /// The program could not be started.
-    fn spawn(&mut self, argv: &[OsString], keep: &[BorrowedFd<'_>]) -> io::Result<Child>;
+    /// The program could not be started; `Unsupported` when the kernel cannot give the `reach` asked for.
+    fn spawn(
+        &mut self,
+        argv: &[OsString],
+        keep: &[BorrowedFd<'_>],
+        reach: Reach,
+    ) -> io::Result<Child>;
     /// Shows the refusal notice and waits up to 60 s for an answer.
     fn notify(&mut self, summary: &str, body: &str, app_id: &str) -> Choice;
     /// A line for the person who started `calisto-run` from a terminal (and for the user journal).

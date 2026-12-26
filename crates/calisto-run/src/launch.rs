@@ -16,7 +16,7 @@ use calisto_proto::is_valid_profile_name;
 
 use crate::cleanup::Cleanup;
 use crate::proxy::raw;
-use crate::{Choice, Host, Refusal, copy, docs, info, proxy, scope};
+use crate::{Choice, Host, Reach, Refusal, copy, docs, info, proxy, scope};
 
 /// `calisto-run [--sin-perfil] <name> -- <command…>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,9 +288,19 @@ fn run_box(host: &mut dyn Host, spec: &mut BoxSpec, program: &Path) -> Result<i3
     argv[0] = OsString::from(program);
     let mut keep = vec![identity.as_fd(), info_file.as_fd(), status_file.as_fd()];
     keep.extend(granted.iter().map(AsFd::as_fd));
-    let mut child = host
-        .spawn(&argv, &keep)
-        .map_err(|e| Refusal::new(copy::box_failed(&e.to_string())))?;
+    // Without network the box has its own namespace, and the host's abstract sockets are not in it.
+    let reach = if spec.network {
+        Reach::OwnSockets
+    } else {
+        Reach::Namespace
+    };
+    let mut child = host.spawn(&argv, &keep, reach).map_err(|e| {
+        Refusal::new(if e.kind() == io::ErrorKind::Unsupported {
+            copy::NO_LANDLOCK.to_owned()
+        } else {
+            copy::box_failed(&e.to_string())
+        })
+    })?;
     drop(identity);
     drop(info_file);
     drop(granted);

@@ -170,6 +170,11 @@ Not offered, shown grey with the reason: Background (writes `flatpak run <id>`),
 `create_listener(listen_fd, close_fd)`, `set_sandbox_engine("org.calisto")`, `set_app_id(<id>)`,
 `set_instance_id(<instance>)`, `commit`. It keeps `close_fd` until the box exits. No global → refuse (I4).
 
+With `network`, bwrap starts inside a Landlock domain (crate `landlock`, scope `AbstractUnixSocket`, all or nothing):
+the host's abstract sockets, Xwayland's among them, refuse the box. A kernel without that scope (before 6.12, or with
+Landlock off) refuses the launch and the notice says to turn the profile's network off. Without `network` the box has
+its own namespace and needs none of this. The domain goes on a thread of its own: an unprofiled launch never inherits it.
+
 ### 4.6 File arguments (M3)
 
 Each argument that is an existing local file or a `file://` URI is added to the document portal for `<id>`

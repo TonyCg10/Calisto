@@ -1,11 +1,14 @@
 //! Test fixture for `calisto-run`'s exit tests: runs inside a real box and reports what it can reach.
-//! `ls DIR…` lists and reads, `tcp ADDR…` connects, `userns` tries a user namespace, `fds` lists open descriptors, `wayland` lists globals.
+//! `ls DIR…` lists and reads, `tcp ADDR…` connects, `userns` tries a user namespace, `abstract NAME…` connects to
+//! abstract sockets, `fds` lists open descriptors, `wayland` lists globals.
 //! Lines go to `$HOME/report.txt` (the profile's own home), which the test reads from outside.
 
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr as UnixAddr, UnixListener, UnixStream};
 use std::process::Command;
 use std::time::Duration;
 
@@ -59,6 +62,24 @@ fn report() -> Vec<String> {
                     Ok(_) => out.push(format!("tcp {addr} connected")),
                     Err(e) => out.push(format!("tcp {addr} failed {e}")),
                 }
+            }
+        }
+        "abstract" => {
+            for name in rest {
+                let host =
+                    UnixAddr::from_abstract_name(name).and_then(|a| UnixStream::connect_addr(&a));
+                out.push(match host {
+                    Ok(_) => "abstract host connected".to_owned(),
+                    Err(e) => format!("abstract host refused {}", e.kind()),
+                });
+                let own = UnixAddr::from_abstract_name(format!("{name}-own")).and_then(|a| {
+                    let _listener = UnixListener::bind_addr(&a)?;
+                    UnixStream::connect_addr(&a)
+                });
+                out.push(match own {
+                    Ok(_) => "abstract own connected".to_owned(),
+                    Err(e) => format!("abstract own refused {}", e.kind()),
+                });
             }
         }
         "fds" => {

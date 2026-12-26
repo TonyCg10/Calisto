@@ -11,7 +11,7 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use calisto_core::profile::{Env, Offered, default_profile, render};
-use calisto_run::{Choice, Host, Outcome, Refusal, RunEnv, run};
+use calisto_run::{Choice, Host, Outcome, Reach, Refusal, RunEnv, run};
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -30,6 +30,8 @@ struct Fake {
     choice: Choice,
     /// Whether the fake compositor has the security context.
     context: bool,
+    /// Whether the fake kernel can scope abstract sockets.
+    landlock: bool,
     spawned: Vec<Vec<OsString>>,
     execed: Option<Vec<OsString>>,
     scopes: Vec<String>,
@@ -70,6 +72,7 @@ impl Fake {
             run: BoxRun::Runs(0, 0),
             choice: Choice::Dismissed,
             context: true,
+            landlock: true,
             spawned: Vec::new(),
             execed: None,
             scopes: Vec::new(),
@@ -141,7 +144,15 @@ impl Host for Fake {
         Ok((0..files.len()).map(|i| format!("doc{i}")).collect())
     }
 
-    fn spawn(&mut self, argv: &[OsString], keep: &[BorrowedFd<'_>]) -> io::Result<Child> {
+    fn spawn(
+        &mut self,
+        argv: &[OsString],
+        keep: &[BorrowedFd<'_>],
+        reach: Reach,
+    ) -> io::Result<Child> {
+        if reach == Reach::OwnSockets && !self.landlock {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         self.spawned.push(argv.to_vec());
         if argv.iter().any(|w| w == "/usr/bin/xdg-dbus-proxy") {
             // The proxy's socket is the word after `unix:path=…`.
@@ -307,6 +318,30 @@ fn a_launch_refused_before_its_box_never_enters_the_profile_scope() {
     let outcome = run(&os(&["mpv", "--", "/usr/bin/env", "--"]), &mut fake);
     assert_eq!(outcome, Outcome::ExecFailed);
     assert!(fake.scopes.is_empty(), "{:?}", fake.scopes);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn network_without_landlock_is_refused_and_no_network_is_not() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.landlock = false;
+    fake.mpv();
+    let argv = os(&["mpv", "--", "/usr/bin/env", "--"]);
+    assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
+
+    let exec = vec!["/usr/bin/env".to_owned(), "--".to_owned()];
+    let mut profile = default_profile("mpv.desktop", "mpv", exec, &Offered::default());
+    profile.values.network = true;
+    fake.write_profile("mpv", &render(&profile));
+    assert_eq!(run(&argv, &mut fake), Outcome::Refused);
+    let reason = &fake.notices[0].1;
+    assert!(
+        reason.contains("Linux 6.12") && reason.contains("Quítale la red"),
+        "{reason}"
+    );
+    fake.landlock = true;
+    assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
     fs::remove_dir_all(root).unwrap();
 }
 
