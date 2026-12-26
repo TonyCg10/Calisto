@@ -1,0 +1,31 @@
+[package]
+name = "calisto-appimage"
+description = "Reads an AppImage as data: ELF end, sections and a bounded extraction of its squashfs. Never runs it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "calisto-appimage-read"
+path = "src/bin/calisto-appimage-read.rs"
+
+[features]
+# Builds fixture images for tests, this crate's and those of the crates that use the reader.
+testkit = []
+
+[dependencies]
+# backhand: the squashfs reader (see the workspace manifest).
+backhand.workspace = true
+# rustix: openat, mkdirat, symlinkat with O_NOFOLLOW under the output directory, without unsafe.
+rustix.workspace = true
+# serde, serde_json: the reader's one-line report to the session.
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+calisto-appimage = { path = ".", features = ["testkit"] }
+
+[lints]
+workspace = true

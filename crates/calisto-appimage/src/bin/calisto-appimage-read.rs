@@ -1,0 +1,62 @@
+//! `calisto-appimage-read --report [--out <dir>]`: reads the AppImage on fd 3, extracts it into `/out` and prints one
+//! JSON line. The session runs it inside bubblewrap, with `/proc` mounted.
+
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use calisto_appimage::ReadError;
+use calisto_appimage::elf;
+use calisto_appimage::extract::{self, Dir};
+use calisto_appimage::report::{Refusal, Report};
+
+fn main() -> ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    let mut report = false;
+    let mut out = PathBuf::from("/out");
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--report") => report = true,
+            Some("--out") => match arguments.next() {
+                Some(path) => out = path.into(),
+                None => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    if !report {
+        return usage();
+    }
+    // Exit 0 with a report, 1 with a refusal.
+    let (line, code) = match read(&out) {
+        Ok(line) => (line, ExitCode::SUCCESS),
+        Err(error) => match serde_json::to_string(&Refusal::from(&error)) {
+            Ok(line) => (line, ExitCode::FAILURE),
+            Err(_) => return ExitCode::FAILURE,
+        },
+    };
+    if writeln!(std::io::stdout(), "{line}").is_err() {
+        return ExitCode::FAILURE;
+    }
+    code
+}
+
+fn read(out: &std::path::Path) -> Result<String, ReadError> {
+    // Reopened through /proc: taking over a raw descriptor needs unsafe.
+    let image = File::open("/proc/self/fd/3")
+        .map_err(|e| ReadError::Io(format!("opening the image on fd 3: {e}")))?;
+    let out =
+        Dir::open(out).map_err(|e| ReadError::Io(format!("opening the output directory: {e}")))?;
+    let probe = elf::probe(&image)?;
+    let counts = extract::extract(&image, probe.payload_offset, &out)?;
+    Report::new(probe, counts).to_line()
+}
+
+fn usage() -> ExitCode {
+    let _ = writeln!(
+        std::io::stderr(),
+        "usage: calisto-appimage-read --report [--out <dir>] 3<image"
+    );
+    ExitCode::from(2)
+}

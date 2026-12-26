@@ -29,6 +29,10 @@ landlock = "0.4.4"
 # wp_security_context_v1 (staging). Pure Rust backend (no libwayland); used for the security context only.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# backhand: memory-safe squashfs reader of AppImage payloads, only in `calisto-appimage` (F5-B N1; C0 measured 25 new
+# crates). liblzma and zstd are built into the
+# binary, no system library. `xz` compiles backhand's xz code and `xz-static` alone does not.
+backhand = { version = "0.25", default-features = false, features = ["gzip", "xz", "xz-static", "zstd", "lz4"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
