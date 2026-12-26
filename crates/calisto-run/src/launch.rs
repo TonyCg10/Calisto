@@ -165,7 +165,7 @@ fn load(host: &dyn Host, name: &str) -> Result<Profile, Refusal> {
 }
 
 /// Ten random digits, the shape Flatpak gives `instance-id`.
-fn instance_id() -> io::Result<String> {
+pub(crate) fn instance_id() -> io::Result<String> {
     let mut bytes = [0u8; 8];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok((u64::from_le_bytes(bytes) % 9_000_000_000 + 1_000_000_000).to_string())
@@ -174,6 +174,17 @@ fn instance_id() -> io::Result<String> {
 fn mkdir_private(dir: &Path) -> Result<(), Refusal> {
     fs::DirBuilder::new()
         .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| Refusal::new(copy::host_failed(&format!("{}: {e}", dir.display()))))
+}
+
+/// `dir` new, so the cleanup never removes another box's (Flatpak shares `.flatpak/<instance>`).
+fn mkdir_new(dir: &Path) -> Result<(), Refusal> {
+    if let Some(parent) = dir.parent() {
+        mkdir_private(parent)?;
+    }
+    fs::DirBuilder::new()
         .mode(0o700)
         .create(dir)
         .map_err(|e| Refusal::new(copy::host_failed(&format!("{}: {e}", dir.display()))))
@@ -231,17 +242,10 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     let mut spec = box_spec(&profile, &resolved, &env.profile, &instance);
 
     let mut cleanup = Cleanup::default();
-    // Created here and new, so the cleanup never removes another box's.
-    if let Some(parent) = spec.instance_dir.parent() {
-        mkdir_private(parent)?;
-    }
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&spec.instance_dir)
-        .map_err(|e| Refusal::new(copy::host_failed(&e.to_string())))?;
-    cleanup.dirs.push(spec.instance_dir.clone());
-    if let Some(dir) = spec.info_file.parent() {
-        cleanup.dirs.push(dir.to_owned());
+    let info_dir = spec.info_file.parent().map(Path::to_owned);
+    for dir in std::iter::once(spec.instance_dir.clone()).chain(info_dir) {
+        mkdir_new(&dir)?;
+        cleanup.dirs.push(dir);
     }
     mkdir_private(&spec.proxy_dir)?;
     mkdir_private(&spec.home_host)?;
@@ -260,16 +264,19 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     }
 
     // Last, so a launch refused above never counts as the isolated application.
-    let scoped = host.start_scope(&scope::unit_name(&spec.id, &spec.instance));
-    if let Err(error) = &scoped {
+    if let Err(error) = host.start_scope(&scope::unit_name(&spec.id, &spec.instance)) {
         host.say(&format!(
             "calisto-run: no scope of its own ({error}); identity falls back\n"
         ));
     }
     let ended = run_box(host, &mut spec, &env.bwrap);
-    if ended.is_err() && scoped.is_ok() {
-        // The person may still open it unprofiled from here: leave the profile's scope first.
-        let _ = host.start_scope(&scope::plain_unit_name(&args.name, &spec.instance));
+    if ended.is_err() {
+        // The person may still open it unprofiled from here, and it must not count as isolated.
+        if let Err(error) = host.leave_scope(&scope::plain_unit_name(&args.name, &spec.instance)) {
+            host.say(&format!(
+                "calisto-run: still in the profile's scope ({error})\n"
+            ));
+        }
     }
     ended
 }

@@ -1,7 +1,7 @@
 //! The live [`Host`]: real processes, the session bus and the compositor.
 
 use std::any::Any;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -12,22 +12,22 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use calisto_core::profile::Env;
-use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 use zbus::blocking::Connection;
 use zbus::zvariant::{Fd, OwnedValue};
 
-use crate::{Choice, Host, Reach, Refusal, RunEnv, landlocked, notice, scope, secctx};
+use crate::{Choice, Host, Reach, Refusal, RunEnv, info, landlocked, notice, scope, secctx};
 
 const MAX_LISTED: usize = 2048;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Closes every descriptor above stderr. Call it before opening anything: bwrap closes none, so a
 /// launcher's open socket or terminal would be usable from inside the box.
-pub fn close_inherited_fds() {
-    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
-        return;
-    };
+///
+/// # Errors
+/// `/proc/self/fd` cannot be read, so nobody knows what is open.
+pub fn close_inherited_fds() -> io::Result<()> {
+    let entries = fs::read_dir("/proc/self/fd")?;
     // Collected first: the listing's own descriptor is among them and is gone by then.
     let open: Vec<RawFd> = entries
         .flatten()
@@ -37,6 +37,7 @@ pub fn close_inherited_fds() {
     for fd in open {
         let _ = nix::unistd::close(fd);
     }
+    Ok(())
 }
 
 pub struct RealHost {
@@ -97,7 +98,7 @@ pub fn run_env_from_process() -> Option<RunEnv> {
         env.session_bus = bus;
     }
     env.read_user_dirs();
-    env.flatpak_ids = flatpak_ids(&[
+    env.read_flatpak_ids(&[
         env.data_home.join("flatpak/app"),
         PathBuf::from("/var/lib/flatpak/app"),
     ]);
@@ -126,13 +127,6 @@ fn listed(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         .collect();
     out.sort();
     out
-}
-
-fn flatpak_ids(dirs: &[PathBuf]) -> BTreeSet<String> {
-    dirs.iter()
-        .flat_map(|d| listed(d, |_| true))
-        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
-        .collect()
 }
 
 /// Lets `fd` survive `exec` in the next child; [`Inherit`] puts close-on-exec back when dropped.
@@ -171,6 +165,14 @@ impl Host for RealHost {
         scope::enter(self.bus()?, unit, pid)
     }
 
+    fn leave_scope(&mut self, unit: &str) -> Result<(), String> {
+        let pid = std::process::id();
+        if !scope::in_profile_scope(pid) {
+            return Ok(());
+        }
+        scope::enter(self.bus()?, unit, pid)
+    }
+
     fn security_context(
         &mut self,
         socket: &Path,
@@ -196,10 +198,7 @@ impl Host for RealHost {
     fn add_documents(&mut self, app_id: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {
         let fds = files
             .iter()
-            .map(|f| {
-                open(f, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
-                    .map_err(|e| format!("{}: {e}", f.display()))
-            })
+            .map(|f| info::open_checked(f).map_err(|e| format!("{}: {e}", f.display())))
             .collect::<Result<Vec<_>, _>>()?;
         let handles: Vec<Fd<'_>> = fds.iter().map(|fd| Fd::from(fd.as_fd())).collect();
         // Flags: 1 reuse an existing document for the same file.

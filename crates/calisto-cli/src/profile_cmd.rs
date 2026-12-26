@@ -440,7 +440,14 @@ impl Cmd<'_> {
         );
         env.config_home.clone_from(&self.env.config_home);
         env.data_home.clone_from(&self.env.data_home);
+        if let Some(state) = self.env.state_dir.parent() {
+            state.clone_into(&mut env.state_home);
+        }
         env.read_user_dirs();
+        env.read_flatpak_ids(&[
+            env.data_home.join("flatpak/app"),
+            PathBuf::from("/var/lib/flatpak/app"),
+        ]);
         let check = |path: &Path| profile_edit::check_with(path, &env);
         match profile_edit::edit_loop(&path, open, &check, self.input, self.out)? {
             Edited::Valid => {

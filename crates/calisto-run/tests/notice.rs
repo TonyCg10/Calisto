@@ -16,7 +16,7 @@ use zbus::zvariant::OwnedValue;
 const PATH: &str = "/org/freedesktop/Notifications";
 const NAME: &str = "org.freedesktop.Notifications";
 
-struct Server(Sender<()>);
+struct Server(Sender<Vec<String>>);
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Server {
@@ -29,11 +29,11 @@ impl Server {
         _icon: String,
         _summary: String,
         _body: String,
-        _actions: Vec<String>,
+        actions: Vec<String>,
         _hints: HashMap<String, OwnedValue>,
         _timeout: i32,
     ) -> u32 {
-        let _ = self.0.send(());
+        let _ = self.0.send(actions);
         7
     }
 }
@@ -98,14 +98,15 @@ fn only_the_server_that_showed_the_notice_answers_it() {
             "org.calisto.run.x",
         )
     });
-    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    let actions = wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(actions[0].starts_with(notice::UNPROFILED));
     // The reply travels while the forger floods, as a box would.
     let forger = connect();
     for _ in 0..50 {
-        invoke(&forger, notice::UNPROFILED);
+        invoke(&forger, &actions[0]);
     }
     std::thread::sleep(Duration::from_millis(300));
     assert!(!answer.is_finished(), "a forged signal answered the notice");
-    invoke(&server, notice::BARITA);
-    assert_eq!(answer.join().unwrap(), Choice::Barita);
+    invoke(&server, &actions[0]);
+    assert_eq!(answer.join().unwrap(), Choice::Unprofiled);
 }

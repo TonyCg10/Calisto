@@ -69,6 +69,11 @@ pub trait Host {
     /// # Errors
     /// The systemd user manager refused or is unreachable.
     fn start_scope(&mut self, unit: &str) -> Result<(), String>;
+    /// Moves this process from the profile's scope, if it is in one, into the ordinary scope `unit`.
+    ///
+    /// # Errors
+    /// It is still in the profile's scope.
+    fn leave_scope(&mut self, unit: &str) -> Result<(), String>;
     /// Creates the restricted Wayland socket at `socket` for `app_id`; the returned guard keeps the
     /// context open and closes it when dropped.
     ///

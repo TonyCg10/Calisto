@@ -81,6 +81,9 @@ impl Host for Exit {
     fn start_scope(&mut self, _: &str) -> Result<(), String> {
         Err("no scope in tests".into())
     }
+    fn leave_scope(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn security_context(
         &mut self,
         socket: &Path,

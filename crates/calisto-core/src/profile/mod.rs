@@ -163,6 +163,7 @@ mod default_tests {
             ("org.gnome.Nautilus.desktop", Some("org.gnome.Nautilus")),
             ("mpv.desktop", None),
             ("org.freedesktop.portal.X.desktop", None),
+            ("org.freedesktop.secrets.desktop", None),
             ("1bad.name.desktop", None),
         ] {
             let name = name_of_entry(entry).expect("a name");

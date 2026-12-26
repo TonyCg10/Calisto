@@ -16,6 +16,7 @@ pub const NO_SECURITY_CONTEXT: &str =
 pub const MISMATCH: &str =
     "La entrada y el perfil no coinciden: la orden no empieza por la del perfil.";
 pub const NO_PROFILE: &str = "No tiene perfil de Calisto.";
+pub const INHERITED: &str = "calisto-run: no se pudo leer /proc/self/fd; no se abre nada\n";
 pub const PROXY_NOT_READY: &str = "El filtro del bus de sesión no arrancó a tiempo.";
 pub const DOCUMENTS_DOWN: &str = "El portal de documentos no responde; sin él, la aplicación no podría abrir los archivos que elijas.";
 /// Only a profile with network asks for it.
@@ -49,6 +50,12 @@ pub fn document_refused(file: &str) -> String {
 #[must_use]
 pub fn not_shared(path: &str) -> String {
     format!("La aplicación no ve «{path}»: añade esa carpeta a su perfil para abrirla.")
+}
+
+/// The argument is a link that leads out of what the person can be taken to have chosen.
+#[must_use]
+pub fn astray(path: &str) -> String {
+    format!("«{path}» es un enlace que lleva a otro sitio: abre el archivo original.")
 }
 
 #[must_use]

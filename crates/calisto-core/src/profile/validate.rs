@@ -13,6 +13,7 @@ const MAX_USER_DIRS_BYTES: usize = 64 * 1024;
 const MAX_BUS_NAME_BYTES: usize = 255;
 /// The kernel's own bound on links in one path.
 const MAX_LINKS: usize = 40;
+const MAX_FLATPAK_IDS: usize = 2048;
 
 /// Names under these never go through the proxy, nor does a wildcard that would reach them.
 const FORBIDDEN_BUS: [&str; 5] = [
@@ -36,7 +37,7 @@ const FORBIDDEN_SYSTEM: [&str; 7] = [
 ];
 
 /// Under `$HOME`: secrets, Calisto's own files and everything the session runs or reads at start-up.
-const FORBIDDEN_HOME: [&str; 28] = [
+const FORBIDDEN_HOME: [&str; 34] = [
     ".ssh",
     ".gnupg",
     ".local/share/keyrings",
@@ -48,13 +49,19 @@ const FORBIDDEN_HOME: [&str; 28] = [
     ".local/share/flatpak",
     ".local/share/systemd",
     ".local/bin",
+    ".local/lib",
     ".config/autostart",
     ".config/environment.d",
     ".config/fish",
     ".config/niri",
     ".config/systemd",
     ".config/xdg-desktop-portal",
+    ".config/zsh",
+    ".oh-my-zsh",
     ".pam_environment",
+    ".inputrc",
+    ".bash_aliases",
+    ".xprofile",
     ".bashrc",
     ".bash_profile",
     ".bash_login",
@@ -125,6 +132,16 @@ impl Env {
         if let Some(text) = crate::fsutil::read_text_capped(&file, MAX_USER_DIRS_BYTES as u64) {
             self.user_dirs = parse_user_dirs(&text, &self.home);
         }
+    }
+
+    /// Fills `flatpak_ids` with the applications under each `<installation>/app`.
+    pub fn read_flatpak_ids(&mut self, app_dirs: &[PathBuf]) {
+        self.flatpak_ids = app_dirs
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flat_map(|entries| entries.take(MAX_FLATPAK_IDS).flatten())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
     }
 
     /// The profile's own home on the host: `<data>/calisto/homes/<id>`.
@@ -211,11 +228,20 @@ fn bus_name_forbidden(name: &str) -> bool {
     })
 }
 
+/// Who owns this name answers the notice of a refused launch.
+fn is_notice_server(name: &str) -> bool {
+    name == "org.freedesktop.Notifications" || name.starts_with("org.freedesktop.Notifications.")
+}
+
 /// The name a D-Bus activated or single-instance application owns: its entry's stem, when that is one.
 pub(super) fn own_name_of(entry: &str) -> Option<String> {
     let stem = entry.strip_suffix(".desktop")?;
-    (!stem.ends_with(".*") && bus_name_ok(stem) && !bus_name_forbidden(stem))
-        .then(|| stem.to_owned())
+    // A session service's name is never an application's by default.
+    (!stem.starts_with("org.freedesktop.")
+        && !stem.ends_with(".*")
+        && bus_name_ok(stem)
+        && !bus_name_forbidden(stem))
+    .then(|| stem.to_owned())
 }
 
 fn lexical(path: &Path) -> Option<PathBuf> {
@@ -228,19 +254,6 @@ fn lexical(path: &Path) -> Option<PathBuf> {
         }
     }
     Some(out)
-}
-
-/// `path` with every link resolved; the part that does not exist yet stays as written.
-fn real(path: &Path) -> PathBuf {
-    for base in path.ancestors() {
-        if let Ok(found) = std::fs::canonicalize(base) {
-            return match path.strip_prefix(base) {
-                Ok(rest) if !rest.as_os_str().is_empty() => found.join(rest),
-                _ => found,
-            };
-        }
-    }
-    path.to_owned()
 }
 
 /// The canonical places the kernel passes through to reach `path`: where each link sits, then the target.
@@ -283,9 +296,49 @@ fn inside(path: &Path, dir: &Path) -> bool {
     path != dir && path.starts_with(dir)
 }
 
-/// The forbidden roots besides the home itself, as written and with their links resolved (`~/.zshrc` may
-/// live in `~/dotfiles`). A path is refused when it is inside one, or is an ancestor of one.
-fn forbidden_roots(env: &Env) -> Vec<PathBuf> {
+/// `path` with every link resolved, the same walk as [`passes_through`]; it need not exist.
+fn end_of(path: &Path) -> PathBuf {
+    passes_through(path)
+        .pop()
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// Protected paths: as written, where they end (`~/.zshrc` may live in `~/dotfiles`), and the links between.
+struct Protected {
+    whole: Vec<PathBuf>,
+    /// Where a link on the way sits. Whoever writes a folder above one chooses where it leads.
+    links: Vec<PathBuf>,
+}
+
+impl Protected {
+    fn new(written: Vec<PathBuf>) -> Protected {
+        let mut whole = Vec::new();
+        let mut links = Vec::new();
+        for path in written {
+            let mut sites = passes_through(&path);
+            whole.extend(sites.pop());
+            links.extend(sites);
+            whole.push(path);
+        }
+        Protected { whole, links }
+    }
+
+    /// `path` is a protected path or inside one.
+    fn holds(&self, path: &Path) -> bool {
+        self.whole.iter().any(|root| path.starts_with(root))
+    }
+
+    /// `path` is a folder above a protected path or above a link that leads to it.
+    fn is_under(&self, path: &Path) -> bool {
+        self.whole
+            .iter()
+            .chain(&self.links)
+            .any(|root| root.starts_with(path))
+    }
+}
+
+/// The forbidden paths besides the home itself.
+fn forbidden_roots(env: &Env) -> Protected {
     let mut roots: Vec<PathBuf> = FORBIDDEN_SYSTEM.iter().map(PathBuf::from).collect();
     roots.push(env.runtime_dir.clone());
     for rel in &FORBIDDEN_HOME {
@@ -300,33 +353,60 @@ fn forbidden_roots(env: &Env) -> Vec<PathBuf> {
             }
         }
     }
-    with_real(roots)
-}
-
-fn with_real(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let resolved: Vec<PathBuf> = paths.iter().map(|p| real(p)).collect();
-    paths.extend(resolved);
-    paths.sort();
-    paths.dedup();
-    paths
+    Protected::new(roots)
 }
 
 /// The reason `path` may not be granted, if any. The home counts only as an ancestor rule: everything
 /// inside it is allowed unless a deeper root says no.
-fn forbidden(path: &Path, env: &Env, roots: &[PathBuf]) -> Option<&'static str> {
+fn forbidden(path: &Path, env: &Env, roots: &Protected) -> Option<&'static str> {
     if path == Path::new("/") {
         return Some("the whole filesystem");
     }
-    if env.home.starts_with(path) || real(&env.home).starts_with(path) {
+    if env.home.starts_with(path) || end_of(&env.home).starts_with(path) {
         return Some("the home directory or one of its parents");
     }
-    if roots.iter().any(|root| path.starts_with(root)) {
+    if roots.holds(path) {
         return Some("a path the box never gets");
     }
-    if roots.iter().any(|root| root.starts_with(path)) {
+    if roots.is_under(path) {
         return Some("a folder that holds a path the box never gets");
     }
     None
+}
+
+/// The folders the profile's application writes: its own home and the `rw` grants.
+fn writable(own_home: &Path, granted: &[ResolvedPath]) -> Vec<PathBuf> {
+    let mut dirs = vec![end_of(own_home)];
+    dirs.extend(
+        granted
+            .iter()
+            .filter(|p| p.mode == PathMode::Rw)
+            .map(|p| p.path.clone()),
+    );
+    dirs
+}
+
+/// Whether something the application can replace takes part in what `path` means.
+fn controlled(path: &Path, writable: &[PathBuf]) -> bool {
+    passes_through(path)
+        .iter()
+        .any(|site| writable.iter().any(|dir| inside(site, dir)))
+}
+
+/// Where a file argument leads, and whether to trust it: a link the application planted, or one into a
+/// forbidden path, would hand it a file nobody chose. A path without links is the person's own choice.
+#[must_use]
+pub fn follow_argument(
+    path: &Path,
+    env: &Env,
+    own_home: &Path,
+    granted: &[ResolvedPath],
+) -> (PathBuf, bool) {
+    let linked = passes_through(path).len() > 1;
+    let end = end_of(path);
+    let trusted = !linked
+        || !(controlled(path, &writable(own_home, granted)) || forbidden_roots(env).holds(&end));
+    (end, trusted)
 }
 
 fn refuse(key: &str, text: &str) -> ProfileError {
@@ -367,7 +447,7 @@ fn resolve_key(key: &str, env: &Env) -> Result<Option<PathBuf>, ProfileError> {
 /// `ForbiddenPath` for a refused path, `Invalid` for a bad name or key.
 fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileError> {
     let roots = forbidden_roots(env);
-    let appearance = with_real(APPEARANCE.iter().map(|rel| env.home.join(rel)).collect());
+    let appearance = Protected::new(APPEARANCE.iter().map(|rel| env.home.join(rel)).collect());
     let mut resolved = ResolvedPaths {
         home: env.profile_home(&profile.id),
         paths: Vec::new(),
@@ -389,25 +469,23 @@ fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileE
         if let Some(why) = forbidden(&written, env, &roots) {
             return Err(refuse(key, why));
         }
-        let Ok(target) = std::fs::canonicalize(&written) else {
+        let target = end_of(&written);
+        written_paths.push((key, written));
+        // A link here means more links than the kernel follows: as good as missing.
+        if !std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_symlink()) {
             resolved.skipped.push(key.clone());
             continue;
-        };
+        }
         if let Some(why) = forbidden(&target, env, &roots) {
             return Err(refuse(key, why));
         }
         // Other boxes mount the appearance files: a writer could swap one for a link to a secret.
-        if *mode == PathMode::Rw
-            && appearance
-                .iter()
-                .any(|a| a.starts_with(&target) || target.starts_with(a))
-        {
+        if *mode == PathMode::Rw && (appearance.holds(&target) || appearance.is_under(&target)) {
             return Err(refuse(
                 key,
                 "an appearance folder is read-only for every box",
             ));
         }
-        written_paths.push(written);
         resolved.paths.push(ResolvedPath {
             key: key.clone(),
             path: target,
@@ -416,27 +494,20 @@ fn resolve_paths(profile: &Profile, env: &Env) -> Result<ResolvedPaths, ProfileE
     }
     // The application can turn anything inside a folder it writes into a link: such a place must not
     // decide what the next launch mounts, nor hold the program an unprofiled launch runs.
-    let writable: Vec<&PathBuf> = resolved
-        .paths
-        .iter()
-        .filter(|p| p.mode == PathMode::Rw)
-        .map(|p| &p.path)
-        .collect();
-    let controlled = |path: &Path| {
-        passes_through(path)
-            .iter()
-            .any(|site| writable.iter().any(|dir| inside(site, dir)))
-    };
-    for (written, path) in written_paths.iter().zip(&resolved.paths) {
-        if controlled(written) {
-            return Err(refuse(
-                &path.key,
-                "it is inside a folder this profile can write",
-            ));
+    // A path that does not exist yet counts too: the application may be the one that creates it.
+    let writable = writable(&resolved.home, &resolved.paths);
+    for (key, written) in written_paths {
+        if controlled(&written, &writable) {
+            return Err(refuse(key, "it is inside a folder this profile can write"));
         }
     }
-    if let Some(program) = profile.exec.first().filter(|p| p.starts_with('/')) {
-        if controlled(Path::new(program)) {
+    // Any word of the command may be the code that runs (`python3 /…/main.py`, `--script=/…`).
+    let code = profile.exec.iter().flat_map(|word| {
+        let value = word.split_once('=').map(|(_, value)| value);
+        [Some(word.as_str()), value].into_iter().flatten()
+    });
+    for path in code.filter(|w| w.starts_with('/')) {
+        if controlled(Path::new(path), &writable) {
             return Err(refuse(
                 "exec",
                 "the program is inside a folder this profile can write",
@@ -515,6 +586,13 @@ pub fn validate_with(
                 "this bus name belongs to the system, not to a profile",
             ));
         }
+    }
+    if let Some(name) = profile.own.iter().find(|n| is_notice_server(n)) {
+        return Err(ProfileError::new(
+            Why::Invalid,
+            Some(name),
+            "this bus name belongs to the system, not to a profile",
+        ));
     }
     resolve_paths(profile, env)
 }
@@ -742,6 +820,95 @@ mod tests {
         assert_eq!(why(&program, &sandbox.env), None);
     }
 
+    /// `~/.zshrc` → `~/cfg/zshrc` → `~/store/zshrc`, and a link to a file that is not there yet.
+    #[test]
+    fn every_hop_to_a_forbidden_root_is_protected() {
+        use std::os::unix::fs::symlink;
+        let sandbox = Sandbox::new("hops");
+        let home = sandbox.env.home.clone();
+        let (cfg, store) = (sandbox.dir("cfg"), sandbox.dir("store"));
+        sandbox.dir("dot");
+        std::fs::write(store.join("zshrc"), "").expect("zshrc");
+        symlink(store.join("zshrc"), cfg.join("zshrc")).expect("symlink");
+        symlink(cfg.join("zshrc"), home.join(".zshrc")).expect("symlink");
+        symlink("dot/profile", home.join(".profile")).expect("symlink");
+        sandbox.dir("other");
+        for (key, expected) in [
+            ("~/cfg", Some(Why::ForbiddenPath)),
+            ("~/store", Some(Why::ForbiddenPath)),
+            ("~/dot", Some(Why::ForbiddenPath)),
+            ("~/other", None),
+        ] {
+            let profile = Sandbox::profile(&[(key, PathMode::Rw)]);
+            assert_eq!(why(&profile, &sandbox.env), expected, "{key}");
+        }
+    }
+
+    /// `/home` → `/var/home` on some systems: a link above everything forbids nothing by itself.
+    #[test]
+    fn a_home_behind_a_link_still_grants_its_folders() {
+        let sandbox = Sandbox::new("linked-home");
+        sandbox.dir("Música");
+        let link = sandbox.root.join("h");
+        std::os::unix::fs::symlink(sandbox.root.join("home"), &link).expect("symlink");
+        let mut env = Env::new(&link.join("me"), &sandbox.env.runtime_dir);
+        env.user_dirs.clear();
+        let profile = Sandbox::profile(&[("~/Música", PathMode::Rw)]);
+        assert_eq!(why(&profile, &env), None);
+        let profile = Sandbox::profile(&[("~", PathMode::Ro)]);
+        assert_eq!(why(&profile, &env), Some(Why::ForbiddenPath));
+    }
+
+    #[test]
+    fn code_the_command_names_and_paths_not_there_yet_are_checked() {
+        let sandbox = Sandbox::new("words");
+        let app = sandbox.dir("app");
+        let main = app.join("main.py").display().to_string();
+        for exec in [
+            vec!["/usr/bin/python3".to_owned(), main.clone()],
+            vec!["/usr/bin/run".to_owned(), format!("--script={main}")],
+        ] {
+            let mut profile = Sandbox::profile(&[("~/app", PathMode::Rw)]);
+            profile.exec.clone_from(&exec);
+            assert_eq!(
+                why(&profile, &sandbox.env),
+                Some(Why::ForbiddenPath),
+                "{exec:?}"
+            );
+            profile.paths.insert("~/app".to_owned(), PathMode::Ro);
+            assert_eq!(why(&profile, &sandbox.env), None, "{exec:?}");
+        }
+        let missing = Sandbox::profile(&[("~/app", PathMode::Rw), ("~/app/sub", PathMode::Ro)]);
+        assert_eq!(why(&missing, &sandbox.env), Some(Why::ForbiddenPath));
+    }
+
+    #[test]
+    fn a_planted_link_is_not_a_trusted_argument() {
+        use std::os::unix::fs::symlink;
+        let sandbox = Sandbox::new("argument");
+        let docs = sandbox.dir("Documentos");
+        let ssh = sandbox.dir(".ssh");
+        std::fs::write(ssh.join("id"), "").expect("id");
+        let plain = sandbox.dir("Fotos").join("a.png");
+        std::fs::write(&plain, "").expect("png");
+        symlink(&plain, docs.join("planted")).expect("symlink");
+        symlink(&plain, sandbox.env.home.join("mine")).expect("symlink");
+        symlink(ssh.join("id"), sandbox.env.home.join("key")).expect("symlink");
+        let granted = [ResolvedPath {
+            key: "~/Documentos".to_owned(),
+            path: docs.clone(),
+            mode: PathMode::Rw,
+        }];
+        let own = sandbox.env.profile_home("org.calisto.run.x");
+        let follow = |p: PathBuf| follow_argument(&p, &sandbox.env, &own, &granted);
+        assert_eq!(follow(docs.join("planted")), (plain.clone(), false));
+        assert_eq!(follow(sandbox.env.home.join("mine")), (plain.clone(), true));
+        assert_eq!(follow(plain.clone()), (plain, true));
+        assert!(!follow(sandbox.env.home.join("key")).1);
+        // Named without a link, the file is the person's choice.
+        assert!(follow(ssh.join("id")).1);
+    }
+
     #[test]
     fn appearance_folders_are_never_writable() {
         let sandbox = Sandbox::new("look");
@@ -815,6 +982,9 @@ mod tests {
             profile.own = vec![name.to_owned()];
             assert_eq!(why(&profile, &sandbox.env), Some(Why::Invalid), "{name}");
         }
+        let mut server = Sandbox::profile(&[]);
+        server.own = vec!["org.freedesktop.Notifications".to_owned()];
+        assert_eq!(why(&server, &sandbox.env), Some(Why::Invalid));
         for name in [
             "org.mpris.MediaPlayer2.mpv",
             "org.kde.*",

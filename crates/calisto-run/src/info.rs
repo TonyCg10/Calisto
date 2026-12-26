@@ -4,7 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use calisto_core::profile::validate::ResolvedPath;
@@ -32,38 +32,38 @@ pub fn memfd(text: &str) -> io::Result<OwnedFd> {
 pub fn open_granted(paths: &[ResolvedPath]) -> io::Result<Vec<OwnedFd>> {
     paths
         .iter()
-        .map(|granted| {
-            let fd = open(
-                &granted.path,
-                OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            let at = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-            // `O_PATH | O_NOFOLLOW` opens a link itself rather than failing.
-            let is_link = FileType::from_raw_mode(fstat(&fd)?.st_mode) == FileType::Symlink;
-            if at == granted.path && !is_link {
-                Ok(fd)
-            } else {
-                Err(io::Error::other(format!(
-                    "{} ya no es la misma carpeta",
-                    granted.path.display()
-                )))
-            }
-        })
+        .map(|granted| open_checked(&granted.path))
         .collect()
 }
 
-/// Creates `bwrapinfo.json` (0600) in its own directory (0700) for `--info-fd`.
+/// `path`, canonical when it was checked, only if it is still that very place.
 ///
 /// # Errors
-/// The directory or the file could not be created.
-pub fn info_file(path: &Path) -> io::Result<File> {
-    if let Some(dir) = path.parent() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+/// It is gone or now leads elsewhere.
+pub fn open_checked(path: &Path) -> io::Result<OwnedFd> {
+    let fd = open(
+        path,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let at = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+    // `O_PATH | O_NOFOLLOW` opens a link itself rather than failing.
+    let is_link = FileType::from_raw_mode(fstat(&fd)?.st_mode) == FileType::Symlink;
+    if at == path && !is_link {
+        Ok(fd)
+    } else {
+        Err(io::Error::other(format!(
+            "{} ya no es lo que era",
+            path.display()
+        )))
     }
+}
+
+/// Creates `bwrapinfo.json` (0600) for `--info-fd`, in the directory the launch made for it.
+///
+/// # Errors
+/// The file could not be created.
+pub fn info_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)

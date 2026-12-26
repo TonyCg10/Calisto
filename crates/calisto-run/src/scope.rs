@@ -19,6 +19,13 @@ pub fn plain_unit_name(name: &str, instance: &str) -> String {
     format!("app-{}-{instance}.scope", name.replace('-', "\\x2d"))
 }
 
+/// Whether `pid` runs in the scope of some profile.
+#[must_use]
+pub fn in_profile_scope(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+        .is_ok_and(|text| text.contains("/app-calisto-"))
+}
+
 /// Returns once this process is in the unit: a child started before the job ran would stay outside.
 ///
 /// # Errors

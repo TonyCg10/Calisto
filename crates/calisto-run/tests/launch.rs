@@ -122,6 +122,11 @@ impl Host for Fake {
         Ok(())
     }
 
+    fn leave_scope(&mut self, unit: &str) -> Result<(), String> {
+        self.scopes.push(unit.to_owned());
+        Ok(())
+    }
+
     fn security_context(
         &mut self,
         socket: &Path,
@@ -342,6 +347,34 @@ fn network_without_landlock_is_refused_and_no_network_is_not() {
     );
     fake.landlock = true;
     assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_link_planted_where_the_profile_writes_is_not_forwarded() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    let (docs, secret) = (root.join("docs"), root.join("secret.txt"));
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(&secret, "x").unwrap();
+    fs::write(docs.join("real.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(&secret, docs.join("notes.txt")).unwrap();
+    let exec = vec!["/usr/bin/env".to_owned()];
+    let mut profile = default_profile("mpv.desktop", "mpv", exec, &Offered::default());
+    profile
+        .paths
+        .insert(docs.display().to_string(), calisto_proto::PathMode::Rw);
+    fake.write_profile("mpv", &render(&profile));
+    let mut open = |file: PathBuf| {
+        let mut argv = os(&["mpv", "--", "/usr/bin/env"]);
+        argv.push(file.into_os_string());
+        run(&argv, &mut fake)
+    };
+    assert_eq!(open(docs.join("notes.txt")), Outcome::Refused);
+    // A real file in the granted folder is there already: no document is made for it.
+    assert_eq!(open(docs.join("real.txt")), Outcome::Exited(0));
+    assert!(fake.documents.is_empty());
+    assert_eq!(*fake.bwrap_argv().last().unwrap(), docs.join("real.txt"));
     fs::remove_dir_all(root).unwrap();
 }
 

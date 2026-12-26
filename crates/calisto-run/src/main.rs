@@ -8,7 +8,10 @@ use calisto_run::{copy, run};
 
 fn main() -> ExitCode {
     // First thing: whatever the launcher left open must not reach the box.
-    close_inherited_fds();
+    if close_inherited_fds().is_err() {
+        eprint!("{}", copy::INHERITED);
+        return ExitCode::from(1);
+    }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     let Some(env) = run_env_from_process() else {
         eprint!(

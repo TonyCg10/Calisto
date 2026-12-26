@@ -179,7 +179,8 @@ its own namespace and needs none of this. The domain goes on a thread of its own
 
 Each argument that is an existing local file or a `file://` URI is added to the document portal for `<id>`
 (`Documents.AddFull`, flags reuse-existing, permissions read, write) and replaced by its path under
-`$XDG_RUNTIME_DIR/doc/<doc-id>/<name>`. A folder passes when the box sees it (granted, or under `/usr`, `/etc`, `/opt`) and refuses the launch otherwise.
+`$XDG_RUNTIME_DIR/doc/<doc-id>/<name>`. What the box already sees (granted, or under `/usr`, `/etc`, `/opt`) passes as its own path, without a document; any other
+folder refuses the launch. So does a link that sits where the profile writes, or that leads into a forbidden path.
 Other arguments pass unchanged. A path that cannot be added refuses the
 launch with the notice, never widens the box. Documents stay until the person removes them (as Flatpak); the profile
 item counts them.
@@ -204,7 +205,7 @@ get no verdict: they may get a profile, and a box with no window says so through
 5. Wait for the box; on exit remove `$XDG_RUNTIME_DIR/calisto/<instance>/` and `.flatpak/<instance>/`, close the
    context, stop the proxy. The box did start only if bwrap reports `exit-code` on `--json-status-fd`; a non-zero
    exit without it is a refusal.
-6. Any refusal: notice through `org.freedesktop.Notifications` with actions `unprofiled` («Abrir sin perfil esta
+6. Any refusal: notice through `org.freedesktop.Notifications` with actions `unprofiled-<random>` («Abrir sin perfil esta
    vez») and `barita` («Ver en Barita»), hint `x-calisto-app=<id>`; wait 60 s; `unprofiled` execs the command
    unprofiled. Without a notification server, the reason goes to stderr and the journal of the user manager. The last
    failure goes to `$XDG_STATE_HOME/calisto/run/<name>.json` (`at`, `reason`) for Barita.

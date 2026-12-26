@@ -14,6 +14,7 @@ use crate::{Choice, copy};
 pub const WAIT: Duration = Duration::from_secs(60);
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
+/// The start of the action key; a random part follows, new for each notice.
 pub const UNPROFILED: &str = "unprofiled";
 pub const BARITA: &str = "barita";
 
@@ -36,8 +37,14 @@ pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) 
     let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
     hints.insert("x-calisto-app", Value::from(app_id));
     hints.insert("urgency", Value::from(1u8));
+    // An application allowed to talk to the server can replace this notice by its number with one of its
+    // own; it cannot name an action whose key it never saw.
+    let Ok(nonce) = crate::launch::instance_id() else {
+        return Choice::Dismissed;
+    };
+    let unprofiled = format!("{UNPROFILED}-{nonce}");
     let actions = [
-        UNPROFILED,
+        unprofiled.as_str(),
         copy::UNPROFILED_ACTION,
         BARITA,
         copy::BARITA_ACTION,
@@ -79,7 +86,7 @@ pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) 
             let member = header.member().map(|m| m.as_str().to_owned());
             let choice = match member.as_deref() {
                 Some("ActionInvoked") => match message.body().deserialize::<(u32, String)>() {
-                    Ok((n, action)) if n == id => Some(choice_of(&action)),
+                    Ok((n, action)) if n == id => Some(choice_of(&action, &unprofiled)),
                     _ => None,
                 },
                 Some("NotificationClosed") => match message.body().deserialize::<(u32, u32)>() {
@@ -97,9 +104,9 @@ pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) 
     receive.recv_timeout(WAIT).unwrap_or(Choice::Dismissed)
 }
 
-fn choice_of(action: &str) -> Choice {
+fn choice_of(action: &str, unprofiled: &str) -> Choice {
     match action {
-        UNPROFILED => Choice::Unprofiled,
+        a if a == unprofiled => Choice::Unprofiled,
         BARITA => Choice::Barita,
         _ => Choice::Dismissed,
     }
@@ -118,9 +125,14 @@ mod tests {
 
     #[test]
     fn actions_map_to_choices() {
-        assert_eq!(choice_of(UNPROFILED), Choice::Unprofiled);
-        assert_eq!(choice_of(BARITA), Choice::Barita);
-        assert_eq!(choice_of("default"), Choice::Dismissed);
+        assert_eq!(
+            choice_of("unprofiled-12", "unprofiled-12"),
+            Choice::Unprofiled
+        );
+        assert_eq!(choice_of(BARITA, "unprofiled-12"), Choice::Barita);
+        assert_eq!(choice_of("default", "unprofiled-12"), Choice::Dismissed);
+        // What a replaced notice would send.
+        assert_eq!(choice_of(UNPROFILED, "unprofiled-12"), Choice::Dismissed);
         assert_eq!(escape_markup("<b>&"), "&lt;b&gt;&amp;");
     }
 }
