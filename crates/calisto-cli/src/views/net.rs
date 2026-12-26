@@ -21,7 +21,7 @@ use crate::copy;
 
 /// Window the service gives a change when the pending item cannot be read.
 const WINDOW_SECS: u64 = 60;
-/// `change_rule` of a pending resume (protocol v4).
+/// `change_rule` of a pending resume (protocol v6).
 const RESUME: &str = "resume";
 const NAME_WIDTH: usize = 14;
 const ID_WIDTH: usize = 4;
@@ -125,7 +125,7 @@ pub fn net_error(error: &ProtocolError, name: &str, dest: &str) -> String {
         ErrorCode::Refused => error
             .reason
             .as_deref()
-            .and_then(|reason| copy::refusal(reason, name, dest))
+            .and_then(|reason| copy::net_refusal(reason, name, dest))
             .unwrap_or_else(|| copy::net_failed(&error.message)),
         ErrorCode::Busy => copy::NET_BUSY.to_owned(),
         ErrorCode::Unauthorized => copy::NET_UNAUTHORIZED.to_owned(),
@@ -648,7 +648,7 @@ mod tests {
     fn each_refusal_has_spanish_text() {
         let mut seen = Vec::new();
         for reason in REFUSAL_REASONS {
-            let text = copy::refusal(reason, "Floorp", "10.0.0.0/8").expect(reason);
+            let text = copy::net_refusal(reason, "Floorp", "10.0.0.0/8").expect(reason);
             assert!(text.ends_with('.'), "{reason}: {text}");
             assert!(!seen.contains(&text), "{reason} repeats a text");
             seen.push(text);
@@ -658,7 +658,7 @@ mod tests {
                 seen[seen.len() - 1]
             );
         }
-        assert!(copy::refusal("something_new", "a", "b").is_none());
+        assert!(copy::net_refusal("something_new", "a", "b").is_none());
         let unknown = ProtocolError::refused("something_new", "no sé");
         assert!(net_error(&unknown, "a", "b").contains("no sé"));
         assert_eq!(
@@ -679,7 +679,7 @@ mod tests {
         Message::Hello(Hello {
             service: "calisto-session".to_owned(),
             calisto_version: "0.7.0".to_owned(),
-            supported_versions: vec![1, 2, 3, 4],
+            supported_versions: vec![1, 2, 3, 4, 5, 6],
             mode: Mode::Observe,
             areas,
             actions: Vec::new(),

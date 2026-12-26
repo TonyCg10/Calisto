@@ -16,6 +16,9 @@ pub struct JournalSummary {
     pub kind: ActionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// Protocol v5 unit kinds: `<scope>:<unit>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
 }
 
 /// Key = record id (`j-000042`).

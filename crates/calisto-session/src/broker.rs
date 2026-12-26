@@ -211,29 +211,61 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
 }
 
 /// Takes from an item what a peer at `version` must not see: the overview's `connections` below
-/// v3 and the F7 fields (`blocked`, `cut`, `blockable`, `why`) below v4.
-fn strip_item(version: u32, area: Area, item: &mut Value) {
-    let Some(object) = item.as_object_mut() else {
-        return;
-    };
-    if version < 3 && area == Area::Overview {
-        object.remove("connections");
-    }
-    if version < 4 {
-        let fields: &[&str] = match area {
-            Area::Destinations => &["blocked"],
-            Area::Connections => &["cut", "blockable", "why"],
-            _ => &[],
-        };
-        for field in fields {
-            object.remove(*field);
+/// v3, the protected rule's and trigger fields of a `services` item below v5, below v5 the journal
+/// items of a unit action, which that peer has no kind for, and the F7 fields (`blocked`, `cut`,
+/// `blockable`, `why`) below v6.
+fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
+    let fields: &[&str] = match area {
+        Area::Overview if version < 3 => &["connections"],
+        Area::Services if version < 5 => &[
+            "protected_by",
+            "protected_by_more",
+            "triggered_by",
+            "triggered_by_more",
+        ],
+        Area::Destinations if version < 6 => &["blocked"],
+        Area::Connections if version < 6 => &["cut", "blockable", "why"],
+        Area::Journal if version < 5 => {
+            items.retain(|item| !has_unit_kind(item));
+            for item in items.iter_mut() {
+                for summary in summaries(item) {
+                    remove_fields(summary, &["unit"]);
+                }
+            }
+            return;
         }
+        _ => return,
+    };
+    for item in items {
+        remove_fields(item, fields);
     }
 }
 
-fn strip_overview(version: u32, area: Area, items: &mut [Value]) {
-    for item in items {
-        strip_item(version, area, item);
+fn summaries(item: &mut Value) -> impl Iterator<Item = &mut Value> {
+    item.get_mut("summary")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+}
+
+fn has_unit_kind(item: &Value) -> bool {
+    item.get("summary")
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            list.iter().any(|summary| {
+                summary
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("unit_"))
+            })
+        })
+}
+
+fn remove_fields(item: &mut Value, fields: &[&str]) {
+    if let Some(object) = item.as_object_mut() {
+        for field in fields {
+            object.remove(*field);
+        }
     }
 }
 
@@ -288,11 +320,17 @@ fn adapt(message: &Message, version: u32, app: Option<&str>, store: Option<&Area
                     .collect(),
                 None => changes.clone(),
             };
-            for change in &mut changes {
-                if let Change::Upsert { item, .. } = change {
-                    strip_item(version, *area, item);
-                }
-            }
+            changes.retain_mut(|change| {
+                let Change::Upsert { item, .. } = change else {
+                    return true;
+                };
+                let mut one = vec![std::mem::take(item)];
+                strip_overview(version, *area, &mut one);
+                one.pop().is_some_and(|kept| {
+                    *item = kept;
+                    true
+                })
+            });
             Message::Changes {
                 area: *area,
                 revision: *revision,
@@ -387,7 +425,7 @@ impl Broker {
         let switched_off = self
             .manage
             .as_ref()
-            .is_some_and(|path| std::fs::symlink_metadata(path).is_ok());
+            .is_some_and(|path| crate::actions::kill_switch_present(path));
         let manage = self.manage.is_some() && version >= 2 && !switched_off;
         Hello {
             service: "calisto-session".to_owned(),
@@ -1053,5 +1091,105 @@ mod tests {
             received += 1;
         }
         assert!(received <= super::TAP_QUEUE, "{received}");
+    }
+
+    #[test]
+    fn a_v4_peer_gets_no_v5_fields_in_units_items() {
+        let item = serde_json::json!({
+            "key": "system:dbus.socket", "unit": "dbus.socket", "protected": false,
+            "protected_by": ["dbus-broker.service"], "protected_by_more": 2,
+            "triggered_by": [], "triggered_by_more": 1,
+        });
+        let snapshot = Message::Snapshot {
+            area: Area::Services,
+            revision: 1,
+            truncated: false,
+            items: vec![item.clone()],
+        };
+        let change = Message::Changes {
+            area: Area::Services,
+            revision: 2,
+            changes: vec![Change::Upsert {
+                key: "system:dbus.socket".to_owned(),
+                item: item.clone(),
+            }],
+        };
+        for message in [&snapshot, &change] {
+            let seen = |version| {
+                let adapted = crate::broker::adapt_for_tests(message, version, None);
+                match adapted {
+                    Message::Snapshot { items, .. } => items,
+                    Message::Changes { changes, .. } => changes
+                        .into_iter()
+                        .filter_map(|c| match c {
+                            Change::Upsert { item, .. } => Some(item),
+                            Change::Remove { .. } => None,
+                        })
+                        .collect(),
+                    other => panic!("unexpected {other:?}"),
+                }
+            };
+            for field in [
+                "protected_by",
+                "protected_by_more",
+                "triggered_by",
+                "triggered_by_more",
+            ] {
+                assert!(seen(3)[0].get(field).is_none(), "{field} at v3");
+                assert!(seen(4)[0].get(field).is_none(), "{field} at v4");
+                assert!(seen(5)[0].get(field).is_some(), "{field} at v5");
+            }
+            assert_eq!(seen(3)[0]["unit"], "dbus.socket");
+            assert_eq!(seen(4)[0]["unit"], "dbus.socket");
+        }
+    }
+
+    #[test]
+    fn a_v3_peer_gets_no_unit_kinds_or_unit_field_in_journal_items() {
+        let unit_item = serde_json::json!({
+            "key": "j-1", "summary": [{"kind": "unit_disable", "unit": "system:a.service"}],
+        });
+        let flatpak_item = serde_json::json!({
+            "key": "j-2", "summary": [{"kind": "flatpak_entry", "app": "x", "unit": "stray"}],
+        });
+        let snapshot = Message::Snapshot {
+            area: Area::Journal,
+            revision: 1,
+            truncated: false,
+            items: vec![unit_item.clone(), flatpak_item.clone()],
+        };
+        let changes = Message::Changes {
+            area: Area::Journal,
+            revision: 2,
+            changes: vec![
+                Change::Upsert {
+                    key: "j-1".to_owned(),
+                    item: unit_item,
+                },
+                Change::Upsert {
+                    key: "j-2".to_owned(),
+                    item: flatpak_item,
+                },
+            ],
+        };
+        let Message::Snapshot { items, .. } = crate::broker::adapt_for_tests(&snapshot, 3, None)
+        else {
+            panic!("snapshot")
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["key"], "j-2");
+        assert!(items[0]["summary"][0].get("unit").is_none());
+        let Message::Snapshot { items, .. } = crate::broker::adapt_for_tests(&snapshot, 5, None)
+        else {
+            panic!("snapshot")
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["summary"][0]["unit"], "system:a.service");
+        let Message::Changes { changes: kept, .. } =
+            crate::broker::adapt_for_tests(&changes, 3, None)
+        else {
+            panic!("changes")
+        };
+        assert_eq!(kept.len(), 1, "{kept:?}");
     }
 }

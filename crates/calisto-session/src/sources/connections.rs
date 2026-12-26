@@ -166,7 +166,7 @@ pub(crate) struct Model {
     programs: BTreeMap<String, Programs>,
     announced: HashSet<(String, String)>,
     primed: bool,
-    /// Kept and pending rules of calistod (protocol v4): `cut`, `blocked`.
+    /// Kept and pending rules of calistod (protocol v6): `cut`, `blocked`.
     rules: Vec<NetRuleItem>,
 }
 
@@ -1024,7 +1024,17 @@ mod tests {
     #[test]
     fn calistod_absent_leaves_both_areas_unavailable_and_listeners_on_their_own() {
         let rig = rig(None, &config(7, true), false);
-        let reason = |area| unavailable_reason(get(&rig, area, None));
+        // The relay says "connecting" until its first attempt fails; under load that takes a while.
+        let reason = |area| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let text = unavailable_reason(get(&rig, area, None));
+                if text != "connecting to calistod" || Instant::now() >= deadline {
+                    return text;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+        };
         assert_eq!(reason(Area::Connections), "calistod is not running");
         assert_eq!(reason(Area::Destinations), "calistod is not running");
         let Message::Hello(hello) = ask_at(&rig.service, 3, Request::Hello) else {
@@ -1523,7 +1533,7 @@ mod tests {
     fn exe_apps_are_not_blockable() {
         let rig = rig(Some(Box::new(with_rules)), &config(0, true), false);
         until_connections(&rig, |items| items.len() == 3);
-        let apps = get_at(&rig, 4, Area::Connections);
+        let apps = get_at(&rig, 6, Area::Connections);
         let by_key = |key: &str| apps.iter().find(|a| a["key"] == key).cloned().unwrap();
         let niri = by_key(NIRI);
         assert_eq!(
@@ -1543,7 +1553,7 @@ mod tests {
             let mut stream = connect(&rig.service);
             send_at(
                 &mut stream,
-                4,
+                6,
                 Request::NetRuleAdd {
                     app: app.to_owned(),
                     dest: None,
@@ -1563,7 +1573,7 @@ mod tests {
             let mut stream = connect(&rig.service);
             send_at(
                 &mut stream,
-                4,
+                6,
                 Request::NetRuleAdd {
                     app: app.to_owned(),
                     dest: None,
@@ -1581,15 +1591,15 @@ mod tests {
         let rig = rig(Some(Box::new(with_rules)), &config(0, true), false);
         until_connections(&rig, |items| items.len() == 3);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while get_at(&rig, 4, Area::NetRules).len() != 2 {
+        while get_at(&rig, 6, Area::NetRules).len() != 2 {
             assert!(Instant::now() < deadline, "net_rules never published");
             thread::sleep(Duration::from_millis(50));
         }
         let f7 = ["cut", "blockable", "why", "blocked"];
-        let v4 = get_at(&rig, 4, Area::Connections);
-        assert!(v4.iter().any(|c| c["cut"] == "n1"));
-        let v4_dests = get_at(&rig, 4, Area::Destinations);
-        let blocked: Vec<_> = v4_dests
+        let v6 = get_at(&rig, 6, Area::Connections);
+        assert!(v6.iter().any(|c| c["cut"] == "n1"));
+        let v6_dests = get_at(&rig, 6, Area::Destinations);
+        let blocked: Vec<_> = v6_dests
             .iter()
             .filter(|d| d.get("blocked").is_some())
             .collect();
@@ -1601,6 +1611,8 @@ mod tests {
         for (area, items) in [
             (Area::Connections, get_at(&rig, 3, Area::Connections)),
             (Area::Destinations, get_at(&rig, 3, Area::Destinations)),
+            (Area::Connections, get_at(&rig, 5, Area::Connections)),
+            (Area::Destinations, get_at(&rig, 5, Area::Destinations)),
         ] {
             for item in items {
                 for field in f7 {
@@ -1609,7 +1621,7 @@ mod tests {
             }
         }
         // A v3 subscriber is not told either, nor of the area.
-        let rules = get_at(&rig, 4, Area::NetRules);
+        let rules = get_at(&rig, 6, Area::NetRules);
         let n2 = rules.iter().find(|r| r["id"] == "n2").unwrap();
         assert_eq!(n2["name"], "Floorp");
         assert!(n2["hits_today"].is_u64());
@@ -1617,10 +1629,10 @@ mod tests {
             panic!("not a hello")
         };
         assert!(!v3.areas.contains_key(&Area::NetRules));
-        let Message::Hello(v4h) = ask_at(&rig.service, 4, Request::Hello) else {
+        let Message::Hello(v6h) = ask_at(&rig.service, 6, Request::Hello) else {
             panic!("not a hello")
         };
-        assert!(v4h.areas.contains_key(&Area::NetRules));
+        assert!(v6h.areas.contains_key(&Area::NetRules));
         let mut stream = connect(&rig.service);
         send_at(
             &mut stream,

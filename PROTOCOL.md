@@ -294,8 +294,8 @@ speak its newest.
 | F3 | Actions: `act` with `dry_run`, `undo`, area `journal`. First action kinds: edit and reset a Flatpak override, set or delete a portal permission, acknowledge a drift item |
 | F4 | Version 3 ([PROTOCOL-V3.md](PROTOCOL-V3.md)): areas `connections` and `destinations`, an `app` filter on `get` and `subscribe`, actions `connection_notify` and `destination_ack`, `listeners` with `full` attribution while `calistod` answers |
 | F5 | Areas `profiles` and `appimages`; actions to create and edit a profile and to install, update and roll back an AppImage |
-| F6 | Actions on units: disable, mask, stop, with the dependent units in the dry run |
-| F7 | Version 4 ([PROTOCOL-V4.md](PROTOCOL-V4.md)): area `net_rules`, requests `net_rule_add`, `net_rule_remove`, `net_keep`, `net_revert`, `net_resume`, reply `net_result`, error `refused` with a reason; mode `enforce` |
+| F6 | Version 5 ([PROTOCOL-V5.md](PROTOCOL-V5.md)): actions `unit_disable`, `unit_mask`, `unit_stop` with the dependent units in the dry run, reason `protected`, `services` items with `protected_by` and `triggered_by` |
+| F7 | Version 6 ([PROTOCOL-V6.md](PROTOCOL-V6.md)): area `net_rules`, requests `net_rule_add`, `net_rule_remove`, `net_keep`, `net_revert`, `net_resume`, reply `net_result`, error `refused` with a reason; mode `enforce` |
 | F8 | Areas `scans` and `quarantine`; actions to scan, quarantine and restore |
 
 An action's result will carry one status, in the vocabulary Celestina and

@@ -1,4 +1,4 @@
-//! The `connections` and `destinations` areas (protocol v3; v4 adds `cut`, `blockable`, `blocked`): applications and what they talked to.
+//! The `connections` and `destinations` areas (protocol v3; v6 adds `cut`, `blockable`, `blocked`): applications and what they talked to.
 
 use serde::{Deserialize, Serialize};
 
@@ -36,13 +36,13 @@ pub struct ConnectionItem {
     pub programs: Vec<ProgramRef>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub programs_more: u32,
-    /// Protocol v4: id of the kept or pending rule that cuts the whole network of the application.
+    /// Protocol v6: id of the kept or pending rule that cuts the whole network of the application.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<String>,
-    /// Protocol v4: absent (true) unless no network rule can name the application.
+    /// Protocol v6: absent (true) unless no network rule can name the application.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub blockable: bool,
-    /// Protocol v4: why `blockable` is false.
+    /// Protocol v6: why `blockable` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<BlockWhy>,
 }
@@ -73,7 +73,7 @@ pub struct DestinationItem {
     /// `false` when `exe` was walked from dentry names, not read from the task cache.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub exe_exact: bool,
-    /// Protocol v4, `calisto-session` only: id of the rule of this application that matches.
+    /// Protocol v6, `calisto-session` only: id of the rule of this application that matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
 }

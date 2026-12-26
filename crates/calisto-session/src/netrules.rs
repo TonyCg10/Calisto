@@ -14,7 +14,7 @@ use crate::copy;
 use crate::notify::Notice;
 use crate::relay::Hold;
 
-/// `change_rule` of a pending resume (calistod's v4 items).
+/// `change_rule` of a pending resume (calistod's v6 items).
 pub(crate) const RESUME: &str = "resume";
 
 const MAX_UNDONE: usize = 16;

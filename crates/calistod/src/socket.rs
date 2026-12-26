@@ -32,8 +32,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const SUBSCRIBER_QUEUE: usize = 256;
 const MAX_SUBSCRIBER_NOISE: usize = 64 * 1024;
-/// calistod speaks protocol v4 only (v3 plus the network rules of F7).
-pub const VERSION: u32 = 4;
+/// calistod speaks protocol v6 only (v3 plus the network rules of F7).
+pub const VERSION: u32 = 6;
 
 /// One encoded message line, shared by every subscriber it goes to.
 pub type Line = Arc<Vec<u8>>;
@@ -132,7 +132,7 @@ pub enum Command {
     Cgroups(Vec<calisto_core::net::CgroupEvent>),
 }
 
-/// The five requests of protocol v4 that change network rules.
+/// The five requests of protocol v6 that change network rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetRequest {
     Add { app: String, dest: Option<RuleDest> },
@@ -436,7 +436,7 @@ fn serve(
         Ok(_) => {
             let mut error = ProtocolError::new(
                 ErrorCode::IncompatibleVersion,
-                "calistod speaks version 4 only",
+                "calistod speaks version 6 only",
             );
             error.supported_versions = vec![VERSION];
             let _ = write_message(stream, &Message::Error(error));
@@ -643,13 +643,13 @@ mod tests {
         }
     }
 
-    const HELLO4: &[u8] = b"{\"version\":4,\"request\":{\"type\":\"hello\"}}\n";
+    const HELLO6: &[u8] = b"{\"version\":6,\"request\":{\"type\":\"hello\"}}\n";
 
     #[test]
     fn a_refused_peer_gets_unauthorized_and_no_item() {
         let h = serve_with(false, Duration::from_secs(2));
         let mut s = UnixStream::connect(&h.path).unwrap();
-        s.write_all(HELLO4).unwrap();
+        s.write_all(HELLO6).unwrap();
         assert_eq!(error_code(&reply_of(&s)), ErrorCode::Unauthorized);
     }
 
@@ -659,7 +659,7 @@ mod tests {
         let mode = fs::metadata(&h.path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o666);
         let mut s = UnixStream::connect(&h.path).unwrap();
-        s.write_all(HELLO4).unwrap();
+        s.write_all(HELLO6).unwrap();
         let reply = reply_of(&s);
         assert!(
             matches!(&reply, Message::Error(e) if e.message == "served"),
@@ -689,7 +689,7 @@ mod tests {
         drop(held);
         thread::sleep(Duration::from_millis(300));
         let mut again = UnixStream::connect(&h.path).unwrap();
-        again.write_all(HELLO4).unwrap();
+        again.write_all(HELLO6).unwrap();
         assert!(matches!(reply_of(&again), Message::Error(e) if e.message == "served"));
     }
 
@@ -707,7 +707,7 @@ mod tests {
         let mut slow = UnixStream::connect(&h.path).unwrap();
         slow.write_all(b"{\"version\":3").unwrap();
         let mut fast = UnixStream::connect(&h.path).unwrap();
-        fast.write_all(HELLO4).unwrap();
+        fast.write_all(HELLO6).unwrap();
         assert!(matches!(reply_of(&fast), Message::Error(e) if e.message == "served"));
         assert_eq!(error_code(&reply_of(&slow)), ErrorCode::InvalidRequest);
     }

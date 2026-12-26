@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::{
     Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_REQUEST_BYTES, MAX_RULE_ADDR,
     MAX_RULE_NAME, MAX_SUBSCRIBE_AREAS, ProtocolError, RuleDest, SUPPORTED_VERSIONS, bound_text,
+    valid_unit_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,24 +34,24 @@ pub enum Request {
     Undo {
         id: String,
     },
-    /// Protocol v4: block `app` (an identity key) wholly (`dest` null) or one destination.
+    /// Protocol v6: block `app` (an identity key) wholly (`dest` null) or one destination.
     NetRuleAdd {
         app: String,
         dest: Option<RuleDest>,
     },
-    /// Protocol v4: remove rule `id` (`n<k>`) at once.
+    /// Protocol v6: remove rule `id` (`n<k>`) at once.
     NetRuleRemove {
         id: String,
     },
-    /// Protocol v4: keep the pending change (32 hex digits).
+    /// Protocol v6: keep the pending change (32 hex digits).
     NetKeep {
         change: String,
     },
-    /// Protocol v4: undo the pending change.
+    /// Protocol v6: undo the pending change.
     NetRevert {
         change: String,
     },
-    /// Protocol v4: lift a pause of enforcement; opens a window.
+    /// Protocol v6: lift a pause of enforcement; opens a window.
     NetResume,
 }
 
@@ -156,6 +157,13 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
         {
             return Err(invalid("destination_ack takes one to 64 keys"));
         }
+        if let Action::UnitDisable { unit, .. }
+        | Action::UnitMask { unit, .. }
+        | Action::UnitStop { unit, .. } = action
+            && !valid_unit_name(unit)
+        {
+            return Err(invalid("not a valid unit name"));
+        }
     }
     Ok(())
 }
@@ -252,8 +260,8 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
             Request::Undo { id }
         }
         net => {
-            if version < 4 {
-                return Err(invalid("network requests need protocol version 4"));
+            if version < 6 {
+                return Err(invalid("network requests need protocol version 6"));
             }
             match net {
                 RawRequest::NetRuleAdd { app, dest } => {
@@ -299,7 +307,7 @@ mod tests {
     fn version_is_probed_before_the_request() {
         let e = code(r#"{"version":7,"request":{"type":"nonsense"}}"#);
         assert_eq!(e.code, ErrorCode::IncompatibleVersion);
-        assert_eq!(e.supported_versions, vec![1, 2, 3, 4]);
+        assert_eq!(e.supported_versions, vec![1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

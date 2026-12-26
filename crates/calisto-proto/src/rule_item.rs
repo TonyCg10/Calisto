@@ -1,4 +1,4 @@
-//! The `net_rules` area and the network requests' shared types (protocol v4): rules, the open window, undone changes.
+//! The `net_rules` area and the network requests' shared types (protocol v6): rules, the open window, undone changes.
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};

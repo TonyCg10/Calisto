@@ -197,6 +197,16 @@ pub struct ServiceItem {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub listens_more: u32,
     pub protected: bool,
+    /// Protocol v5 only (absent below it): the units the protected rule reaches, at most 32.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_by: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub protected_by_more: u32,
+    /// Protocol v5 only (absent below it): at most 32.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_by: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub triggered_by_more: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

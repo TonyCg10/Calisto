@@ -65,7 +65,7 @@ pub(crate) struct View {
     pub(crate) generation: u64,
     pub(crate) destinations: Feed<DestinationItem>,
     pub(crate) listeners: Feed<ListenerItem>,
-    /// Protocol v4; down on its own when calistod lacks `CAP_NET_ADMIN`.
+    /// Protocol v6; down on its own when calistod lacks `CAP_NET_ADMIN`.
     pub(crate) net_rules: Feed<NetRulesEntry>,
     /// `net_rules`' detail in calistod's `hello` (`paused`, `bad_file`): no item carries it, so the
     /// client asks at connect and whenever the pending item comes or goes, the only moments it changes.
@@ -186,7 +186,7 @@ impl Link {
             Err(_) => return Ended::Reason(NOT_RUNNING.to_owned()),
         };
         let request = encode_request(&RequestEnvelope {
-            version: 4,
+            version: 6,
             request: Request::Subscribe {
                 areas: vec![Area::Destinations, Area::Listeners, Area::NetRules],
                 app: None,
@@ -256,7 +256,7 @@ impl Link {
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let request = encode_request(&RequestEnvelope {
-            version: 4,
+            version: 6,
             request: Request::Hello,
         });
         (&stream).write_all(&request)?;

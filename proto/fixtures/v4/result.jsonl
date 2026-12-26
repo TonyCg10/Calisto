@@ -1,0 +1,3 @@
+{"version":4,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":"j-000061","warnings":[],"effects":[{"target":"aur_approval","pkgbase":"example-bin","version":"2.4.1-1","accepted":["network_after_fetch","unverified_source"],"payload":[]},{"target":"aur_pending","pkgbase":"example-bin"}]}}
+{"version":4,"message":{"type":"result","status":"applied","dry_run":true,"undo_id":null,"warnings":[],"effects":[{"target":"aur_approval","pkgbase":"toy-helper","version":"1.0-2","accepted":[],"payload":["setuid"]},{"target":"aur_pending","pkgbase":"toy-helper"}]}}
+{"version":4,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":null,"warnings":[],"effects":[{"target":"aur_pending","pkgbase":"example-bin"}]}}

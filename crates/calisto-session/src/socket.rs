@@ -19,9 +19,7 @@ use calisto_proto::{
     decode_request, encode_message,
 };
 
-use nix::sys::socket::{getsockopt, sockopt};
-
-use crate::actions::Job;
+use crate::actions::{Job, Lanes};
 use crate::broker::{Command, Line};
 use crate::log;
 use crate::relay::Relay;
@@ -32,8 +30,9 @@ const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// A reply from the broker takes at most the 2 s of a waiting `get`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Actions wait for the worker: at most 8 store calls of 5 s, and as many to roll back.
-const ACTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// Actions wait for the worker: polkit's temporary authorization is per action id, so one batch can
+/// prompt three times at 300 s each, and a stop or start waits 30 s for its job.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(960);
 /// A connection that made a net request waits this long for the next one (a change id lives 120 s).
 const NET_IDLE: Duration = Duration::from_secs(90);
 const MAX_CONNECTIONS: usize = 64;
@@ -200,7 +199,7 @@ fn accept_error_is_fatal(error: &io::Error) -> bool {
 pub(crate) fn accept_loop(
     listener: &UnixListener,
     tx: &Sender<Command>,
-    jobs: &Sender<Job>,
+    lanes: &Lanes,
     relay: &Arc<Relay>,
     running: &std::sync::atomic::AtomicBool,
 ) {
@@ -214,10 +213,11 @@ pub(crate) fn accept_loop(
                 }
                 live.fetch_add(1, Ordering::AcqRel);
                 let guard = LiveGuard(Arc::clone(&live));
-                let (tx, jobs, relay) = (tx.clone(), jobs.clone(), Arc::clone(relay));
+                let (tx, lanes, relay) = (tx.clone(), lanes.clone(), Arc::clone(relay));
+                let peer = peer_pid(&stream);
                 let spawned = thread::Builder::new()
                     .name("calisto-conn".to_owned())
-                    .spawn(move || serve(&stream, &tx, &jobs, &relay, &guard));
+                    .spawn(move || serve(&stream, &tx, &lanes, &relay, peer, &guard));
                 if let Err(e) = spawned {
                     log::warn(&format!("cannot start a connection thread: {e}"));
                 }
@@ -294,12 +294,11 @@ fn ask<T>(tx: &Sender<Command>, command: impl FnOnce(Sender<T>) -> Command) -> O
     wait.recv_timeout(REPLY_TIMEOUT).ok()
 }
 
-/// The pid of the client process, 0 when the kernel does not say.
-fn peer_pid(stream: &UnixStream) -> u32 {
-    getsockopt(stream, sockopt::PeerCredentials)
-        .ok()
-        .and_then(|cred| u32::try_from(cred.pid()).ok())
-        .unwrap_or(0)
+/// The process on the other end, from `SO_PEERCRED`; `None` when the kernel does not say.
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+    let credentials = getsockopt(stream, PeerCredentials).ok()?;
+    u32::try_from(credentials.pid()).ok().filter(|pid| *pid > 0)
 }
 
 fn is_net(request: &Request) -> bool {
@@ -316,8 +315,14 @@ fn is_net(request: &Request) -> bool {
 /// Net requests share a connection: the one that got a change id is the one that may keep or
 /// revert it (B14). The connection ends after `NET_IDLE` of silence, at the client's hang-up, or
 /// at a request that is not a net request.
-fn serve_net(stream: &UnixStream, mut version: u32, first: Request, relay: &Relay) {
-    let peer = relay.peer(peer_pid(stream));
+fn serve_net(
+    stream: &UnixStream,
+    mut version: u32,
+    first: Request,
+    relay: &Relay,
+    pid: Option<u32>,
+) {
+    let peer = relay.peer(pid.unwrap_or(0));
     let mut request = first;
     loop {
         let reply = relay.handle(&peer, &request, Instant::now());
@@ -349,8 +354,9 @@ fn serve_net(stream: &UnixStream, mut version: u32, first: Request, relay: &Rela
 fn serve(
     stream: &UnixStream,
     tx: &Sender<Command>,
-    jobs: &Sender<Job>,
+    lanes: &Lanes,
     relay: &Relay,
+    peer: Option<u32>,
     _guard: &LiveGuard,
 ) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -380,14 +386,23 @@ fn serve(
         | Request::NetKeep { .. }
         | Request::NetRevert { .. }
         | Request::NetResume) => {
-            serve_net(stream, version, net, relay);
+            serve_net(stream, version, net, relay, peer);
             return;
         }
         request @ (Request::Act { .. } | Request::Undo { .. }) => {
             let (reply, wait) = mpsc::channel();
-            jobs.send(Job { request, reply })
-                .ok()
-                .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
+            // A dry run changes nothing and never queues behind an apply that waits on a prompt.
+            let lane = match request {
+                Request::Act { dry_run: true, .. } => &lanes.dry,
+                _ => &lanes.apply,
+            };
+            lane.send(Job {
+                request,
+                reply,
+                peer,
+            })
+            .ok()
+            .and_then(|()| wait.recv_timeout(ACTION_TIMEOUT).ok())
         }
     };
     let message = reply.unwrap_or_else(|| {
@@ -416,7 +431,7 @@ fn subscribe(
     let id = NEXT_SUBSCRIBER.fetch_add(1, Ordering::Relaxed);
     let watches_rules = areas.contains(&calisto_proto::Area::NetRules);
     if watches_rules {
-        relay.subscribed(id, peer_pid(stream));
+        relay.subscribed(id, peer_pid(stream).unwrap_or(0));
     }
     let (queue, lines) = mpsc::sync_channel::<Line>(SUBSCRIBER_QUEUE);
     let writer_tx = tx.clone();
@@ -518,5 +533,45 @@ mod tests {
         let tmp = TempDir::new("sock");
         let path = tmp.path().join("no/such/calisto.sock");
         assert!(matches!(bind(&path), Err(SocketError::MissingParent(_))));
+    }
+
+    #[test]
+    fn socket_the_peer_pid_reaches_the_job_and_dry_runs_take_their_own_lane() {
+        use std::io::Write;
+
+        use calisto_proto::{Action, RequestEnvelope, Scope, encode_request};
+
+        let tmp = TempDir::new("sock-peer");
+        let path = tmp.path().join("calisto.sock");
+        let bound = bind(&path).unwrap();
+        let ((apply, apply_rx), (dry, dry_rx)) = (mpsc::channel(), mpsc::channel());
+        let (tx, _commands) = mpsc::channel();
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let accept = thread::spawn({
+            let (lanes, running) = (Lanes { apply, dry }, Arc::clone(&running));
+            let relay = Arc::new(Relay::system(tmp.path().join("calistod.sock")));
+            move || accept_loop(&bound.listener, &tx, &lanes, &relay, &running)
+        });
+        for (dry_run, lane) in [(false, &apply_rx), (true, &dry_rx)] {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            let request = Request::Act {
+                dry_run,
+                actions: vec![Action::UnitStop {
+                    scope: Scope::User,
+                    unit: "a.service".to_owned(),
+                }],
+            };
+            stream
+                .write_all(&encode_request(&RequestEnvelope {
+                    version: 5,
+                    request,
+                }))
+                .unwrap();
+            let job = lane.recv_timeout(Duration::from_secs(5)).expect("a job");
+            assert_eq!(job.peer, Some(std::process::id()));
+        }
+        assert!(apply_rx.try_recv().is_err() && dry_rx.try_recv().is_err());
+        running.store(false, Ordering::Release);
+        accept.join().unwrap();
     }
 }

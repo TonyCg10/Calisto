@@ -21,17 +21,21 @@ pub mod procnet;
 pub mod protected;
 pub mod store;
 pub mod time;
+pub mod unit_actions;
+pub mod unit_graph;
 pub mod units;
 pub mod vercmp;
 
-pub use actions::{IdState, KnownStore, PortalStore, Roots, run as run_actions};
+pub use actions::{
+    AurStore, DirState, Fail, IdState, KnownStore, PortalStore, Roots, run as run_actions,
+};
 pub use advisories::{AdvisoryError, Group, MAX_GROUPS, findings, parse_tracker};
 pub use child::{
     ChildError, ChildSpec, Output, StreamChild, run_child, run_child_output, run_child_with_input,
 };
 pub use config::{
-    ActionsConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig, SensorConfig,
-    VulnConfig, load_config, parse_config,
+    ActionsConfig, Config, ConfigError, ConnectionsConfig, DriftConfig, NoticeConfig,
+    ProtectedConfig, SensorConfig, VulnConfig, load_config, parse_config,
 };
 pub use drift::{
     Baseline, Observed, Stored, acks_path, advance, diff, expire, listener_key, merge, merge_acked,
@@ -50,8 +54,12 @@ pub use overview::overview;
 pub use pipewire::{Graph, SensorUse, parse_stream};
 pub use portal::{PORTAL_TABLES, portal_items};
 pub use procnet::{BoundSocket, exposure, listener_items, parse_tcp, parse_udp};
-pub use protected::{is_network_protected, is_protected};
+pub use protected::{is_network_protected, is_protected, is_protected_with};
 pub use store::{AreaStore, Replaced, to_entries};
 pub use time::{parse_rfc3339, rfc3339};
+pub use unit_actions::{
+    LinkChange, Stopped, UnitManager, is_redo, link_lines, systemctl_command, undo_commands,
+};
+pub use unit_graph::{TooLarge, UnitGraph, UnitNode, UnitOpKind, protected_by, reach};
 pub use units::{UnitFacts, boot_closure, scope_word, service_items};
 pub use vercmp::vercmp;

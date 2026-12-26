@@ -92,7 +92,7 @@ for arg in sys.argv[2:]:
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(10)
     s.connect(sys.argv[1])
-    s.sendall((json.dumps({"version": 4, "request": body}) + "\n").encode())
+    s.sendall((json.dumps({"version": 6, "request": body}) + "\n").encode())
     buf = b""
     while b"\n" not in buf:
         chunk = s.recv(65536)

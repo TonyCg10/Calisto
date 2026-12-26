@@ -116,6 +116,10 @@ pub fn service_items(
             listens,
             listens_more,
             key: key.clone(),
+            protected_by: None,
+            protected_by_more: 0,
+            triggered_by: None,
+            triggered_by_more: 0,
         };
         items.insert(key, item);
     }

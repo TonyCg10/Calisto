@@ -16,7 +16,7 @@ pub enum ErrorCode {
     Unavailable,
     Unauthorized,
     Busy,
-    /// Protocol v4: a network rule was refused; `reason` says why.
+    /// Protocol v6: a network rule was refused; `reason` says why.
     Refused,
 }
 
@@ -26,7 +26,7 @@ pub struct ProtocolError {
     pub message: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_versions: Vec<u32>,
-    /// Protocol v4, with `refused`: one of [`REFUSAL_REASONS`].
+    /// Protocol v6, with `refused`: one of [`REFUSAL_REASONS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -117,7 +117,7 @@ pub enum Message {
     },
     /// Protocol v2: the answer to `act` and `undo`.
     Result(ActionResult),
-    /// Protocol v4: the answer to `net_rule_add` (`change` and `rule`), `net_resume` (`change`) and
+    /// Protocol v6: the answer to `net_rule_add` (`change` and `rule`), `net_resume` (`change`) and
     /// the other net requests (neither field).
     NetResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]

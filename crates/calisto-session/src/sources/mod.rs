@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::Source;
 
 pub mod advisories;
+pub mod aur_pending;
 pub mod calistod;
 pub mod connections;
 pub mod drift;
@@ -37,6 +38,7 @@ impl std::error::Error for SourceError {}
 /// source is reported `unavailable` rather than left `starting`.
 #[must_use]
 pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
+    let state = crate::state_dir();
     let link = calistod::Link::new(calistod::socket_path(), calistod::Backoff::default());
     // permissions: flatpak (installed apps, overrides) and portal (permission store)
     // sensors:     PipeWire clients, v4l2 devices
@@ -45,6 +47,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
     // vulnerabilities: advisories (security tracker, arch-audit-style matching)
     // drift:       baseline and setuid scan
     // reviews:     foreign packages against the AUR approval record
+    // aur_pending: reviews the gate left for a window
     // connections, destinations: calistod's raw destinations, named and marked
     // overview:    folds the others; added last
     vec![
@@ -63,6 +66,7 @@ pub fn sources(_config: &Config) -> Vec<Box<dyn Source>> {
         Box::new(connections::NetRulesSource),
         Box::new(drift::DriftSource),
         Box::new(reviews::ReviewsSource),
+        Box::new(aur_pending::AurPendingSource::new(state.as_deref())),
         Box::new(overview::OverviewSource),
     ]
 }

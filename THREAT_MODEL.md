@@ -72,6 +72,7 @@ failed, so every design choice prefers an open failure to a closed one.
 | T13 | An installed package has a public advisory | Notice with the fixed version | Advisories the tracker lacks; AUR and Flatpak software |
 | T14 | A downloaded file carries known malware | Scan on arrival, quarantine | Anything without a signature. ClamAV's coverage of Linux threats is thin |
 | T15 | A Flatpak application holds broad static permissions | The permission view flags them and a client edits the overrides through `act`, with a dry run that warns before a broad grant and an undo for every change | An application that stops working when narrowed; the person decides |
+| T16 | A package is approved from a window instead of a terminal | `aur_approve` recomputes the content hash and refuses a package that changed since the review; a serious report needs the package base typed, as on the terminal; the approval log names the origin and the journal can undo it | The session socket accepts the user's own processes, as every Calisto action does. A process running as the user could approve, but it could also run paru with the stock `makepkg`; it is A7. The typed name stops an accidental approval, not malware |
 
 ## 4. Limits of the network area
 
@@ -154,6 +155,7 @@ The design keeps those two apart.
 | Update and metadata downloads | A server returns hostile data | TLS, size bounds, strict parsing; an AppImage update must match the pinned key |
 | Quarantine | A restore puts malware back; a move loses a file | Restore is an explicit action that names the detection; a move across filesystems verifies the copy before it removes the source |
 | Actions (F3) | A process with the user's uid drives `act` to widen an application's permissions | It could already write the override files and call the permission store; `act` adds no privilege. Inputs are bounded and validated, every path is built by Calisto, a symlink or a non-regular file is refused, and `[actions] enabled = false` or the kill switch turns it off |
+| Unit actions (F6) | A process with the user's uid drives `act` to disable, mask or stop a unit | No privilege is added: systemd and polkit decide each call (`auth_admin_keep` for system units), exactly as for `systemctl` run by the same uid. The protected rule refuses a batch that reaches login, network, bus, journal, input or password prompts, or the requester's own units; unit names are checked before any bus call; Calisto never runs `sudo` and never asks `calistod` |
 | Action journal | The journal holds past override contents | Mode 0600 in a 0700 directory, newest 256 records keep contents; the files hold only what the user's own override files held |
 | Journal and baselines | Tampering hides a change or forges an undo | Files of the user are only as strong as the uid (section 5); the system journal sits under root |
 
@@ -171,7 +173,9 @@ A change that breaks one of these is a defect, whatever its purpose.
 5. No PKGBUILD is sourced or run outside the build sandbox.
 6. The nftables table `inet calisto` is the only place Calisto writes network
    rules, and its base chains have policy `accept`.
-7. No action touches the protected list.
+7. No action touches the protected list, and no unit action reaches a protected
+   unit by the rule of DESIGN.md section 8 (by any of its names, through the
+   graph's edges, or as the requester's own unit).
 8. Every change records its inverse before it runs, and `calisto undo` and
    `calisto panic` work without the services.
 9. Calisto deletes no file of the user.

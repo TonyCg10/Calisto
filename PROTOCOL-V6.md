@@ -1,14 +1,13 @@
-# Calisto local protocol v4
+# Calisto local protocol v6
 
-**Status: draft** (the number is the next free one on the F7 branch; it is renumbered at merge). Version 4
-extends [PROTOCOL-V3.md](PROTOCOL-V3.md) and repeats none of it: transport, envelope, state messages, errors,
-actions and the v1 to v3 areas are as there. A service that speaks 4 also answers 1 to 3 unchanged;
-`calisto-session` lists `[1,2,3,4]`, `calistod` lists `[4]`. The earlier documents and `proto/fixtures/v1` to
-`v3` do not change a byte. This file freezes when the author freezes it.
+**Status: draft.** Version 6 extends [PROTOCOL-V5.md](PROTOCOL-V5.md) and repeats none of it: transport,
+envelope, state messages, errors, actions and the v1 to v5 areas are as there. A service that speaks 6 also
+answers 1 to 5 unchanged; `calisto-session` lists `[1,2,3,4,5,6]`, `calistod` lists `[6]`. The earlier documents
+and `proto/fixtures/v1` to `v5` do not change a byte. This file freezes when the author freezes it.
 
 ## 1. Negotiation
 
-A client sends `"version":4` on every request below. A peer at 1 to 3 never sees a v4 addition: its `hello` lists
+A client sends `"version":6` on every request below. A peer at 1 to 5 never sees a v6 addition: its `hello` lists
 no `net_rules`, and `get`/`subscribe` on it, every net request, and the fields `blocked`, `cut`, `blockable` and
 `why` are absent or `invalid_request`.
 
@@ -55,13 +54,13 @@ Sent on the session socket (relayed to `calistod`'s socket, which decides and as
 `calistod`.
 
 ```json
-{"version":4,"request":{"type":"net_rule_add","app":"desktop:firefox","dest":null}}
-{"version":4,"request":{"type":"net_rule_add","app":"desktop:firefox","dest":{"name":"www.youtube.com","subdomains":true}}}
-{"version":4,"request":{"type":"net_rule_add","app":"unit:system:foo.service","dest":{"addr":"10.0.0.0/8"}}}
-{"version":4,"request":{"type":"net_rule_remove","id":"n3"}}
-{"version":4,"request":{"type":"net_keep","change":"0123456789abcdef0123456789abcdef"}}
-{"version":4,"request":{"type":"net_revert","change":"0123456789abcdef0123456789abcdef"}}
-{"version":4,"request":{"type":"net_resume"}}
+{"version":6,"request":{"type":"net_rule_add","app":"desktop:firefox","dest":null}}
+{"version":6,"request":{"type":"net_rule_add","app":"desktop:firefox","dest":{"name":"www.youtube.com","subdomains":true}}}
+{"version":6,"request":{"type":"net_rule_add","app":"unit:system:foo.service","dest":{"addr":"10.0.0.0/8"}}}
+{"version":6,"request":{"type":"net_rule_remove","id":"n3"}}
+{"version":6,"request":{"type":"net_keep","change":"0123456789abcdef0123456789abcdef"}}
+{"version":6,"request":{"type":"net_revert","change":"0123456789abcdef0123456789abcdef"}}
+{"version":6,"request":{"type":"net_resume"}}
 ```
 
 | `type` | Fields | Reply |
@@ -72,13 +71,13 @@ Sent on the session socket (relayed to `calistod`'s socket, which decides and as
 | `net_revert` | `change` | `{"type":"net_result"}` |
 | `net_resume` | none | `{"type":"net_result","change":"<32 hex>"}` |
 
-Unknown fields, wrong types, bad ids and out-of-bound strings are `invalid_request`; below version 4 every net
+Unknown fields, wrong types, bad ids and out-of-bound strings are `invalid_request`; below version 6 every net
 request is `invalid_request`.
 
 ### Errors
 
 ```json
-{"version":4,"message":{"type":"error","code":"refused","message":"...","reason":"protected"}}
+{"version":6,"message":{"type":"error","code":"refused","message":"...","reason":"protected"}}
 ```
 
 `refused` carries `reason`, one of `protected`, `self`, `unblockable_kind`, `never_destination`, `bad_name`,
@@ -105,6 +104,6 @@ change. `unavailable` with message `calistod is not running`: the session cannot
 
 ## 5. Fixtures
 
-`proto/fixtures/v4/` holds `hello`, `requests` (requests and `net_result` replies), `errors`, `net_rules`,
+`proto/fixtures/v6/` holds `hello`, `requests` (requests and `net_result` replies), `errors`, `net_rules`,
 `destinations` and `connections`, one JSON message or request per line. Tests parse every line and serialise it
 back to the same value.

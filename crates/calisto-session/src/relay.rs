@@ -20,7 +20,7 @@ const MAX_ENDED: usize = 64;
 const MAX_NOTICE_IDS: usize = 16;
 /// calistod answers a change after polkit: the person types a password.
 const REPLY_WAIT: Duration = Duration::from_secs(125);
-const PROTOCOL: u32 = 4;
+const PROTOCOL: u32 = 6;
 pub(crate) const NOT_RUNNING: &str = "calistod is not running";
 
 /// Who sent a net request: the session connection and the client process behind it.
@@ -431,7 +431,7 @@ mod tests {
                 let Ok(envelope) = decode_request(&line) else {
                     continue;
                 };
-                assert_eq!(envelope.version, 4);
+                assert_eq!(envelope.version, 6);
                 let reply = match &envelope.request {
                     Request::NetRuleAdd { .. } => Message::NetResult {
                         change: Some(CHANGE.to_owned()),
@@ -443,7 +443,7 @@ mod tests {
                     },
                 };
                 log.lock().unwrap().push(envelope.request);
-                let _ = (&stream).write_all(&encode_message(4, &reply));
+                let _ = (&stream).write_all(&encode_message(6, &reply));
             }
         });
         seen
@@ -481,7 +481,7 @@ mod tests {
     fn keep_from_another_connection_is_refused() {
         let (_tmp, service, seen) = service_with_fake();
         let mut a = connect(&service);
-        send_at(&mut a, 4, add());
+        send_at(&mut a, 6, add());
         let mut a_reader = BufReader::new(a.try_clone().unwrap());
         assert_eq!(
             reply(&mut a_reader),
@@ -500,7 +500,7 @@ mod tests {
             },
         ] {
             let mut b = connect(&service);
-            send_at(&mut b, 4, request);
+            send_at(&mut b, 6, request);
             let Message::Error(e) = reply(&mut BufReader::new(b)) else {
                 panic!("not an error")
             };
@@ -515,7 +515,7 @@ mod tests {
         let mut c = connect(&service);
         send_at(
             &mut c,
-            4,
+            6,
             Request::NetKeep {
                 change: "f".repeat(32),
             },
@@ -527,7 +527,7 @@ mod tests {
         // The connection that got the id keeps it, on the same connection.
         send_at(
             &mut a,
-            4,
+            6,
             Request::NetKeep {
                 change: CHANGE.to_owned(),
             },
@@ -543,7 +543,7 @@ mod tests {
         // The id is spent.
         send_at(
             &mut a,
-            4,
+            6,
             Request::NetRevert {
                 change: CHANGE.to_owned(),
             },
