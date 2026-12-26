@@ -33,6 +33,7 @@ const LEFT_OFF_ARGV: [&str; 6] = [
     "/dev/null",
     LEFT_OFF_PATH,
 ];
+const FORGET_ARGV: [&str; 3] = ["/usr/bin/rm", "-f", LEFT_OFF_PATH];
 const CLEAR_ARGV: [&str; 4] = ["/usr/bin/rm", "-f", DISABLED_PATH, LEFT_OFF_PATH];
 const START_ARGV: [&str; 3] = ["/usr/bin/systemctl", "start", "calistod"];
 const ACTIVE_ARGV: [&str; 4] = ["/usr/bin/systemctl", "is-active", "--quiet", "calistod"];
@@ -367,16 +368,32 @@ fn tell_started(started: &Result<(), String>, say: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Before the switch: how `calistod` stood, so `--off` puts it back only as it was. A panic already in
+/// force stopped it itself, so a second one keeps what the first found; outside one, an old mark that
+/// survived a switch removed by hand is put right.
+fn remember_calistod(runner: &mut dyn Runner, sudo: bool) {
+    if runner.is_disabled() {
+        return;
+    }
+    let argv: &[&str] = match (runner.calistod_active(), runner.left_off()) {
+        (true, true) => &FORGET_ARGV,
+        (false, false) => &LEFT_OFF_ARGV,
+        _ => return,
+    };
+    let _ = if sudo {
+        runner.sudo(argv)
+    } else {
+        runner.root(argv)
+    };
+}
+
 /// Root writes the switch first, so a failed stop still keeps the rules off at the next start.
 fn network_as_root(runner: &mut dyn Runner, say: &mut dyn FnMut(&str)) -> &'static str {
     if !runner.calistod_installed() {
         say(copy::PANIC_NO_CALISTOD);
         return "absent";
     }
-    // Remembered first, so `--off` puts calistod back only as it was.
-    if !runner.calistod_active() {
-        let _ = runner.root(&LEFT_OFF_ARGV);
-    }
+    remember_calistod(runner, false);
     let marked = runner.mark_disabled();
     match &marked {
         Ok(()) => say(copy::PANIC_MARKED),
@@ -428,9 +445,7 @@ pub fn network_as_person(
     if ask {
         say(copy::PANIC_ASK);
         if runner.authorise() {
-            if !runner.calistod_active() {
-                let _ = runner.sudo(&LEFT_OFF_ARGV);
-            }
+            remember_calistod(runner, true);
             let marked = runner.sudo(&MARK_ARGV);
             match &marked {
                 Ok(()) => say(copy::PANIC_MARKED),
@@ -534,9 +549,13 @@ mod tests {
                 self.disabled = true;
             } else if argv == LEFT_OFF_ARGV {
                 self.left_off = true;
+            } else if argv == FORGET_ARGV {
+                self.left_off = false;
             } else if argv == CLEAR_ARGV {
                 self.disabled = false;
                 self.left_off = false;
+            } else if argv == START_ARGV {
+                self.inactive = false;
             }
             Ok(())
         }
@@ -545,8 +564,21 @@ mod tests {
             if self.fail_stop {
                 Err("estado 5".to_owned())
             } else {
+                self.inactive = true;
                 Ok(())
             }
+        }
+
+        /// Panic twice, then `--off`: does calistod come back?
+        fn twice_then_off(&mut self, as_root: bool) -> bool {
+            for on in [true, true, false] {
+                if as_root {
+                    root(on, false, self);
+                } else {
+                    person(on, false, true, self);
+                }
+            }
+            !self.inactive && !self.disabled
         }
     }
 
@@ -798,6 +830,43 @@ mod tests {
         let (_, report) = root(true, false, &mut fake);
         assert!(report.complete());
         assert_eq!(fake.calls, ["apps 1000 true"]);
+    }
+
+    #[test]
+    fn a_second_panic_keeps_what_the_first_found() {
+        for as_root in [true, false] {
+            let mut fake = Fake {
+                person: ana(),
+                ..Fake::default()
+            };
+            assert!(
+                fake.twice_then_off(as_root),
+                "active before, root {as_root}"
+            );
+            let mut fake = Fake {
+                person: ana(),
+                inactive: true,
+                ..Fake::default()
+            };
+            fake.twice_then_off(as_root);
+            assert!(
+                fake.inactive && !fake.disabled,
+                "stopped before, root {as_root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stale_left_off_mark_goes_when_calistod_runs() {
+        for as_root in [true, false] {
+            // `disabled` removed by hand with the old order; the mark of that panic stayed.
+            let mut fake = Fake {
+                person: ana(),
+                left_off: true,
+                ..Fake::default()
+            };
+            assert!(fake.twice_then_off(as_root), "root {as_root}");
+        }
     }
 
     #[test]
