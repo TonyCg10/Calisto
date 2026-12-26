@@ -279,7 +279,7 @@ the block cannot leave them without a network.
 
 Calisto 0.7 is built (`docs/evidence/2026-12-f7.md`): rules in `calistod`,
 protocol version 6, `calisto net` and `calisto panic`. Barita's «Bloqueos»
-(Celestina) follows. Not yet tried on the author's machine.
+(Celestina) follows. The author validated it on their machine on 2026-12-25.
 
 ## F8: Antivirus (0.8)
 

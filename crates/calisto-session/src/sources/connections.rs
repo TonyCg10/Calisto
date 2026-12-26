@@ -577,12 +577,12 @@ impl Rules {
         });
         let mut out: Vec<NetRulesEntry> = rules.iter().cloned().map(NetRulesEntry::Rule).collect();
         out.extend(pending.iter().cloned().map(NetRulesEntry::Pending));
-        out.extend(
-            self.memory
-                .undone()
-                .iter()
-                .map(|u| NetRulesEntry::Reverted(u.item())),
-        );
+        out.extend(self.memory.undone().iter().map(|u| {
+            // calistod names no application: its items reach the memory with the key alone.
+            let mut item = u.item();
+            item.name = Some(model.display_name(&u.app));
+            NetRulesEntry::Reverted(item)
+        }));
         ctx.publisher.publish(&out);
         let hold = pending
             .as_ref()
@@ -1529,6 +1529,45 @@ mod tests {
             version,
             Request::Get { area, app: None },
         ))
+    }
+
+    /// A block whose window ends with the rule gone.
+    fn with_an_undone_rule(stream: &mut std::os::unix::net::UnixStream) {
+        send(stream, &snapshot(Area::Listeners, 1, vec![]));
+        send(stream, &snapshot(Area::Destinations, 1, vec![]));
+        let rule = json!({"key": "n1", "id": "n1", "app": FLOORP, "dest": null, "state": "pending",
+            "since": "2026-12-25T09:00:00Z", "hits": 0, "addresses": 0, "cgroups": 1});
+        let pending =
+            json!({"key": "pending", "change_rule": "n1", "deadline": "2099-01-01T00:00:00Z"});
+        send(stream, &snapshot(Area::NetRules, 1, vec![rule, pending]));
+        thread::sleep(Duration::from_secs(1));
+        send(stream, &snapshot(Area::NetRules, 2, vec![]));
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn an_undone_rule_carries_the_display_name() {
+        let rig = rig(Some(Box::new(with_an_undone_rule)), &config(0, true), false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let undone = loop {
+            assert!(Instant::now() < deadline, "nothing undone was published");
+            if let Message::Snapshot { items, .. } = ask_at(
+                &rig.service,
+                6,
+                Request::Get {
+                    area: Area::NetRules,
+                    app: None,
+                },
+            ) && let Some(item) = items.iter().find(|i| i.get("why").is_some())
+            {
+                break item.clone();
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(
+            (&undone["app"], &undone["name"]),
+            (&json!(FLOORP), &json!("Floorp"))
+        );
     }
 
     #[test]
