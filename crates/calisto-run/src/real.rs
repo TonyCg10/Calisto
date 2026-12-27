@@ -16,7 +16,8 @@ use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 use zbus::blocking::Connection;
 use zbus::zvariant::{Fd, OwnedValue};
 
-use crate::{Choice, Host, Reach, Refusal, RunEnv, info, landlocked, notice, scope, secctx};
+use crate::handover::{Documents, Permissions, hand_over};
+use crate::{Choice, Host, Reach, Refusal, RunEnv, copy, info, landlocked, notice, scope, secctx};
 
 const MAX_LISTED: usize = 2048;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -129,6 +130,57 @@ fn listed(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     out
 }
 
+/// The live document portal.
+struct Portal<'a>(&'a Connection);
+
+impl Portal<'_> {
+    fn call<B, R>(&self, method: &str, body: &B) -> Result<R, String>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    {
+        self.0
+            .call_method(
+                Some("org.freedesktop.portal.Documents"),
+                "/org/freedesktop/portal/documents",
+                Some("org.freedesktop.portal.Documents"),
+                method,
+                body,
+            )
+            .and_then(|reply| reply.body().deserialize())
+            .map_err(|e| format!("{method}: {e}"))
+    }
+}
+
+impl Documents for Portal<'_> {
+    fn list(&mut self) -> Result<HashMap<String, Vec<u8>>, String> {
+        self.call("List", &("",))
+    }
+
+    fn permissions(&mut self, id: &str) -> Result<Permissions, String> {
+        self.call::<_, (Vec<u8>, Permissions)>("Info", &(id,))
+            .map(|(_, permissions)| permissions)
+    }
+
+    fn add(&mut self, app: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {
+        let fds = files
+            .iter()
+            .map(|f| info::open_document(f).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let handles: Vec<Fd<'_>> = fds.iter().map(|fd| Fd::from(fd.as_fd())).collect();
+        // Flags: 1 reuse an existing document for the same file.
+        self.call::<_, (Vec<String>, HashMap<String, OwnedValue>)>(
+            "AddFull",
+            &(handles, 1u32, app, vec!["read", "write"]),
+        )
+        .map(|(ids, _)| ids)
+    }
+
+    fn grant(&mut self, id: &str, app: &str, permissions: &[String]) -> Result<(), String> {
+        self.call("GrantPermissions", &(id, app, permissions))
+    }
+}
+
 /// Lets `fd` survive `exec` in the next child; [`Inherit`] puts close-on-exec back when dropped.
 struct Inherit<'a>(BorrowedFd<'a>);
 
@@ -199,24 +251,13 @@ impl Host for RealHost {
     }
 
     fn add_documents(&mut self, app_id: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {
-        let fds = files
-            .iter()
-            .map(|f| info::open_document(f).map_err(|e| e.to_string()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let handles: Vec<Fd<'_>> = fds.iter().map(|fd| Fd::from(fd.as_fd())).collect();
-        // Flags: 1 reuse an existing document for the same file.
-        let reply = self
-            .bus()?
-            .call_method(
-                Some("org.freedesktop.portal.Documents"),
-                "/org/freedesktop/portal/documents",
-                Some("org.freedesktop.portal.Documents"),
-                "AddFull",
-                &(handles, 1u32, app_id, vec!["read", "write"]),
-            )
-            .map_err(|e| format!("AddFull: {e}"))?;
-        let (ids, _): (Vec<String>, HashMap<String, OwnedValue>) =
-            reply.body().deserialize().map_err(|e| e.to_string())?;
+        let (ids, trouble) = hand_over(&mut Portal(self.bus()?), app_id, files)?;
+        for what in trouble {
+            self.say(&format!(
+                "calisto-run: another application may have lost a file: {}\n",
+                copy::plain(&what)
+            ));
+        }
         Ok(ids)
     }
 

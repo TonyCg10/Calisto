@@ -4,6 +4,7 @@
 pub mod cleanup;
 pub mod copy;
 pub mod docs;
+pub mod handover;
 pub mod info;
 pub mod landlocked;
 pub mod launch;
