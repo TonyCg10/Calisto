@@ -35,7 +35,9 @@ const LEFT_OFF_ARGV: [&str; 6] = [
 ];
 const FORGET_ARGV: [&str; 3] = ["/usr/bin/rm", "-f", LEFT_OFF_PATH];
 const CLEAR_ARGV: [&str; 4] = ["/usr/bin/rm", "-f", DISABLED_PATH, LEFT_OFF_PATH];
-const START_ARGV: [&str; 3] = ["/usr/bin/systemctl", "start", "calistod"];
+/// Not `start`: `calistod` reads the switch only as it starts, and one that came up with it (a reboot
+/// during the panic) is active and idle until it starts again.
+const START_ARGV: [&str; 3] = ["/usr/bin/systemctl", "restart", "calistod"];
 const ACTIVE_ARGV: [&str; 4] = ["/usr/bin/systemctl", "is-active", "--quiet", "calistod"];
 const SUDO: &str = "/usr/bin/sudo";
 const UNIT_FILES: [&str; 2] = [
@@ -284,7 +286,7 @@ pub fn as_root(
         if on {
             say(copy::PANIC_ROOT_DRY);
         } else if runner.is_disabled() {
-            say(if runner.calistod_installed() && !runner.left_off() {
+            say(if brings_calistod_back(runner) {
                 copy::PANIC_OFF_ROOT_DRY
             } else {
                 copy::PANIC_OFF_ROOT_DRY_LEFT_OFF
@@ -329,12 +331,17 @@ pub fn as_root(
     Report { apps, network }
 }
 
-/// `--off` as root: the switch goes, and `calistod` starts again unless panic found it stopped.
+/// Whether `--off` starts `calistod` again: not if panic found it stopped, unless it runs now.
+fn brings_calistod_back(runner: &mut dyn Runner) -> bool {
+    runner.calistod_installed() && (!runner.left_off() || runner.calistod_active())
+}
+
+/// `--off` as root: the switch goes, and `calistod` starts again (see [`brings_calistod_back`]).
 fn network_back_as_root(runner: &mut dyn Runner, say: &mut dyn FnMut(&str)) -> &'static str {
     if !runner.is_disabled() {
         return "unchanged";
     }
-    let restart = runner.calistod_installed() && !runner.left_off();
+    let restart = brings_calistod_back(runner);
     let cleared = runner.root(&CLEAR_ARGV);
     tell_cleared(&cleared, say);
     let started = if cleared.is_ok() && restart {
@@ -481,7 +488,7 @@ fn network_back_as_person(
     if !runner.is_disabled() {
         return "unchanged";
     }
-    let restart = runner.calistod_installed() && !runner.left_off();
+    let restart = brings_calistod_back(runner);
     if dry_run {
         say(if restart {
             copy::PANIC_OFF_ROOT_DRY
@@ -710,7 +717,7 @@ mod tests {
             [
                 "apps 1000 false",
                 "root /usr/bin/rm -f /etc/calisto/disabled /etc/calisto/panic-left-off",
-                "root /usr/bin/systemctl start calistod"
+                "root /usr/bin/systemctl restart calistod"
             ]
         );
         assert!(report.complete() && !fake.disabled);
@@ -730,7 +737,7 @@ mod tests {
         let (said, report) = root(false, false, &mut fake);
         assert!(report.complete());
         assert!(
-            !fake.calls.iter().any(|c| c.contains("start")),
+            !fake.calls.iter().any(|c| c.contains("restart")),
             "{:?}",
             fake.calls
         );
@@ -750,7 +757,7 @@ mod tests {
             [
                 "password",
                 "sudo /usr/bin/rm -f /etc/calisto/disabled /etc/calisto/panic-left-off",
-                "sudo /usr/bin/systemctl start calistod"
+                "sudo /usr/bin/systemctl restart calistod"
             ]
         );
         assert!(said.contains(copy::PANIC_STARTED));
@@ -853,6 +860,41 @@ mod tests {
                 fake.inactive && !fake.disabled,
                 "stopped before, root {as_root}"
             );
+        }
+    }
+
+    /// A reboot during the panic starts an enabled `calistod` with the switch on: it runs and looks at
+    /// nothing, so `--off` has to start it again, also when panic had found it stopped.
+    #[test]
+    fn off_after_a_reboot_in_panic_starts_calistod_again() {
+        for as_root in [true, false] {
+            for stopped_before in [false, true] {
+                let mut fake = Fake {
+                    person: ana(),
+                    inactive: stopped_before,
+                    ..Fake::default()
+                };
+                let turn = |on: bool, fake: &mut Fake| {
+                    if as_root {
+                        root(on, false, fake).0
+                    } else {
+                        person(on, false, true, fake).0
+                    }
+                };
+                turn(true, &mut fake);
+                fake.inactive = false;
+                fake.calls.clear();
+                let said = turn(false, &mut fake);
+                assert!(
+                    fake.calls
+                        .last()
+                        .is_some_and(|c| c.ends_with("systemctl restart calistod")),
+                    "root {as_root}, stopped before {stopped_before}: {:?}",
+                    fake.calls
+                );
+                assert!(said.contains(copy::PANIC_STARTED));
+                assert!(!said.contains(copy::PANIC_LEFT_OFF));
+            }
         }
     }
 
