@@ -393,11 +393,13 @@ impl Cmd<'_> {
         };
         let answer = self.send(&request).map_err(|e| match e {
             // The request may have arrived: the service can still withdraw it.
-            Stop::Client(ClientError::Io(_) | ClientError::Closed) => Stop::Say(format!(
-                "{}\n{}",
-                words::WITHDRAW_UNCONFIRMED,
-                words::look_again(name)
-            )),
+            Stop::Client(ClientError::Io(_) | ClientError::Closed | ClientError::BadMessage(_)) => {
+                Stop::Say(format!(
+                    "{}\n{}",
+                    words::WITHDRAW_UNCONFIRMED,
+                    words::look_again(name)
+                ))
+            }
             other => other,
         })?;
         let result = match answer {
@@ -800,6 +802,8 @@ mod tests {
         answer: ActionResult,
         /// The reply to `handed`; `None` closes the connection.
         handed: Option<Message>,
+        /// The connection closes with an `act` already sent.
+        cut: bool,
         seen: RefCell<Vec<Request>>,
     }
 
@@ -813,6 +817,7 @@ mod tests {
                     items: Vec::new(),
                     more: 0,
                 }),
+                cut: false,
                 seen: RefCell::new(Vec::new()),
             }
         }
@@ -833,6 +838,7 @@ mod tests {
                         items,
                     }
                 }
+                Request::Act { .. } if self.cut => return Err(ClientError::Closed),
                 Request::Act { .. } => Message::Result(self.answer.clone()),
                 Request::Handed { .. } => self.handed.clone().ok_or(ClientError::Closed)?,
                 Request::ProfileFind { .. } => Message::FoundFolders {
@@ -1341,6 +1347,25 @@ Los perfiles siguen guardados. Para volver: calisto panic --off
             name: "mpv".to_owned(),
             ids: ids.map(|ids| ids.iter().map(|s| (*s).to_owned()).collect()),
         }
+    }
+
+    #[test]
+    fn a_withdrawal_cut_after_it_was_sent_is_unconfirmed() {
+        let tmp = Tmp::new("withdraw-cut");
+        let env = tmp.env();
+        let mut fake = with_handed(&env, done_answer());
+        fake.cut = true;
+        let yes = Flags {
+            yes: true,
+            ..Flags::default()
+        };
+        let (done, _) = run(&env, Some(&fake), yes, "", |c| c.withdraw("mpv", None));
+        let Err(Stop::Say(text)) = done else {
+            panic!("a stop that says why")
+        };
+        assert!(text.contains(words::WITHDRAW_UNCONFIRMED), "{text}");
+        assert!(text.contains(&words::look_again("mpv")), "{text}");
+        assert_eq!(fake.acts(), [(false, withdraw_action(None))]);
     }
 
     #[test]

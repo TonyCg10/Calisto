@@ -42,7 +42,8 @@ may `read` are listed.
 - `id`: the portal's document id. `path`: the host path, lossy UTF-8.
 - `kind`: `file` or `folder`. `mode`: `rw` when the application may `write`, else `ro`.
 - `missing`: nothing is at `path` any more; `kind` is then `file`. The service looks at the paths for at most 1 s: one
-  that hangs (a dead network mount), and those after it, are said to be a `file` that is there.
+  that hangs (a dead network mount), and those after it, are said to be a `file` that is there. While it hangs, so is
+  every path of later listings.
 - `items` are sorted by path, at most 256 and no more than fit in one message; `more` counts the rest.
 
 The list is read in every mode, `disabled` included. An unknown profile is answered with a `result` of status

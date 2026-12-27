@@ -652,6 +652,7 @@ enum ServedError {
     ZBus(zbus::Error),
     NotFound(String),
     InvalidArgument(String),
+    NotAllowed(String),
 }
 
 #[zbus::interface(name = "org.freedesktop.portal.Documents")]
@@ -677,9 +678,19 @@ impl Served {
     }
 
     #[allow(clippy::needless_pass_by_value)] // zbus hands over an owned argument
-    fn revoke_permissions(&mut self, id: &str, app_id: &str, permissions: Vec<String>) {
+    fn revoke_permissions(
+        &mut self,
+        id: &str,
+        app_id: &str,
+        permissions: Vec<String>,
+    ) -> Result<(), ServedError> {
         assert_eq!(permissions, PERMISSIONS);
-        self.0.revoke(id, app_id).unwrap();
+        match id {
+            "refused" => return Err(ServedError::NotAllowed(id.to_owned())),
+            "lost" => return Err(ServedError::ZBus(zbus::Error::InvalidReply)),
+            _ => self.0.revoke(id, app_id).unwrap(),
+        }
+        Ok(())
     }
 }
 
@@ -707,6 +718,9 @@ fn the_real_calls_match_the_portal_interface() {
         [("one".to_owned(), b"/n/one\0".to_vec())]
     );
     assert_eq!(portal.info("one").unwrap().unwrap()[APP], RW);
+    // A refusal of the portal is an answer; an error of anybody else is not.
+    assert_eq!(portal.revoke("refused", APP), Ok(()));
+    assert_eq!(portal.revoke("lost", APP), Err(Unavailable));
     assert_eq!(portal.info("nothing"), Ok(None));
     assert_eq!(portal.info("old-portal"), Ok(None));
     portal.revoke("one", APP).unwrap();
