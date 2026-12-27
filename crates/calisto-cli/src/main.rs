@@ -304,7 +304,13 @@ fn profile_command(command: Option<&ProfileCommand>, args: &Args) -> ExitCode {
             let visual = std::env::var("VISUAL").ok();
             let editor = std::env::var("EDITOR").ok();
             cmd.edit(name, &mut |path| {
-                let command = profile_edit::editor_argv(visual.as_deref(), editor.as_deref(), path);
+                let search = std::env::var("PATH").unwrap_or_default();
+                let command = profile_edit::editor_argv(
+                    visual.as_deref(),
+                    editor.as_deref(),
+                    &|name| calisto_core::profile::x11::resolve_on_path(name, &search).is_some(),
+                    path,
+                );
                 profile_edit::run_editor(&command)
             })
         }

@@ -410,6 +410,10 @@ impl BoxSpec {
                 .iter()
                 .filter_map(|n| host(n).map(|v| ((*n).to_owned(), v))),
         );
+        // GTK 3 opens the desktop's chooser only when told to; its own dialog sees the box's home alone.
+        if self.file_chooser {
+            out.push(("GTK_USE_PORTAL".into(), "1".into()));
+        }
         if self.pulseaudio {
             out.push(("PULSE_SERVER".into(), format!("unix:{rt}/pulse/native")));
         }

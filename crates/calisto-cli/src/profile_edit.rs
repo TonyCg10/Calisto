@@ -17,13 +17,25 @@ pub enum Edited {
     LeftInvalid,
 }
 
-/// `$VISUAL`, then `$EDITOR`, then `vi`: the value split on whitespace, then the path. No shell.
-pub fn editor_argv(visual: Option<&str>, editor: Option<&str>, path: &Path) -> Vec<OsString> {
+/// `$VISUAL`, then `$EDITOR`, then `vi`, or `nano` where there is no `vi`: the value split on whitespace,
+/// then the path. No shell.
+pub fn editor_argv(
+    visual: Option<&str>,
+    editor: Option<&str>,
+    installed: &dyn Fn(&str) -> bool,
+    path: &Path,
+) -> Vec<OsString> {
     let chosen = [visual, editor]
         .into_iter()
         .flatten()
         .find(|value| !value.trim().is_empty())
-        .unwrap_or("vi");
+        .unwrap_or_else(|| {
+            if !installed("vi") && installed("nano") {
+                "nano"
+            } else {
+                "vi"
+            }
+        });
     let mut argv: Vec<OsString> = chosen.split_whitespace().map(OsString::from).collect();
     argv.push(path.as_os_str().to_owned());
     argv
@@ -149,7 +161,7 @@ filesystem = 1
     fn the_editor_is_visual_then_editor_then_vi_without_a_shell() {
         let path = Path::new("/x/gimp.toml");
         let argv = |v, e| -> Vec<String> {
-            editor_argv(v, e, path)
+            editor_argv(v, e, &|_| true, path)
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
@@ -160,6 +172,8 @@ filesystem = 1
         );
         assert_eq!(argv(Some("  "), Some("nano")), ["nano", "/x/gimp.toml"]);
         assert_eq!(argv(None, None), ["vi", "/x/gimp.toml"]);
+        let without_vi = editor_argv(None, None, &|name| name == "nano", path);
+        assert_eq!(without_vi[0], "nano");
         assert_eq!(
             argv(Some("vim; rm -rf ~"), None),
             ["vim;", "rm", "-rf", "~", "/x/gimp.toml"]
@@ -201,7 +215,7 @@ filesystem = 1
         std::fs::write(&good, GOOD).unwrap();
         let path = tmp.0.join("gimp.toml");
         let editor = format!("cp {}", good.display());
-        let argv = editor_argv(None, Some(&editor), &path);
+        let argv = editor_argv(None, Some(&editor), &|_| true, &path);
         let mut input: &[u8] = b"";
         let mut out = Vec::new();
         let ended = edit_loop(
