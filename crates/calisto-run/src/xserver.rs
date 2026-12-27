@@ -7,7 +7,6 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::Child;
-use std::time::Instant;
 
 use calisto_core::profile::BoxSpec;
 use calisto_core::profile::boxspec::{FIRST_DISPLAY, X11_SOCKETS};
@@ -72,11 +71,9 @@ pub fn start(
 
 /// One X client that connects, is let in and leaves.
 fn answers(socket: &Path) -> io::Result<()> {
-    let deadline = Instant::now() + READY;
     let mut client = UnixStream::connect(socket)?;
-    client.set_write_timeout(Some(READY))?;
+    client.set_read_timeout(Some(READY))?;
     client.write_all(&SETUP)?;
-    client.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
     let mut answer = [0u8; 1];
     client.read_exact(&mut answer)?;
     if answer[0] == ACCEPTED {

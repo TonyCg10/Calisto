@@ -171,7 +171,8 @@ impl Cmd<'_> {
             if self.flags.json {
                 self.print_json(&inspected)?;
             } else {
-                self.sheet(&inspected, live)?;
+                let x11_fits = self.x11_fits(&inspected)?;
+                self.sheet(&inspected, live, x11_fits)?;
             }
             return Ok(Done::Ok);
         }
@@ -225,8 +226,11 @@ impl Cmd<'_> {
         self.refuse(&outcome).map(Err)
     }
 
-    /// Whether an application that needs X11 can be isolated here.
-    fn gives_x11(&mut self) -> Result<bool, Stop> {
+    /// Whether `found` can be isolated here as to X11: it does not need it, or can get a server of its own.
+    fn x11_fits(&mut self, found: &Inspected) -> Result<bool, Stop> {
+        if found.x11.is_none() {
+            return Ok(true);
+        }
         let request = Request::Get {
             area: Area::Overview,
             app: None,
@@ -240,7 +244,7 @@ impl Cmd<'_> {
     }
 
     /// What the file is: name, version, size, signature, where updates come from and Electron.
-    fn sheet(&mut self, found: &Inspected, live: bool) -> Result<(), Stop> {
+    fn sheet(&mut self, found: &Inspected, live: bool, x11_fits: bool) -> Result<(), Stop> {
         let mut lines = vec![words::sheet_header(
             &one_line(&found.display),
             found.version.as_deref(),
@@ -286,7 +290,7 @@ impl Cmd<'_> {
         );
         self.tell(&lines.join("\n"))?;
         if let Some(rule) = &found.x11 {
-            let text = if self.gives_x11()? {
+            let text = if x11_fits {
                 profiles::x11_own(rule)
             } else {
                 profiles::x11_refusal(&found.display, rule)
@@ -399,10 +403,11 @@ impl Cmd<'_> {
             Ok(found) => found,
             Err(done) => return Ok(done),
         };
+        let x11_fits = self.x11_fits(&found)?;
         if !self.flags.json {
-            self.sheet(&found, live)?;
+            self.sheet(&found, live, x11_fits)?;
         }
-        if found.x11.is_some() && !self.gives_x11()? {
+        if !x11_fits {
             if self.flags.json {
                 return self.refuse(&Outcome::of(refused_result(
                     Some(Reason::X11Required),

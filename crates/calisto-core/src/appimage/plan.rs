@@ -764,8 +764,7 @@ fn same_app(installed: &Installed, image: &Image) -> Result<(), Stop> {
 }
 
 /// The profile and menu entry for `image`: the person's switches, paths and bus names stay, but for `x11` when
-/// either version needs it. A profile
-/// broken by hand is left as it is.
+/// either version needs it. A profile broken by hand is left as it is.
 fn launcher_files(
     ctx: &Context<'_>,
     installed: &Installed,
