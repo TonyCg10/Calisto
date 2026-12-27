@@ -229,6 +229,7 @@ mod tests {
                 pulseaudio: true,
                 dri: true,
                 look: true,
+                x11: false,
             },
             paths: vec![
                 ProfilePathItem {

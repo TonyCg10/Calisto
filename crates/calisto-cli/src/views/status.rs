@@ -482,6 +482,7 @@ Detalle: calisto vulns | sensors | permissions | reviews | listeners | connectio
             running: 1,
             panic: true,
             errors: 0,
+            x11_ready: None,
         }));
         let out = render_status(&o, &hello(BTreeMap::new()), &p, &options(80));
         let mut lines = out.lines();

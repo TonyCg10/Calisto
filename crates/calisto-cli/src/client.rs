@@ -708,7 +708,7 @@ mod tests {
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
                 versions.push(asked["version"].as_u64().unwrap());
-                let reply = if versions.last() == Some(&10) {
+                let reply = if versions.last() >= Some(&10) {
                     r#"{"version":1,"message":{"type":"error","code":"incompatible_version","message":"old","supported_versions":[1,2,3,4,5,6,7,8,9]}}"#
                 } else {
                     r#"{"version":9,"message":{"type":"unavailable","area":"profiles","revision":1,"reason":"later"}}"#
@@ -731,7 +731,7 @@ mod tests {
             matches!(&got, Message::Error(e) if e.code == ErrorCode::IncompatibleVersion),
             "{got:?}"
         );
-        assert_eq!(old_service.join().unwrap(), [10, 9, 10]);
+        assert_eq!(old_service.join().unwrap(), [11, 9, 10]);
     }
 
     #[test]

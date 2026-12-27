@@ -188,6 +188,9 @@ pub struct OverviewProfiles {
     pub running: u32,
     pub panic: bool,
     pub errors: u32,
+    /// Protocol v11: the programs of a profile's own X server are installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x11_ready: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

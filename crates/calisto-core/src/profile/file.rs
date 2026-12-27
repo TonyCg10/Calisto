@@ -42,7 +42,7 @@ pub struct Profile {
 pub struct AppimageTable {
     /// The store directory `$XDG_DATA_HOME/calisto/appimages/<name>`.
     pub name: String,
-    /// Chromium inside: `--no-sandbox --ozone-platform=wayland` go after the program, in the box only.
+    /// Chromium inside: `--no-sandbox --ozone-platform=…` go after the program, in the box only.
     pub electron: bool,
 }
 
@@ -90,6 +90,7 @@ struct RawShared {
 struct RawSockets {
     wayland: bool,
     pulseaudio: bool,
+    x11: bool,
 }
 
 impl Default for RawSockets {
@@ -97,6 +98,7 @@ impl Default for RawSockets {
         RawSockets {
             wayland: true,
             pulseaudio: false,
+            x11: false,
         }
     }
 }
@@ -205,6 +207,7 @@ pub fn parse(text: &str) -> Result<Profile, ProfileError> {
             pulseaudio: raw.sockets.pulseaudio,
             dri: raw.devices.dri,
             look: raw.appearance.look,
+            x11: raw.sockets.x11,
         },
         paths: raw.filesystems,
         portals: raw.portals.allow,
@@ -364,6 +367,10 @@ pub fn render(profile: &Profile) -> String {
         "\n[sockets]\nwayland = true\npulseaudio = {}\n",
         values.pulseaudio
     );
+    // Only when on: a Calisto before 0.12 refuses the key, and with it the profile.
+    if values.x11 {
+        let _ = writeln!(out, "x11 = true");
+    }
     let _ = write!(out, "\n[devices]\ndri = {}\n", values.dri);
     let _ = writeln!(out, "\n[filesystems]");
     for (path, mode) in &profile.paths {
@@ -437,6 +444,19 @@ mod tests {
         let profile = parse(EXAMPLE).expect("example parses");
         assert_eq!(render(&profile), EXAMPLE);
         assert_eq!(parse(&render(&profile)), Ok(profile));
+    }
+
+    #[test]
+    fn x11_is_written_only_when_on() {
+        assert!(!EXAMPLE.contains("x11"));
+        let mut profile = parse(EXAMPLE).expect("example parses");
+        profile.values.x11 = true;
+        let text = render(&profile);
+        assert_eq!(
+            text,
+            with("pulseaudio = true\n", "pulseaudio = true\nx11 = true\n")
+        );
+        assert_eq!(parse(&text), Ok(profile));
     }
 
     #[test]

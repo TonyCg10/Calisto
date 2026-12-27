@@ -2334,6 +2334,7 @@ pub mod appimage {
             ProfileKey::Pulseaudio => ("sonido", "el sonido"),
             ProfileKey::Network => ("red", "la red"),
             ProfileKey::Look => ("aspecto", "el aspecto"),
+            ProfileKey::X11 => ("X11", "X11"),
         }
     }
 

@@ -80,7 +80,7 @@ pub fn overview(
         }
     });
 
-    // `panic` is the flag file's state, which no area carries: the service sets it after this.
+    // `panic` and `x11_ready` are the state of files, which no area carries: the service sets them after this.
     let profiles = ready::<ProfileItem>(states, Area::Profiles).map(|items| OverviewProfiles {
         count: u32::try_from(items.len()).unwrap_or(u32::MAX),
         running: items
@@ -89,6 +89,7 @@ pub fn overview(
             .fold(0u32, u32::saturating_add),
         panic: false,
         errors: count(&items, |item| item.error.is_some()),
+        x11_ready: None,
     });
 
     let appimages = ready::<AppimageItem>(states, Area::Appimages).map(|items| OverviewAppimages {
@@ -426,7 +427,8 @@ mod tests {
                 count: 2,
                 running: 3,
                 panic: false,
-                errors: 1
+                errors: 1,
+                x11_ready: None,
             }))
         );
     }

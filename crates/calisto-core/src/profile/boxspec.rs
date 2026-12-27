@@ -10,6 +10,22 @@ use super::validate::{Env, ResolvedPath, ResolvedPaths};
 
 pub const BWRAP: &str = "/usr/bin/bwrap";
 pub const XDG_DBUS_PROXY: &str = "/usr/bin/xdg-dbus-proxy";
+/// The X server of a profile with `x11`: a bridge to Wayland and the server it starts (optional packages).
+pub const XWAYLAND_SATELLITE: &str = "/usr/bin/xwayland-satellite";
+pub const XWAYLAND: &str = "/usr/bin/Xwayland";
+/// Both programs of a profile's own X server are installed.
+#[must_use]
+pub fn x11_ready() -> bool {
+    [XWAYLAND_SATELLITE, XWAYLAND]
+        .iter()
+        .all(|program| Path::new(program).is_file())
+}
+
+/// Where X clients look for a display's socket.
+pub const X11_SOCKETS: &str = "/tmp/.X11-unix";
+/// The first display number offered to a box: with network, libxcb tries the host's abstract socket of that
+/// number first, Landlock answers `EPERM` and libxcb does not go on to the file.
+pub const FIRST_DISPLAY: u32 = 99;
 
 /// «Tu apariencia» (M1): read-only, each bound only if present. Relative to `$HOME`.
 pub const APPEARANCE: [&str; 8] = [
@@ -33,6 +49,16 @@ const COPIED_LAST: [&str; 5] = [
     "XDG_CURRENT_DESKTOP",
 ];
 
+/// The X server only this box talks to; it runs in a box of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XServer {
+    pub display: u32,
+    /// Its listening socket (host path), in a 0700 directory: the server asks for no cookie.
+    pub socket: PathBuf,
+    /// Descriptor of that socket inside the server's bwrap.
+    pub listen_fd: u32,
+}
+
 /// The box, as plain data. `box_spec` fills every field with the defaults below; `calisto-run` creates the
 /// files and sockets the fields name, may overwrite a field it decides itself (the fd numbers, the source
 /// sockets, `command`, `documents`) and then runs `bwrap_argv` and `proxy_argv` as they are.
@@ -45,6 +71,8 @@ pub struct BoxSpec {
     pub network: bool,
     pub pulseaudio: bool,
     pub dri: bool,
+    /// Windows through this X server; the box then gets no Wayland socket.
+    pub x11: Option<XServer>,
     /// `file-chooser` is allowed: the document portal's directory is mounted.
     pub file_chooser: bool,
     /// Mount `documents_dir` at `$XDG_RUNTIME_DIR/doc`: `file_chooser` or `screenshot`, or set by the caller when it forwards
@@ -105,12 +133,19 @@ pub struct BoxSpec {
 
 /// Where an `AppImage`'s tree is inside the box.
 pub const APP_DIR: &str = "/app";
-/// Chromium's own sandbox cannot start in the box, and the box has only Wayland: newer Electrons dropped
-/// `--ozone-platform-hint` and fall back to X11 without it (F5-B B3, found in validation, Electron 45).
-pub const ELECTRON_ARGS: [&str; 2] = ["--no-sandbox", "--ozone-platform=wayland"];
+/// Chromium's own sandbox cannot start in the box, and the box has Wayland or X11, never both: newer Electrons
+/// dropped `--ozone-platform-hint` and guess X11 without the flag (F5-B B3, found in validation, Electron 45).
+fn electron_args(x11: bool) -> [&'static str; 2] {
+    let platform = if x11 {
+        "--ozone-platform=x11"
+    } else {
+        "--ozone-platform=wayland"
+    };
+    ["--no-sandbox", platform]
+}
 
 /// The box's command for an `[appimage]` profile: the tree prefix of the program becomes `/app`, and an
-/// Electron gets [`ELECTRON_ARGS`] right after it, before the profile's own arguments. Other profiles keep
+/// Electron gets [`electron_args`] right after it, before the profile's own arguments. Other profiles keep
 /// `exec` as it is.
 fn box_command(profile: &Profile, env: &Env) -> (Vec<OsString>, Option<PathBuf>) {
     let plain = || profile.exec.iter().map(OsString::from).collect();
@@ -127,7 +162,7 @@ fn box_command(profile: &Profile, env: &Env) -> (Vec<OsString>, Option<PathBuf>)
     };
     let mut command = vec![Path::new(APP_DIR).join(inside).into_os_string()];
     if table.electron {
-        command.extend(ELECTRON_ARGS.iter().map(OsString::from));
+        command.extend(electron_args(profile.values.x11).iter().map(OsString::from));
     }
     command.extend(args.iter().map(OsString::from));
     (command, Some(tree))
@@ -227,6 +262,11 @@ pub fn box_spec(profile: &Profile, resolved: &ResolvedPaths, env: &Env, instance
         network: profile.values.network,
         pulseaudio: profile.values.pulseaudio,
         dri: profile.values.dri,
+        x11: profile.values.x11.then(|| XServer {
+            display: FIRST_DISPLAY,
+            socket: instance_dir.join("x11/socket"),
+            listen_fd: 3,
+        }),
         file_chooser,
         // The screenshot portal also answers with a file under `doc`.
         documents: file_chooser || profile.portals.contains(&PortalKey::Screenshot),
@@ -281,6 +321,42 @@ fn words(argv: &mut Vec<OsString>, items: &[&str]) {
     argv.extend(items.iter().map(OsString::from));
 }
 
+/// The start of a helper's box (the bus filter, the X server): no network, no home, `/usr` read-only.
+fn helper_box() -> Vec<OsString> {
+    let mut v: Vec<OsString> = vec![BWRAP.into()];
+    words(
+        &mut v,
+        &[
+            "--unshare-user",
+            "--disable-userns",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-cgroup",
+            "--unshare-net",
+            "--die-with-parent",
+            "--new-session",
+            "--clearenv",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib",
+            "/lib64",
+            "--ro-bind-try",
+            "/etc/ld.so.cache",
+            "/etc/ld.so.cache",
+        ],
+    );
+    v
+}
+
 impl BoxSpec {
     /// Variables of the box (4.2), in a fixed order.
     #[must_use]
@@ -309,9 +385,15 @@ impl BoxSpec {
         let rt = self.runtime_dir.display();
         out.push(("PATH".into(), "/usr/local/bin:/usr/bin".into()));
         out.push(("XDG_RUNTIME_DIR".into(), rt.to_string()));
-        out.push(("WAYLAND_DISPLAY".into(), "wayland-0".into()));
-        // The box has no X server: toolkits that ask the session type pick Wayland.
-        out.push(("XDG_SESSION_TYPE".into(), "wayland".into()));
+        // One or the other: with both, a GTK that needs X11 (Audacity) picks Wayland and shows no window.
+        // Toolkits that ask the session type get the same answer.
+        if let Some(x11) = &self.x11 {
+            out.push(("DISPLAY".into(), format!(":{}", x11.display)));
+            out.push(("XDG_SESSION_TYPE".into(), "x11".into()));
+        } else {
+            out.push(("WAYLAND_DISPLAY".into(), "wayland-0".into()));
+            out.push(("XDG_SESSION_TYPE".into(), "wayland".into()));
+        }
         // glycin (every GTK icon) sees `/.flatpak-info`, calls `flatpak-spawn`, which a host has no use
         // for, and GTK aborts. Its loaders run in this box instead; a nested one is not possible here.
         out.push(("GLYCIN_DISABLE_SANDBOX".into(), "i-know-the-risks".into()));
@@ -405,14 +487,27 @@ impl BoxSpec {
                 "/dev",
             ],
         );
+        // Read-only: without it every start builds the font cache again, and Ryujinx crashes.
+        words(
+            v,
+            &[
+                "--ro-bind-try",
+                "/var/cache/fontconfig",
+                "/var/cache/fontconfig",
+            ],
+        );
         if self.dri {
-            for node in &self.render_nodes {
-                bind(v, "--dev-bind-try", node, node);
-            }
-            words(v, &["--ro-bind-try", "/sys/dev/char", "/sys/dev/char"]);
-            for root in &self.pci_roots {
-                bind(v, "--ro-bind-try", root, root);
-            }
+            self.bind_gpu(v);
+        }
+    }
+
+    fn bind_gpu(&self, v: &mut Vec<OsString>) {
+        for node in &self.render_nodes {
+            bind(v, "--dev-bind-try", node, node);
+        }
+        words(v, &["--ro-bind-try", "/sys/dev/char", "/sys/dev/char"]);
+        for root in &self.pci_roots {
+            bind(v, "--ro-bind-try", root, root);
         }
     }
 
@@ -452,7 +547,13 @@ impl BoxSpec {
         let rt = self.runtime_dir.as_path();
         flag(v, "--dir", &[rt.as_os_str()]);
         flag(v, "--chmod", &[OsStr::new("0700"), rt.as_os_str()]);
-        bind(v, "--bind", &self.wayland_socket, &rt.join("wayland-0"));
+        if let Some(x11) = &self.x11 {
+            words(v, &["--dir", X11_SOCKETS]);
+            let inside = Path::new(X11_SOCKETS).join(format!("X{}", x11.display));
+            bind(v, "--ro-bind", &x11.socket, &inside);
+        } else {
+            bind(v, "--bind", &self.wayland_socket, &rt.join("wayland-0"));
+        }
         bind(v, "--bind", &self.proxy_socket, &rt.join("bus"));
         if self.pulseaudio {
             bind(
@@ -489,37 +590,7 @@ impl BoxSpec {
     /// `/.flatpak-info`), then `xdg-dbus-proxy` with `--filter` and `proxy_rules`.
     #[must_use]
     pub fn proxy_argv(&self) -> Vec<OsString> {
-        let mut v: Vec<OsString> = vec![BWRAP.into()];
-        words(
-            &mut v,
-            &[
-                "--unshare-user",
-                "--disable-userns",
-                "--unshare-pid",
-                "--unshare-ipc",
-                "--unshare-uts",
-                "--unshare-cgroup",
-                "--unshare-net",
-                "--die-with-parent",
-                "--new-session",
-                "--clearenv",
-                "--ro-bind",
-                "/usr",
-                "/usr",
-                "--symlink",
-                "usr/bin",
-                "/bin",
-                "--symlink",
-                "usr/lib",
-                "/lib",
-                "--symlink",
-                "usr/lib",
-                "/lib64",
-                "--ro-bind-try",
-                "/etc/ld.so.cache",
-                "/etc/ld.so.cache",
-            ],
-        );
+        let mut v = helper_box();
         words(
             &mut v,
             &[
@@ -537,6 +608,58 @@ impl BoxSpec {
         v.push("--filter".into());
         v.extend(self.proxy_rules.iter().map(OsString::from));
         v
+    }
+
+    /// The X server of a box with `x11`, in its own `bwrap`: of the host it gets the restricted Wayland socket,
+    /// the listening descriptor and, with `dri`, the GPU. `-ac` because X cannot tell the user across user
+    /// namespaces; the socket's directory is the gate.
+    #[must_use]
+    pub fn x_server_argv(&self) -> Option<Vec<OsString>> {
+        const RUNTIME: &str = "/run/w";
+        let x11 = self.x11.as_ref()?;
+        let mut v = helper_box();
+        words(
+            &mut v,
+            &[
+                "--ro-bind-try",
+                "/etc/X11",
+                "/etc/X11",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--dir",
+                X11_SOCKETS,
+                "--dir",
+                RUNTIME,
+            ],
+        );
+        if self.dri {
+            self.bind_gpu(&mut v);
+        }
+        let inside = Path::new(RUNTIME).join("wayland-0");
+        bind(&mut v, "--bind", &self.wayland_socket, &inside);
+        for (name, value) in [
+            ("XDG_RUNTIME_DIR", RUNTIME),
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("PATH", "/usr/bin"),
+        ] {
+            words(&mut v, &["--setenv", name, value]);
+        }
+        words(
+            &mut v,
+            &[
+                "--",
+                XWAYLAND_SATELLITE,
+                &format!(":{}", x11.display),
+                "-ac",
+                "-listenfd",
+                &x11.listen_fd.to_string(),
+            ],
+        );
+        Some(v)
     }
 }
 
@@ -622,7 +745,7 @@ mod tests {
 --unshare-uts --unshare-cgroup --unshare-net --die-with-parent --new-session --clearenv --info-fd 4 --json-status-fd 5 \
 --ro-bind /usr /usr --ro-bind-try /opt /opt --ro-bind /etc /etc --symlink usr/bin /bin \
 --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /sbin --proc /proc --dev /dev \
---tmpfs /tmp --tmpfs /var/tmp --tmpfs /run \
+--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run \
 --bind /home/me/.local/share/calisto/homes/org.calisto.run.x /home/me \
 --ro-bind-try /data/in /data/in \
 --dir /run/user/1000 --chmod 0700 /run/user/1000 \
@@ -754,6 +877,72 @@ mod tests {
         }
         assert_eq!(names[0], "HOME");
         assert!(names.contains(&"WAYLAND_DISPLAY".to_owned()));
+    }
+
+    fn x11_box(network: bool, dri: bool) -> BoxSpec {
+        let mut profile = quiet();
+        profile.values.x11 = true;
+        profile.values.network = network;
+        profile.values.dri = dri;
+        box_spec(
+            &profile,
+            &resolved(&[("/data/rw", PathMode::Rw)]),
+            &env(),
+            "42",
+        )
+    }
+
+    #[test]
+    fn an_x11_box_has_no_wayland() {
+        let mut spec = x11_box(true, true);
+        spec.x11.as_mut().expect("x11").display = 101;
+        let text = line(&spec.bwrap_argv());
+        assert!(!text.to_lowercase().contains("wayland"), "{text}");
+        let socket = "/run/user/1000/calisto/42/x11/socket";
+        let bound = format!("--dir /tmp/.X11-unix --ro-bind {socket} /tmp/.X11-unix/X101");
+        assert!(text.find(&bound) > text.find("--tmpfs /tmp "), "{text}");
+        assert!(text.contains("--setenv DISPLAY :101 --setenv XDG_SESSION_TYPE x11 "));
+        assert!(!text.contains("DISPLAY :0"));
+    }
+
+    #[test]
+    fn a_wayland_box_has_no_display() {
+        let spec = box_spec(&quiet(), &resolved(&[]), &env(), "42");
+        let text = line(&spec.bwrap_argv());
+        assert!(!text.contains(" DISPLAY ") && !text.contains("X11"));
+        assert_eq!(spec.x_server_argv(), None);
+    }
+
+    /// The whole of it: whatever this server's box gets, a flaw in Xwayland gets.
+    #[test]
+    fn x_server_argv_golden() {
+        let want = "/usr/bin/bwrap --unshare-user --disable-userns --unshare-pid --unshare-ipc \
+--unshare-uts --unshare-cgroup --unshare-net --die-with-parent --new-session --clearenv \
+--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 \
+--ro-bind-try /etc/ld.so.cache /etc/ld.so.cache --ro-bind-try /etc/X11 /etc/X11 --proc /proc --dev /dev \
+--tmpfs /tmp --dir /tmp/.X11-unix --dir /run/w \
+--bind /run/user/1000/calisto/42/wayland /run/w/wayland-0 \
+--setenv XDG_RUNTIME_DIR /run/w --setenv WAYLAND_DISPLAY wayland-0 --setenv PATH /usr/bin \
+-- /usr/bin/xwayland-satellite :99 -ac -listenfd 3";
+        let argv = |network, dri| line(&x11_box(network, dri).x_server_argv().expect("x11"));
+        assert_eq!(argv(false, false), want);
+        // The application's network is not the server's.
+        assert_eq!(argv(true, false), want);
+        let gpu = argv(false, true);
+        assert!(gpu.contains(
+            "--dir /run/w --dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128 --ro-bind-try /sys/dev/char"
+        ));
+    }
+
+    #[test]
+    fn an_electron_with_x11_asks_for_x11() {
+        let mut profile = appimage(true);
+        profile.values.x11 = true;
+        let spec = box_spec(&profile, &resolved(&[]), &env(), "1");
+        assert_eq!(
+            line(&spec.command),
+            "/app/AppRun --no-sandbox --ozone-platform=x11 --flag"
+        );
     }
 
     #[test]

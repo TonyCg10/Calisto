@@ -144,6 +144,7 @@ pub fn default_profile(entry: &str, name: &str, exec: Vec<String>, offered: &Off
             pulseaudio: false,
             dri: false,
             look: true,
+            x11: false,
         },
         paths: std::collections::BTreeMap::new(),
         portals: wanted

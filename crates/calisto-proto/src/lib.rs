@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v10: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v11: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -70,8 +70,8 @@ pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-pub const LATEST_VERSION: u32 = 10;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub const LATEST_VERSION: u32 = 11;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Net rule ids and change ids are short; these bound what a request may carry (protocol v6).
@@ -141,6 +141,10 @@ mod fixture_tests {
 
     fn fixture_dir_v10() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v10")
+    }
+
+    fn fixture_dir_v11() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v11")
     }
 
     fn typed_round_trip(area: Area, item: &Value) {
@@ -227,6 +231,11 @@ mod fixture_tests {
     #[test]
     fn v10_fixtures_round_trip() {
         assert_eq!(round_trip_dir(&fixture_dir_v10()), 6);
+    }
+
+    #[test]
+    fn v11_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v11()), 6);
     }
 
     #[test]

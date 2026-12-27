@@ -34,6 +34,7 @@ fn run(ctx: &Context) {
     let mut dirty = true;
     let flag = calisto_core::panic::flag_in(&ctx.state_dir);
     let mut panic = calisto_core::panic::present(&flag);
+    let mut x11_ready = calisto_core::profile::boxspec::x11_ready();
     while !ctx.shutdown.load(Ordering::Acquire) {
         let changed = follower.poll(POLL);
         dirty |= changed.iter().any(|area| *area != Area::Overview);
@@ -41,6 +42,9 @@ fn run(ctx: &Context) {
         let now = calisto_core::panic::present(&flag);
         dirty |= now != panic;
         panic = now;
+        let now = calisto_core::profile::boxspec::x11_ready();
+        dirty |= now != x11_ready;
+        x11_ready = now;
         // `drift.last_day` ages without any area changing.
         dirty |= last.is_some_and(|at| at.elapsed() >= Duration::from_secs(60));
         if dirty && last.is_none_or(|at| at.elapsed() >= AT_MOST_EVERY) {
@@ -50,6 +54,7 @@ fn run(ctx: &Context) {
             let mut item = overview(&follower.states, SystemTime::now(), as_of.as_deref());
             if let Some(Some(profiles)) = item.profiles.as_mut() {
                 profiles.panic = panic;
+                profiles.x11_ready = Some(x11_ready);
             }
             ctx.publisher.publish(&[item]);
         }

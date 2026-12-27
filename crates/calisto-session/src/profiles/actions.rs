@@ -87,6 +87,7 @@ impl ProfilePlanner for SessionPlanner<'_> {
                     ProfileKey::Pulseaudio => &mut p.values.pulseaudio,
                     ProfileKey::Dri => &mut p.values.dri,
                     ProfileKey::Look => &mut p.values.look,
+                    ProfileKey::X11 => &mut p.values.x11,
                 };
                 *slot = *value;
             }),

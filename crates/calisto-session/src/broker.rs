@@ -214,9 +214,12 @@ fn filter_for(area: Area, app: Option<&str>) -> Option<&str> {
 /// Takes from an item what a peer at `version` must not see: the overview's `connections` below
 /// v3, the protected rule's and trigger fields of a `services` item below v5, the F7 fields
 /// (`blocked`, `cut`, `blockable`, `why`) below v6, the overview's `antivirus` below v7, `profiles` below v8 and
-/// `appimages` below v9, and
+/// `appimages` below v9, the X11 fields below v11, and
 /// the journal items of a kind from v5 on that the peer does not have.
 fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
+    if version < 11 {
+        strip_x11(area, items);
+    }
     let fields: &[&str] = match area {
         Area::Overview if version < 3 => &["connections", "antivirus", "profiles", "appimages"],
         Area::Overview if version < 7 => &["antivirus", "profiles", "appimages"],
@@ -245,6 +248,18 @@ fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
     };
     for item in items {
         remove_fields(item, fields);
+    }
+}
+
+/// The v11 fields: a profile's `values.x11` and the overview's `profiles.x11_ready`.
+fn strip_x11(area: Area, items: &mut [Value]) {
+    let (parent, field) = match area {
+        Area::Profiles => ("values", "x11"),
+        Area::Overview => ("profiles", "x11_ready"),
+        _ => return,
+    };
+    for inner in items.iter_mut().filter_map(|item| item.get_mut(parent)) {
+        remove_fields(inner, &[field]);
     }
 }
 
@@ -1239,6 +1254,34 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!((seen(8), seen(9), seen(10)), (1, 1, 2));
+    }
+
+    #[test]
+    fn peers_below_11_see_no_x11() {
+        let seen = |area, item: &serde_json::Value, version| {
+            let snapshot = Message::Snapshot {
+                area,
+                revision: 1,
+                truncated: false,
+                items: vec![item.clone()],
+            };
+            match super::adapt_for_tests(&snapshot, version, None) {
+                Message::Snapshot { items, .. } => items[0].to_string(),
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let profile = serde_json::json!({"key": "a", "values": {"network": false, "x11": true}});
+        let overview = serde_json::json!({"key": "overview", "appimages": null,
+            "profiles": {"count": 1, "x11_ready": true}});
+        for version in [8, 10] {
+            assert!(!seen(Area::Profiles, &profile, version).contains("x11"));
+            let text = seen(Area::Overview, &overview, version);
+            assert!(!text.contains("x11") && text.contains("count"), "{text}");
+        }
+        // The older removals still happen.
+        assert!(!seen(Area::Overview, &overview, 8).contains("appimages"));
+        assert!(seen(Area::Profiles, &profile, 11).contains("\"x11\":true"));
+        assert!(seen(Area::Overview, &overview, 11).contains("x11_ready"));
     }
 
     #[test]

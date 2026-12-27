@@ -31,6 +31,8 @@ pub enum ProfileKey {
     Pulseaudio,
     Dri,
     Look,
+    /// Protocol v11: windows through an X server of its own instead of Wayland.
+    X11,
 }
 
 /// Policy of a `[bus]` name; `null` in `profile_bus` removes the name.
@@ -52,7 +54,7 @@ pub fn is_valid_profile_name(name: &str) -> bool {
         && bytes.iter().all(|&b| plain(b) || b == b'-')
 }
 
-/// The four switches of a profile; independent on/off grants, as Flatpak's, not a state.
+/// The switches of a profile; independent on/off grants, as Flatpak's, not a state.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileValues {
@@ -60,6 +62,9 @@ pub struct ProfileValues {
     pub pulseaudio: bool,
     pub dri: bool,
     pub look: bool,
+    /// Protocol v11; absent when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub x11: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +127,7 @@ pub struct ProfileItem {
     pub mime: Vec<String>,
 }
 
-/// The explainable verdict that an entry needs X11 (never offered a profile).
+/// The explainable verdict that an entry needs X11: its profile gets an X server of its own (v11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum X11Rule {

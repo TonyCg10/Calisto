@@ -225,6 +225,7 @@ fn item_of(facts: &Facts<'_>, name: &str) -> ProfileItem {
                 pulseaudio: false,
                 dri: false,
                 look: false,
+                x11: false,
             },
             Vec::new(),
             Vec::new(),

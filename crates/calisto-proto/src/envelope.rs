@@ -5,8 +5,9 @@ use serde_json::Value;
 
 use crate::{
     Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_HANDED, MAX_HANDED_ID, MAX_PATH_BYTES,
-    MAX_REQUEST_BYTES, MAX_RULE_ADDR, MAX_RULE_NAME, MAX_SUBSCRIBE_AREAS, ProtocolError, RuleDest,
-    SUPPORTED_VERSIONS, ScanWhat, bound_text, is_valid_profile_name, valid_unit_name,
+    MAX_REQUEST_BYTES, MAX_RULE_ADDR, MAX_RULE_NAME, MAX_SUBSCRIBE_AREAS, ProfileKey,
+    ProtocolError, RuleDest, SUPPORTED_VERSIONS, ScanWhat, bound_text, is_valid_profile_name,
+    valid_unit_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -293,6 +294,14 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
                 action.kind().min_version()
             )));
         }
+        if version < 11
+            && let Action::ProfileSet {
+                key: ProfileKey::X11,
+                ..
+            } = action
+        {
+            return Err(invalid("profile_set x11 needs protocol version 11"));
+        }
         if let Action::DestinationAck {
             keys: Some(keys), ..
         } = action
@@ -538,6 +547,19 @@ mod tests {
         );
         let r = decode_request(br#"{"version":1,"request":{"type":"hello"}}"#).unwrap();
         assert_eq!(r.request, Request::Hello);
+    }
+
+    #[test]
+    fn the_x11_key_needs_v11() {
+        let line = |version| {
+            format!(
+                r#"{{"version":{version},"request":{{"type":"act","dry_run":false,"actions":[{{"kind":"profile_set","name":"a","key":"x11","value":true}}]}}}}"#
+            )
+        };
+        let error = code(&line(10));
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.message, "profile_set x11 needs protocol version 11");
+        assert!(decode_request(line(11).as_bytes()).is_ok());
     }
 
     #[test]

@@ -367,7 +367,7 @@ impl Cmd<'_> {
                 ProfileKey::Network => &mut grants.network,
                 ProfileKey::Dri => &mut grants.dri,
                 ProfileKey::Pulseaudio => &mut grants.pulseaudio,
-                ProfileKey::Look => continue,
+                ProfileKey::Look | ProfileKey::X11 => continue,
             };
             *slot = self.answer(&views::clean_text(&words::ask_grant(key, why)))?;
         }

@@ -1,0 +1,2 @@
+{"version":11,"request":{"type":"act","dry_run":true,"actions":[{"kind":"profile_set","name":"audacity","key":"x11","value":true}]}}
+{"version":11,"request":{"type":"act","dry_run":false,"actions":[{"kind":"profile_set","name":"audacity","key":"x11","value":false}]}}

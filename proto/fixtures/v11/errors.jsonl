@@ -1,0 +1,2 @@
+{"version":11,"message":{"type":"error","code":"invalid_request","message":"profile_set x11 needs protocol version 11"}}
+{"version":11,"message":{"type":"error","code":"incompatible_version","message":"unsupported Calisto protocol version 12; supported version is 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11","supported_versions":[1,2,3,4,5,6,7,8,9,10,11]}}
