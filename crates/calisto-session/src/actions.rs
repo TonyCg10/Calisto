@@ -886,6 +886,19 @@ mod tests {
     fn v2_a_peer_acts_and_hears_the_flatpak_and_journal_changes() {
         let tmp = TempDir::new("v2-act");
         let service = service(&tmp, "no-kill");
+        // Until its first reading an area answers a subscription with `unavailable`.
+        let begun = std::time::Instant::now();
+        loop {
+            let Message::Hello(hello) = ask_at(&service, 2, Request::Hello) else {
+                panic!("hello")
+            };
+            let ready = |area| matches!(hello.areas[&area].state, calisto_proto::AreaState::Ready);
+            if ready(Area::Flatpak) && ready(Area::Journal) {
+                break;
+            }
+            assert!(begun.elapsed().as_secs() < 10, "{:?}", hello.areas);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
         let mut watcher = connect(&service);
         send_at(
             &mut watcher,
@@ -897,10 +910,8 @@ mod tests {
         );
         let mut reader = BufReader::new(watcher);
         for _ in 0..2 {
-            assert!(matches!(
-                read_message(&mut reader),
-                Some(Message::Snapshot { .. })
-            ));
+            let first = read_message(&mut reader);
+            assert!(matches!(first, Some(Message::Snapshot { .. })), "{first:?}");
         }
         let Message::Result(result) = ask_at(&service, 2, grant_home()) else {
             panic!("result")
