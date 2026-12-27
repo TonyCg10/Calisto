@@ -547,6 +547,7 @@ enum ServedError {
     #[zbus(error)]
     ZBus(zbus::Error),
     NotFound(String),
+    InvalidArgument(String),
 }
 
 #[zbus::interface(name = "org.freedesktop.portal.Documents")]
@@ -557,6 +558,10 @@ impl Served {
     }
 
     fn info(&mut self, id: &str) -> Result<(Vec<u8>, Apps), ServedError> {
+        if id == "old-portal" {
+            return Err(ServedError::NotFound(id.to_owned()));
+        }
+        // Name and text measured on xdg-desktop-portal 1.22.2 for a document that is gone.
         self.0
             .state
             .lock()
@@ -564,7 +569,7 @@ impl Served {
             .docs
             .get(id)
             .cloned()
-            .ok_or_else(|| ServedError::NotFound(id.to_owned()))
+            .ok_or_else(|| ServedError::InvalidArgument("Invalid ID passed".to_owned()))
     }
 
     #[allow(clippy::needless_pass_by_value)] // zbus hands over an owned argument
@@ -599,6 +604,7 @@ fn the_real_calls_match_the_portal_interface() {
     );
     assert_eq!(portal.info("one").unwrap().unwrap()[APP], RW);
     assert_eq!(portal.info("nothing"), Ok(None));
+    assert_eq!(portal.info("old-portal"), Ok(None));
     portal.revoke("one", APP).unwrap();
     assert!(portal.list(APP).unwrap().is_empty());
     assert!(fake.holds("one", OTHER));

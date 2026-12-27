@@ -98,7 +98,12 @@ impl Portal for DocumentPortal {
                     reply.body().deserialize().map_err(|_| Unavailable)?;
                 Ok(Some(apps))
             }
-            Err(zbus::Error::MethodError(name, ..)) if name.ends_with(".NotFound") => Ok(None),
+            // Portal 1.22.2 answers a document that is gone with `InvalidArgument`, not `NotFound`.
+            Err(zbus::Error::MethodError(name, ..))
+                if name.ends_with(".NotFound") || name.ends_with(".InvalidArgument") =>
+            {
+                Ok(None)
+            }
             Err(_) => Err(Unavailable),
         }
     }
