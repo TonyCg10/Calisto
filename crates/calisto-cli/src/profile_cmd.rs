@@ -6,8 +6,8 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use calisto_proto::{
-    Action, ActionResult, CandidateItem, Effect, ErrorCode, HandedItem, Message, ProfileItem,
-    Reason, Request, ResultStatus,
+    Action, ActionResult, CandidateItem, Effect, ErrorCode, HandedItem, Message, OverviewItem,
+    ProfileItem, Reason, Request, ResultStatus,
 };
 use serde_json::Value;
 
@@ -99,6 +99,15 @@ impl Env {
             Err(_) => path.display().to_string(),
         }
     }
+}
+
+/// Whether the service can give an application its own X server. An older one says nothing: no.
+pub(crate) fn gives_x11(overview: &[Value]) -> bool {
+    let items: Vec<OverviewItem> = views::decode(overview);
+    items
+        .into_iter()
+        .filter_map(|item| item.profiles.flatten())
+        .any(|profiles| profiles.x11_ready == Some(true))
 }
 
 /// The local clock's offset from `date +%z` (`+0100`); UTC when it cannot be read.
@@ -497,7 +506,9 @@ impl Cmd<'_> {
             self.say(&text)?;
             return Ok(Done::Refused);
         };
-        if let Some(rule) = &candidate.x11 {
+        if let Some(rule) = &candidate.x11
+            && !gives_x11(&self.fetch(calisto_proto::Area::Overview)?)
+        {
             self.say(&words::x11_refusal(&candidate.name, rule))?;
             return Ok(Done::Refused);
         }
@@ -507,6 +518,11 @@ impl Cmd<'_> {
         }
         if !self.flags.json {
             self.show_plan(&stem, &candidate)?;
+        }
+        if let Some(rule) = &candidate.x11
+            && !self.flags.json
+        {
+            self.say(&format!("{}\n", words::x11_own(rule)))?;
         }
         if let Some(sign) = &candidate.chromium {
             let warning = words::chromium_warning(&candidate.name, sign, &stem);
@@ -718,7 +734,7 @@ pub fn panic_since(env: &Env) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
     use calisto_proto::{
@@ -762,6 +778,26 @@ mod tests {
         }
     }
 
+    /// As the service sends it, with `x11_ready` absent when it is an older one.
+    pub(crate) fn overview(x11_ready: Option<bool>) -> Value {
+        let line = include_str!("../../../proto/fixtures/v11/overview.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let message: Value = serde_json::from_str(line).unwrap();
+        let mut item = message["message"]["items"][0].clone();
+        match x11_ready {
+            Some(ready) => item["profiles"]["x11_ready"] = json!(ready),
+            None => {
+                item["profiles"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("x11_ready");
+            }
+        }
+        item
+    }
+
     fn mpv_candidate() -> Value {
         json!({"key":"mpv.desktop","entry":"mpv.desktop","name":"mpv Media Player","icon":null,
                "exec":["/usr/bin/mpv"],"x11":null,"shell_exec":false,"own_entry":false})
@@ -799,6 +835,7 @@ mod tests {
     struct Fake {
         candidates: Vec<Value>,
         profiles: Vec<Value>,
+        x11_ready: Option<bool>,
         answer: ActionResult,
         /// The reply to `handed`; `None` closes the connection.
         handed: Option<Message>,
@@ -812,6 +849,7 @@ mod tests {
             Fake {
                 candidates,
                 profiles,
+                x11_ready: None,
                 answer,
                 handed: Some(Message::Handed {
                     items: Vec::new(),
@@ -829,6 +867,7 @@ mod tests {
                     let items = match area {
                         Area::Profiles => self.profiles.clone(),
                         Area::ProfileCandidates => self.candidates.clone(),
+                        Area::Overview => vec![overview(self.x11_ready)],
                         _ => Vec::new(),
                     };
                     Message::Snapshot {
@@ -1014,7 +1053,7 @@ Para darle lo que necesite: calisto perfil editar mpv
     }
 
     #[test]
-    fn an_x11_entry_gets_the_two_line_refusal_and_no_action() {
+    fn an_x11_entry_says_it_gets_its_own_server_or_what_is_missing() {
         let tmp = Tmp::new("x11");
         let env = tmp.env();
         let mut sampler = mpv_candidate();
@@ -1022,21 +1061,40 @@ Para darle lo que necesite: calisto perfil editar mpv
         sampler["entry"] = json!("decent-sampler.desktop");
         sampler["name"] = json!("Decent Sampler");
         sampler["x11"] = json!("loads_x11_only");
-        let fake = Fake::new(
+        let mut fake = Fake::new(
             vec![sampler],
             Vec::new(),
-            result(ResultStatus::Applied, false, None),
+            result(ResultStatus::Applied, false, Some("j-000001")),
         );
-        let (done, out) = run(&env, Some(&fake), yes(), "", |c| {
+        fake.x11_ready = Some(true);
+        let (done, out) = run(&env, Some(&fake), Flags::default(), "n\n", |c| {
             c.create("decent-sampler.desktop")
         });
-        assert!(matches!(done, Ok(Done::Refused)));
-        assert_eq!(
-            out,
-            "No: Decent Sampler necesita X11 (el programa carga libX11 y ninguna biblioteca Wayland).
-Dentro de un perfil su ventana podría ver y teclear en las demás ventanas X11; Calisto no lo aísla.
+        assert!(matches!(done, Ok(Done::Ok)));
+        let note = "\nNecesita X11 (el programa carga libX11 y ninguna biblioteca Wayland): tendrá un servidor X11 solo para ella, sin ver las demás ventanas.\n\n¿Seguir?";
+        assert!(out.contains(note), "{out}");
+        assert!(fake.acts().is_empty());
+        run(&env, Some(&fake), yes(), "", |c| {
+            c.create("decent-sampler.desktop")
+        })
+        .0
+        .unwrap();
+        assert_eq!(fake.acts().len(), 1);
+
+        fake.seen.borrow_mut().clear();
+        for missing in [Some(false), None] {
+            fake.x11_ready = missing;
+            let (done, out) = run(&env, Some(&fake), yes(), "", |c| {
+                c.create("decent-sampler.desktop")
+            });
+            assert!(matches!(done, Ok(Done::Refused)));
+            assert_eq!(
+                out,
+                "No: Decent Sampler necesita X11 (el programa carga libX11 y ninguna biblioteca Wayland).
+Falta «xwayland-satellite», que le daría uno propio. Instálalo y vuelve a intentarlo. Calisto no le da el X11 de tu sesión.
 "
-        );
+            );
+        }
         assert!(fake.acts().is_empty());
     }
 

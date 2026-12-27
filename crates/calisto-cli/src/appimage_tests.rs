@@ -128,6 +128,7 @@ fn record(id: &str, kind: ActionKind) -> JournalItem {
 struct Fake {
     areas: RefCell<VecDeque<Vec<Value>>>,
     inspected: Option<Inspected>,
+    x11_ready: Option<bool>,
     checked: Vec<CheckResult>,
     answer: ActionResult,
     /// The journal after the first `act`.
@@ -140,6 +141,7 @@ impl Fake {
         Fake {
             areas: RefCell::new(areas.into()),
             inspected: None,
+            x11_ready: None,
             checked: Vec::new(),
             answer: result(ResultStatus::Applied, Some("j-000061")),
             records: Vec::new(),
@@ -150,6 +152,15 @@ impl Fake {
     fn ask(&self, request: &Request) -> Result<Message, ClientError> {
         self.seen.borrow_mut().push(request.clone());
         Ok(match request {
+            Request::Get {
+                area: Area::Overview,
+                ..
+            } => Message::Snapshot {
+                area: Area::Overview,
+                revision: 1,
+                truncated: false,
+                items: vec![crate::profile_cmd::tests::overview(self.x11_ready)],
+            },
             Request::Get { area, .. } => {
                 let mut areas = self.areas.borrow_mut();
                 let items = if areas.len() > 1 {
@@ -352,6 +363,20 @@ fn yes_grants_nothing_and_refusals_change_nothing() {
     assert!(matches!(done, Ok(Done::Refused)));
     assert!(out.contains("No: Krita necesita X11 ("), "{out}");
     assert!(fake.acts().is_empty());
+    let json = Flags { json: true, ..yes };
+    let (done, out) = run_with(&env, Some(&fake), None, json, "", &command);
+    assert!(matches!(done, Ok(Done::Refused)));
+    assert!(out.contains("\"reason\":\"x11_required\""), "{out}");
+    assert!(fake.acts().is_empty());
+
+    fake.x11_ready = Some(true);
+    let (done, out) = run_with(&env, Some(&fake), None, yes, "", &command);
+    assert!(matches!(done, Ok(Done::Ok)), "{out}");
+    assert!(
+        out.contains("tendrá un servidor X11 solo para ella"),
+        "{out}"
+    );
+    assert_eq!(fake.acts().len(), 1);
 
     let fake = Fake::new(vec![Vec::new()]);
     let (done, out) = run_with(&env, Some(&fake), None, Flags::default(), "", &command);
@@ -577,6 +602,7 @@ fn here(env: &Env, reader: PathBuf, tmp: &Path) -> local::Env {
             units: false,
             cacert: None,
             github_api: "https://127.0.0.1:1".to_owned(),
+            x11: [tmp.join("satellite"), tmp.join("xwayland")],
         },
         updates: true,
     }

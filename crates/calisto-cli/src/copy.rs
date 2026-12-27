@@ -1899,7 +1899,7 @@ pub mod profiles {
     pub const CONFIRM: &str = "¿Seguir? Escribe «s» para confirmar: ";
     pub const CANCELLED: &str = "No se ha cambiado nada.";
     pub const DRY_RUN_DONE: &str = "Prueba hecha: no se ha cambiado nada.";
-    pub const X11_SECOND_LINE: &str = "Dentro de un perfil su ventana podría ver y teclear en las demás ventanas X11; Calisto no lo aísla.";
+    pub const X11_SECOND_LINE: &str = "Falta «xwayland-satellite», que le daría uno propio. Instálalo y vuelve a intentarlo. Calisto no le da el X11 de tu sesión.";
 
     pub const ALREADY: &str = "Ya estaba así: no se ha cambiado nada.";
     pub const REMOVE_HEADING: &str = "Se borra:";
@@ -1912,7 +1912,8 @@ pub mod profiles {
     pub const VIEW_PORTALS: &str = "Portales";
     pub const VIEW_BUS: &str = "Bus";
     pub const VIEW_NETWORK_NO: &str = "no (su propia red, vacía)";
-    pub const VIEW_WINDOWS_VALUE: &str = "Wayland restringida · X11 no se ofrece";
+    pub const VIEW_WINDOWS_WAYLAND: &str = "Wayland restringida";
+    pub const VIEW_WINDOWS_X11: &str = "X11 propio · solo para ella";
     pub const VIEW_SOUND_YES: &str = "sí · también puede usar el micrófono";
     /// The box gets the render nodes only, whatever their number on this machine.
     pub const VIEW_GPU_DEVICE: &str = "solo el nodo de render (/dev/dri/renderD*)";
@@ -1993,14 +1994,27 @@ pub mod profiles {
         format!("no se pudo cambiar el modo pánico: {why}")
     }
 
-    pub fn x11_refusal(name: &str, rule: &X11Rule) -> String {
-        let why = match rule {
+    fn x11_why(rule: &X11Rule) -> String {
+        match rule {
             X11Rule::LoadsX11Only => {
                 "el programa carga libX11 y ninguna biblioteca Wayland".to_owned()
             }
             X11Rule::ExecForces(word) => format!("su orden fuerza X11 con {word}"),
-        };
-        format!("No: {name} necesita X11 ({why}).\n{X11_SECOND_LINE}")
+        }
+    }
+
+    pub fn x11_refusal(name: &str, rule: &X11Rule) -> String {
+        format!(
+            "No: {name} necesita X11 ({}).\n{X11_SECOND_LINE}",
+            x11_why(rule)
+        )
+    }
+
+    pub fn x11_own(rule: &X11Rule) -> String {
+        format!(
+            "Necesita X11 ({}): tendrá un servidor X11 solo para ella, sin ver las demás ventanas.",
+            x11_why(rule)
+        )
     }
 
     pub fn chromium_warning(name: &str, sign: &str, stem: &str) -> String {
@@ -2167,7 +2181,7 @@ pub mod profiles {
 
     pub fn refusal(reason: Option<Reason>) -> &'static str {
         match reason {
-            Some(Reason::X11Required) => "la aplicación necesita X11 y no se aísla",
+            Some(Reason::X11Required) => "necesita X11 y falta «xwayland-satellite»",
             Some(Reason::ShellExec) => "su orden es una línea de shell",
             Some(Reason::FlatpakId) => "ya hay una aplicación Flatpak con ese identificador",
             Some(Reason::ForbiddenPath) => "esa carpeta no se puede dar a un perfil",
@@ -2526,7 +2540,7 @@ pub mod appimage {
             Some(Reason::NoUpdate) => "no hay una versión más nueva",
             Some(Reason::DownloadFailed) => "la descarga falló",
             Some(Reason::Mismatch) => "el archivo no coincide con lo esperado",
-            Some(Reason::X11Required) => "la aplicación necesita X11 y no se aísla",
+            Some(Reason::X11Required) => "necesita X11 y falta «xwayland-satellite»",
             Some(Reason::ShellExec) => "su orden es una línea de shell",
             Some(Reason::FlatpakId) => "ya hay una aplicación Flatpak con ese identificador",
             Some(Reason::Exists) => "ya está instalado o uno de sus archivos ya existe",

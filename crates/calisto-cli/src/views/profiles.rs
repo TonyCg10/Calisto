@@ -132,6 +132,11 @@ pub fn render_view(item: &ProfileItem, created: Option<&str>) -> String {
     } else {
         words::NETWORK_NONE.to_owned()
     };
+    let windows = if item.values.x11 {
+        words::VIEW_WINDOWS_X11
+    } else {
+        words::VIEW_WINDOWS_WAYLAND
+    };
     let mut files = vec![words::VIEW_OWN_HOME.to_owned()];
     for path in &item.paths {
         let shown = words::xdg_dir(&path.path).unwrap_or(&path.path);
@@ -142,7 +147,7 @@ pub fn render_view(item: &ProfileItem, created: Option<&str>) -> String {
     let mut lines = vec![
         words::view_header(&item.name, &item.id, &item.entry, created, item.hand_edited),
         row(words::VIEW_NETWORK, network),
-        row(words::VIEW_WINDOWS, words::VIEW_WINDOWS_VALUE),
+        row(words::VIEW_WINDOWS, windows),
         row(words::VIEW_SOUND, sound),
         row(words::VIEW_GPU, &gpu),
         row(words::VIEW_FILES, &files.join(words::SEGMENT_SEPARATOR)),
@@ -267,7 +272,7 @@ mod tests {
             text,
             "mpv · org.calisto.run.mpv · tapa mpv.desktop · creado el 24 dic, 23:10
   Red             no (su propia red, vacía)
-  Ventanas        Wayland restringida · X11 no se ofrece
+  Ventanas        Wayland restringida
   Sonido          sí · también puede usar el micrófono
   Gráfica (GPU)   sí · solo el nodo de render (/dev/dri/renderD*)
   Archivos        su casa propia · ~/Vídeos (solo lectura) · ~/Música (solo lectura)
@@ -281,6 +286,7 @@ mod tests {
         let mut broken = item("gimp");
         broken.values.pulseaudio = false;
         broken.values.dri = false;
+        broken.values.x11 = true;
         broken.paths.clear();
         broken.portals.clear();
         broken.bus.clear();
@@ -292,6 +298,7 @@ mod tests {
         let text = render_view(&broken, None);
         assert!(text.starts_with("gimp · org.calisto.run.gimp · tapa gimp.desktop\n"));
         assert!(text.contains("  Sonido          no\n"));
+        assert!(text.contains("  Ventanas        X11 propio · solo para ella\n"));
         assert!(text.contains("  Archivos        su casa propia\n"));
         assert!(text.contains("  Portales        ninguno\n"));
         assert!(text.ends_with(

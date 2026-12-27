@@ -323,7 +323,7 @@ screen edits both kinds:
 | `network` | Own network namespace or the host's |
 | `filesystems` | Paths and XDG directories, each read-only or read-write; nothing else of the home exists |
 | `devices` | `dri` for the GPU, named devices, or none |
-| `sockets` | Wayland, PulseAudio/PipeWire, X11 |
+| `sockets` | Wayland, PulseAudio/PipeWire, X11 through a server of its own. `wayland = true` is mandatory with `x11` too: that server is the restricted client |
 | `portals` | Camera, microphone, screen cast, file chooser, notifications |
 | `bus` | Session bus names the application may talk to |
 
@@ -347,7 +347,8 @@ change never reaches a running instance.
 - **Shape.** bubblewrap with new user, pid, ipc, uts and cgroup namespaces,
   a new network namespace unless `network` is on, `--disable-userns`,
   `--die-with-parent`, `--new-session` and a cleared environment. No seccomp
-  filter (THREAT_MODEL.md 6). `/usr`, `/opt` and `/etc` are read-only; `/tmp`,
+  filter (THREAT_MODEL.md 6). `/usr`, `/opt`, `/etc` and the font cache
+  `/var/cache/fontconfig` are read-only; `/tmp`,
   `/var/tmp` and `/run` are tmpfs. `$HOME` is the profile's own home
   (`$XDG_DATA_HOME/calisto/homes/<id>/`), bound at the real path; granted paths
   sit at their host paths on top of it. «Tu apariencia» adds fonts, icons,
@@ -382,9 +383,21 @@ change never reaches a running instance.
   cannot stop a withdrawal. A file
   the application already holds open stays readable until it closes it. Removing a profile withdraws nothing: the
   grants show again if a profile gets the same name.
-- **X11.** Not offered. An entry that forces X11 in `Exec`, or whose binary
-  links `libX11` and no Wayland or toolkit library, gets no profile; the
-  verdict names the rule.
+- **X11** (0.12.0, protocol v11). An entry that forces X11 in `Exec`, or whose
+  binary links `libX11` and no Wayland or toolkit library, gets a profile with
+  `x11 = true`, and the person can switch it. The box then has an X server of
+  its own and no Wayland socket. The session's X11 is never bound or fallen back to (D62).
+  - `calisto-run` takes the first display from 99 up that the host does not use, binds its socket in the
+    instance's 0700 directory, and starts `xwayland-satellite`, which starts Xwayland on that descriptor
+    (`-ac -listenfd`), in a bubblewrap box of its own.
+  - The server's box gets the restricted Wayland socket and, with `dri`, the GPU. It has no home, no granted
+    path, no bus, no sound and no network, whatever the profile grants.
+  - The launcher lets the application start once the server accepts a client, within 5 s, and stops the server when the
+    application ends. A server that fails refuses the launch.
+  - `xwayland-satellite` and `xorg-xwayland` are optional packages. Without them the application gets no profile
+    (`x11_required`).
+  - An AppImage's update, rollback or accepted key changes `x11` when one of the two versions needs X11. Otherwise
+    the person's choice stays.
 - **Chromium.** Electron, CEF and Chromium browsers build their own sandbox,
   which the box forbids, and exit at once (measured with one Electron).
   Calisto warns before it creates the profile (`chromium` in
@@ -835,7 +848,7 @@ Approved by the author on 2026-12-24.
 | D49 | Launcher files | Menu entry `<id>.desktop` plus a hiding `<entry>.desktop`; the person's own entry is kept for undo | One same-name file: the portal's access dialog finds no `<id>.desktop` |
 | D50 | A box that cannot start | Refuse with a one-click «Abrir sin perfil esta vez»; `calisto panic` makes every launcher start unprofiled | Fall back unprofiled on its own; a partial profile |
 | D51 | GPU and sound | `renderD*` only; the `pulse` socket only, labelled as including the microphone | Whole `/dev/dri`; the native PipeWire socket |
-| D52 | X11 | Not offered: an app that needs it gets no profile | Offered as a broad grant |
+| D52 | X11 | The session's X11 is not offered. Superseded in part by D62: an app that needs X11 gets a server of its own | Offered as a broad grant |
 | D53 | Portals | Filtered per interface in xdg-dbus-proxy; the profile's list is enforced | The whole `org.freedesktop.portal.Desktop` name, as Flatpak |
 | D54 | Who does AppImage (F5-B B1) | Calisto reads, checks, installs, updates, rolls back and removes over protocol v9; Malaquita is the door; Barita shows the profile and the key review | Everything in Barita; both install |
 | D55 | Permissions at install (B2) | The closed F5-A profile; proposals from the tree, never ticked | Proposals ticked; no proposals |
@@ -845,3 +858,4 @@ Approved by the author on 2026-12-24.
 | D59 | Signatures (N2) | `gpg --show-keys` and `gpgv` as boxed children, keys pinned on first use | An OpenPGP crate |
 | D60 | Downloads (N3) | The whole file by curl; no zsync delta | Delta: a large parser surface |
 | D61 | Withdrawing handed files (0.11.0) | `handed` lists them on request; `handed_withdraw` revokes the profile's own permissions and is journalled with no inverse, an exception to «each change records its inverse first»: it only takes access away, and the person hands a file over again from the application | An undo that grants again: Calisto would give a box a file the person did not just choose. `Delete` on the portal: takes the document from every application |
+| D62 | X11 for an isolated application (0.12.0) | `xwayland-satellite` and Xwayland per launch, in a box of their own that holds the restricted Wayland connection; the application gets the X socket only | The session's X11: every client reads the others' windows and keys. The server in the application's box: with the Wayland socket in sight Audacity shows no window, and a flaw in Xwayland gets everything the profile grants |

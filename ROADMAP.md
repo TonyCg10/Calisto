@@ -214,7 +214,7 @@ portals, and `calisto panic` starts every application unprofiled again.
 
 - Profiles for the distribution's own packages by default. The person adds
   one per application.
-- Applications that need X11, and a seccomp filter.
+- A seccomp filter. (Applications that need X11 came in 0.12.0.)
 - AppImage (F5-B).
 
 ### Exit

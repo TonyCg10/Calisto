@@ -122,11 +122,13 @@ fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
         // Services gained unit fields in version 5, connections and destinations their block marks
         // in version 6: older versions strip them. Profile areas start at the latest so that
-        // `perfil` speaks it, and fall back to an older service.
+        // `perfil` speaks it, and fall back to an older service. The overview says since 11 whether an
+        // application that needs X11 can be isolated.
         Request::Hello
         | Request::Get {
             area:
-                Area::Services
+                Area::Overview
+                | Area::Services
                 | Area::Connections
                 | Area::Destinations
                 | Area::Profiles
@@ -739,6 +741,7 @@ mod tests {
         let get = |area| Request::Get { area, app: None };
         assert_eq!(version_of(&Request::NetResume), NET_VERSION);
         assert_eq!(version_of(&get(Area::Services)), LATEST_VERSION);
+        assert_eq!(version_of(&get(Area::Overview)), LATEST_VERSION);
         assert_eq!(version_of(&get(Area::Connections)), LATEST_VERSION);
         assert_eq!(version_of(&get(Area::Destinations)), LATEST_VERSION);
         assert_eq!(version_of(&get(Area::Sensors)), PROTOCOL_VERSION);

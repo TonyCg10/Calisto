@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Duration;
 
+use calisto_core::profile::boxspec::x11_ready;
 use calisto_proto::{
     Action, ActionKind, ActionResult, AppimageItem, Area, CheckResult, Grants, Inspected, JobPhase,
     JournalItem, Message, PinRelation, ProfileKey, Reason, Request, ResultStatus, ReviewKind,
@@ -224,6 +225,20 @@ impl Cmd<'_> {
         self.refuse(&outcome).map(Err)
     }
 
+    /// Whether an application that needs X11 can be isolated here.
+    fn gives_x11(&mut self) -> Result<bool, Stop> {
+        let request = Request::Get {
+            area: Area::Overview,
+            app: None,
+        };
+        match (self.ask)(&request) {
+            Ok(Message::Snapshot { items, .. }) => Ok(crate::profile_cmd::gives_x11(&items)),
+            Ok(_) => Ok(false),
+            Err(e) if stopped(&e) => Ok(x11_ready(&self.here()?.tools.x11)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// What the file is: name, version, size, signature, where updates come from and Electron.
     fn sheet(&mut self, found: &Inspected, live: bool) -> Result<(), Stop> {
         let mut lines = vec![words::sheet_header(
@@ -271,7 +286,12 @@ impl Cmd<'_> {
         );
         self.tell(&lines.join("\n"))?;
         if let Some(rule) = &found.x11 {
-            self.tell(&profiles::x11_refusal(&found.display, rule))?;
+            let text = if self.gives_x11()? {
+                profiles::x11_own(rule)
+            } else {
+                profiles::x11_refusal(&found.display, rule)
+            };
+            self.tell(&text)?;
         }
         Ok(())
     }
@@ -382,7 +402,7 @@ impl Cmd<'_> {
         if !self.flags.json {
             self.sheet(&found, live)?;
         }
-        if found.x11.is_some() {
+        if found.x11.is_some() && !self.gives_x11()? {
             if self.flags.json {
                 return self.refuse(&Outcome::of(refused_result(
                     Some(Reason::X11Required),
