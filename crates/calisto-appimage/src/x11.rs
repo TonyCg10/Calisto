@@ -15,8 +15,6 @@ const MAX_FILES: usize = 4096;
 const MAX_FILE_BYTES: u64 = 256 << 20;
 const MAX_TOTAL_BYTES: u64 = 4 << 30;
 const LIB_DIRS: [&str; 2] = ["usr/lib", "lib"];
-/// Read too when there is no ELF main binary: the program a script `AppRun` starts is in one of them.
-const BIN_DIRS: [&str; 2] = ["usr/bin", "bin"];
 const CHUNK: usize = 256 << 10;
 
 /// A word looked for in a binary.
@@ -148,7 +146,7 @@ pub(crate) fn libs_of(tree: &Tree, real: &Path) -> Libs {
     )
 }
 
-/// What the main binary and the tree's libraries name, in that order.
+/// What the main binary and the tree's libraries name, in that order; without a main binary, every ELF file.
 pub(crate) struct Scan(Vec<(PathBuf, Libs)>);
 
 impl Scan {
@@ -171,15 +169,14 @@ pub(crate) fn main_binary(tree: &Tree, program: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn scan(tree: &Tree, main: Option<&Path>, files: &[Found]) -> Scan {
-    let programs: &[&str] = if main.is_none() { &BIN_DIRS } else { &[] };
     let dirs: BTreeSet<PathBuf> = LIB_DIRS
         .iter()
-        .chain(programs)
         .filter_map(|dir| tree.resolve(Path::new(dir)))
         .collect();
     let libraries = files
         .iter()
-        .filter(|f| !f.link && dirs.iter().any(|dir| f.path.starts_with(dir)))
+        // A script `AppRun` may start a program kept anywhere, so without a main binary every file counts.
+        .filter(|f| !f.link && (main.is_none() || dirs.iter().any(|dir| f.path.starts_with(dir))))
         .map(|f| f.path.as_path())
         .filter(|path| Some(*path) != main);
     let mut scanned = Vec::new();

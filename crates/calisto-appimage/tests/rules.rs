@@ -273,6 +273,15 @@ fn x11_rule_on_trees() {
     tree.elf("usr/bin/app.real", &["libwayland-client.so.0"]);
     assert_eq!(tree.facts().x11, None);
     tree.remove("usr/bin/app.real");
+    // Wherever the program is: it can clear the verdict and it can raise it.
+    tree.elf("usr/share/app/app", &["libwayland-client.so.0"]);
+    assert_eq!(tree.facts().x11, None);
+    tree.remove("usr/share/app/app");
+    tree.remove("usr/lib/libthing.so");
+    tree.elf("opt/app/app", &["libX11.so.6"]);
+    assert_eq!(tree.facts().x11, Some(X11Rule::LoadsX11Only));
+    tree.remove("opt/app/app");
+    tree.elf("usr/lib/libthing.so", &["libX11.so.6"]);
 
     tree.elf("usr/bin/app", &["libc.so.6"]);
     tree.link("AppRun", "usr/bin/app");

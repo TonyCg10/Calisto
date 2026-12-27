@@ -125,7 +125,7 @@ id `org.calisto.run.<name>`, which must not equal an installed Flatpak id (F5-A 
 - X11 (F5-A 4.7 applied to the tree): the main binary (the entry's program, or `AppRun`'s target if ELF) plus the
   tree's `usr/lib` and `lib` are Wayland-capable when any of them names `libwayland-client`, the tree holds a Qt
   `platforms/libqwayland*.so`, or the app is Electron. Else, if anything names `libX11.so` → `x11_required`
-  (install refused, the answer says why). With a script `AppRun` and no ELF main binary the libraries decide, plus the ELF files in `usr/bin` and `bin` (changed 2026-12-27: LMMS 1.2.2 was taken for Wayland).
+  (install refused, the answer says why). With a script `AppRun` and no ELF main binary every ELF file in the tree decides (changed 2026-12-27: LMMS 1.2.2 was taken for Wayland). Not seen: a program behind an ELF launcher `AppRun` outside `usr/lib` and `lib`, a toolkit left to the host, and a script that forces X11 itself.
 
 ### 5.6 Proposals (explainable, never applied by themselves)
 

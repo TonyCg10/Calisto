@@ -384,7 +384,8 @@ change never reaches a running instance.
   the application already holds open stays readable until it closes it. Removing a profile withdraws nothing: the
   grants show again if a profile gets the same name.
 - **X11** (0.12.0, protocol v11). An entry that forces X11 in `Exec`, or whose
-  binary links `libX11` and no Wayland or toolkit library, gets a profile with
+  binary links `libX11` and no Wayland or toolkit library (for an AppImage: its
+  binary and libraries, or every file when `AppRun` is a script, name `libX11` and no Wayland), gets a profile with
   `x11 = true`, and the person can switch it. The box then has an X server of
   its own and no Wayland socket. The session's X11 is never bound or fallen back to (D62).
   - `calisto-run` takes the first display from 99 up that the host does not use, binds its socket in the
