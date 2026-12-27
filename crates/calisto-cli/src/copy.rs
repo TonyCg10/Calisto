@@ -1476,6 +1476,12 @@ pub fn print_head(id: &str, what: &str) -> String {
     format!("# {id} · {what}\n# Lo mismo a mano, sin Calisto:")
 }
 
+pub fn withdrawal_kept(id: &str) -> String {
+    format!(
+        "No se pudo deshacer {id}: retirar entregados no se deshace. Vuelve a entregar el archivo desde la aplicación."
+    )
+}
+
 pub fn print_refused(id: &str) -> String {
     format!("{id} no es un cambio de unidades aplicado y que se pueda deshacer")
 }

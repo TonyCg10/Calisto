@@ -454,14 +454,9 @@ fn serve(
             subscribe(stream, tx, areas, app);
             return;
         }
-        Request::ProfileFind { .. } => Some(Message::Error(ProtocolError::new(
-            ErrorCode::InvalidRequest,
-            "calistod serves no profiles",
-        ))),
-        Request::Handed { .. } => Some(Message::Error(ProtocolError::new(
-            ErrorCode::InvalidRequest,
-            "calistod serves no profiles",
-        ))),
+        Request::ProfileFind { .. } | Request::Handed { .. } => Some(Message::Error(
+            ProtocolError::new(ErrorCode::InvalidRequest, "calistod serves no profiles"),
+        )),
         Request::AppimageInspect { .. } | Request::AppimageCheck { .. } => Some(Message::Error(
             ProtocolError::new(ErrorCode::InvalidRequest, "calistod serves no AppImages"),
         )),

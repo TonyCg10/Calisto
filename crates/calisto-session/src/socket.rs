@@ -23,6 +23,7 @@ use crate::actions::{Job, Lanes};
 use crate::appimage;
 use crate::broker::{Command, Line};
 use crate::log;
+use crate::profiles::handed;
 use crate::relay::Relay;
 use crate::scan::jobs::{Jobs, Refusal};
 
@@ -437,10 +438,13 @@ fn serve(
                 Err(failure) => Message::Result(refused(failure.reason)),
             },
         }),
-        Request::Handed { .. } => Some(Message::Error(ProtocolError::new(
-            ErrorCode::Unavailable,
-            "the document portal is not read yet",
-        ))),
+        Request::Handed { name } => Some(match &lanes.handed {
+            None => Message::Error(ProtocolError::new(
+                ErrorCode::Unavailable,
+                "profiles are not available",
+            )),
+            Some((env, documents)) => handed::answer(env, documents, &name),
+        }),
         Request::ScanStop => {
             if let Some(scans) = scans {
                 scans.stop();
@@ -631,6 +635,7 @@ mod tests {
                     apply,
                     dry,
                     appimages: None,
+                    handed: None,
                 },
                 Arc::clone(&running),
             );

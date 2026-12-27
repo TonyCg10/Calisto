@@ -1130,7 +1130,8 @@ fn validate(action: &Action) -> Result<(), Reason> {
             is_valid_profile_name(name) && bounded_text(bus_name, MAX_BUS_NAME)
         }
         Action::Panic { .. } => true,
-        // Served by the AppImage code, never by this engine.
+        // Served by the AppImage code and by the session service (which alone talks to the document
+        // portal), never by this engine.
         Action::AppimageInstall { .. }
         | Action::AppimageUpdate { .. }
         | Action::AppimageRollback { .. }
@@ -1138,9 +1139,8 @@ fn validate(action: &Action) -> Result<(), Reason> {
         | Action::AppimageKeyAccept { .. }
         | Action::AppimageKeyReject { .. }
         | Action::AppimageCancel { .. }
-        | Action::AppimageDismiss { .. } => false,
-        // Served by the session service, which alone talks to the document portal.
-        Action::HandedWithdraw { .. } => false,
+        | Action::AppimageDismiss { .. }
+        | Action::HandedWithdraw { .. } => false,
     };
     if ok {
         Ok(())

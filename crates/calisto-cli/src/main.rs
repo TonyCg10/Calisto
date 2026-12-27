@@ -106,6 +106,9 @@ fn undo_ids(
                 Forward::Unknown(message) => return Err((lines, message.clone())),
             }
         }
+        if withdraws(&id, roots) {
+            return Err((lines, copy::withdrawal_kept(&id)));
+        }
         let result = calisto_core::undo_journal(&id, roots, portal, now);
         match result.status {
             ResultStatus::Applied => {
@@ -162,6 +165,17 @@ fn undo_policy(
         Err(_) if off => (Vec::new(), Forward::Off),
         Err(e) => (Vec::new(), Forward::Unknown(copy::config_invalid(&e))),
     }
+}
+
+/// Whether the record withdrew handed files, which `undo` cannot give back.
+fn withdraws(id: &str, roots: &calisto_core::Roots) -> bool {
+    calisto_core::list_journal(roots).iter().any(|item| {
+        item.key == id
+            && item
+                .summary
+                .iter()
+                .any(|s| s.kind == calisto_proto::ActionKind::HandedWithdraw)
+    })
 }
 
 fn ids_to_undo(roots: &calisto_core::Roots, target: Option<&str>) -> Vec<String> {
@@ -1011,6 +1025,22 @@ mod tests {
             state: calisto_proto::JournalState::Applied,
             undoable: true,
         }
+    }
+
+    #[test]
+    fn undo_says_why_a_withdrawal_stays() {
+        let roots = roots("handed");
+        let action = Action::HandedWithdraw {
+            name: "obsidian".to_owned(),
+            ids: None,
+        };
+        let id = calisto_core::record_withdrawal(&roots, &action, "2026-12-26T10:00:00Z").unwrap();
+        let outcome = undo_ids(&roots, &NoBus, Some(&id), "", &Forward::Allowed);
+        assert_eq!(outcome, Err((Vec::new(), copy::withdrawal_kept(&id))));
+        assert_eq!(
+            undo_ids(&roots, &NoBus, None, "", &Forward::Allowed),
+            Ok(vec![copy::NOTHING_TO_UNDO.to_owned()])
+        );
     }
 
     #[test]

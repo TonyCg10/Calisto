@@ -51,6 +51,13 @@ impl Record {
         }
     }
 
+    /// Access taken away is not given back: the person hands the file over again.
+    fn never_undoable(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| matches!(a, Action::HandedWithdraw { .. }))
+    }
+
     fn strip(&mut self) {
         self.retained = false;
         self.effects.iter_mut().for_each(JEffect::strip);
@@ -181,6 +188,26 @@ pub(crate) fn commit(
     Ok(())
 }
 
+/// Records a withdrawal of handed files before it happens, and says its id. It holds no effect:
+/// no undo gives the access back.
+///
+/// # Errors
+/// `io` or `too_large`: nothing is recorded, so nothing may be withdrawn.
+pub fn record_withdrawal(roots: &Roots, action: &Action, now: &str) -> Result<String, Reason> {
+    let _held = lock(roots).map_err(|(_, reason)| reason)?;
+    let mut record = Record::new(now, None, vec![action.clone()], Vec::new());
+    begin(roots, &mut record).map_err(|(_, reason)| reason)?;
+    prune(roots);
+    Ok(record.id)
+}
+
+/// Removes the record of a withdrawal that withdrew nothing.
+pub fn discard_withdrawal(roots: &Roots, id: &str) {
+    if let Ok(_held) = lock(roots) {
+        discard(roots, id);
+    }
+}
+
 /// Drops the oldest files past 2048 and the bytes of the records past the newest 256.
 pub(crate) fn prune(roots: &Roots) {
     let Ok(mut all) = numbers(roots) else { return };
@@ -278,7 +305,9 @@ pub fn list(roots: &Roots) -> Vec<JournalItem> {
         .iter()
         .filter_map(|&n| read_record(roots, n))
         .map(|record| JournalItem {
-            undoable: record.retained && record.state == JournalState::Applied,
+            undoable: record.retained
+                && record.state == JournalState::Applied
+                && !record.never_undoable(),
             key: record.id,
             at: record.at,
             summary: record.actions.iter().map(summary).collect(),
@@ -299,6 +328,7 @@ pub fn undoable_originals(roots: &Roots) -> Vec<String> {
         .rev()
         .filter_map(|&n| read_record(roots, n))
         .filter(|r| r.retained && r.state == JournalState::Applied && r.undo_of.is_none())
+        .filter(|r| !r.never_undoable())
         .filter(|r| {
             !r.effects
                 .iter()
@@ -344,6 +374,7 @@ pub fn undo(id: &str, roots: &Roots, portal: &dyn PortalStore, now: &str) -> Act
     };
     if original.state != JournalState::Applied
         || !original.retained
+        || original.never_undoable()
         || !original.effects.iter().all(JEffect::is_sane)
     {
         return fail(refused(Reason::InvalidTarget));

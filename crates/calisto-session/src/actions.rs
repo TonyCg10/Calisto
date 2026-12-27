@@ -23,6 +23,7 @@ use crate::appimage::{Hub, Trees};
 use crate::broker::Publisher;
 use crate::log::warn;
 use crate::netstate::{self, NetState};
+use crate::profiles::handed::{self, DocumentPortal, Documents};
 use crate::profiles::{ProfileEnv, SessionPlanner, find_folders};
 use crate::sources::aur_pending::{SessionAur, approve_log, aur_dir};
 use crate::sources::flatpak::Layout;
@@ -48,6 +49,8 @@ pub(crate) struct Lanes {
     pub(crate) dry: Sender<Job>,
     /// `appimage_inspect` and `appimage_check` are answered on the connection's thread.
     pub(crate) appimages: Option<Arc<Hub>>,
+    /// `handed` is answered there too, so a silent portal never holds the apply lane.
+    pub(crate) handed: Option<(ProfileEnv, Documents)>,
 }
 
 /// The user's Flatpak directories and Calisto's state under `state_dir`. `None` without a data
@@ -93,6 +96,8 @@ pub struct ActionsBackend {
     kill_switch: PathBuf,
     /// Where the v8 profile actions and `profile_find` work; without it they are refused.
     profiles: Option<ProfileEnv>,
+    /// The document portal, for `handed` and `handed_withdraw`; they also need `profiles`.
+    documents: Option<Documents>,
     units: Option<DbusUnitManager>,
     /// The `AppImage` jobs: `appimage_*` actions, and the trees an undo rebuilds. Set by the service.
     pub(crate) appimages: Option<Arc<Hub>>,
@@ -110,6 +115,7 @@ impl ActionsBackend {
         )
         .with_units(DbusUnitManager::new(config.protected.units.clone()));
         backend.profiles = ProfileEnv::discover();
+        backend.documents = Documents::start(DocumentPortal::default(), handed::PORTAL_DEADLINE);
         Some(backend)
     }
 
@@ -124,6 +130,7 @@ impl ActionsBackend {
             portal,
             kill_switch,
             profiles: None,
+            documents: None,
             units: None,
             appimages: None,
         }
@@ -140,6 +147,17 @@ impl ActionsBackend {
     pub(crate) fn with_profiles(mut self, env: ProfileEnv) -> ActionsBackend {
         self.profiles = Some(env);
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_documents(mut self, documents: Documents) -> ActionsBackend {
+        self.documents = Some(documents);
+        self
+    }
+
+    /// What `handed` and `handed_withdraw` work on.
+    pub(crate) fn handed(&self) -> Option<(ProfileEnv, Documents)> {
+        Some((self.profiles.clone()?, self.documents.clone()?))
     }
 
     /// The kill switch path when the configuration offers actions.
@@ -283,9 +301,41 @@ fn disabled() -> ActionResult {
     ActionResult::failure(ResultStatus::Refused, Reason::Disabled, false)
 }
 
-fn handle(backend: &ActionsBackend, request: &Request, peer: Option<u32>) -> ActionResult {
+/// The configuration and the kill switch, as they stand now.
+fn live_roots(backend: &ActionsBackend) -> Roots {
     let mut roots = backend.roots.clone();
     roots.enabled &= !kill_switch_present(&backend.kill_switch);
+    roots
+}
+
+/// `handed_withdraw` goes its own way: it asks the portal, and its answer may be an `error`. It is
+/// the only action of its batch; in a longer one the core refuses it.
+fn withdrawal(backend: Option<&ActionsBackend>, request: &Request) -> Option<Message> {
+    let Request::Act { dry_run, actions } = request else {
+        return None;
+    };
+    let [action @ Action::HandedWithdraw { .. }] = actions.as_slice() else {
+        return None;
+    };
+    let backend = backend?;
+    let (Some(env), Some(documents)) = (&backend.profiles, &backend.documents) else {
+        return Some(Message::Error(ProtocolError::new(
+            ErrorCode::Unavailable,
+            "profiles are not available",
+        )));
+    };
+    Some(handed::withdraw(
+        env,
+        documents,
+        &live_roots(backend),
+        action,
+        *dry_run,
+        &rfc3339(SystemTime::now()),
+    ))
+}
+
+fn handle(backend: &ActionsBackend, request: &Request, peer: Option<u32>) -> ActionResult {
+    let roots = live_roots(backend);
     let now = rfc3339(SystemTime::now());
     // The known destinations and the AUR record live beside the journal, in the state directory.
     let state = roots.journal.parent();
@@ -436,6 +486,14 @@ fn run(rx: &Receiver<Job>, backend: Option<&ActionsBackend>, publisher: &Publish
     while let Ok(job) = rx.recv() {
         let message = if let Request::ProfileFind { name } = &job.request {
             find_message(backend, name)
+        } else if let Some(message) = withdrawal(backend, &job.request) {
+            // A withdrawal that reached the portal left a record.
+            if let Some(backend) = backend
+                && matches!(&message, Message::Result(result) if !result.dry_run)
+            {
+                publisher.publish(&calisto_core::list_journal(&backend.roots));
+            }
+            message
         } else {
             let result = match backend {
                 Some(backend) => {
@@ -476,10 +534,13 @@ pub(crate) fn spawn_dry(
         .name("calisto-dry-runs".to_owned())
         .spawn(move || {
             while let Ok(job) = rx.recv() {
-                let result = backend
-                    .as_deref()
-                    .map_or_else(disabled, |backend| handle(backend, &job.request, job.peer));
-                let _ = job.reply.send(Message::Result(result));
+                let message =
+                    withdrawal(backend.as_deref(), &job.request).unwrap_or_else(|| {
+                        Message::Result(backend.as_deref().map_or_else(disabled, |backend| {
+                            handle(backend, &job.request, job.peer)
+                        }))
+                    });
+                let _ = job.reply.send(message);
             }
         })
         .map_err(|e| warn(&format!("cannot start the dry-run worker: {e}")))

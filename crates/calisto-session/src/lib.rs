@@ -163,6 +163,7 @@ impl Service {
         let (apply, apply_rx) = mpsc::channel();
         let (dry, dry_rx) = mpsc::channel();
         let appimages = sources.iter().find_map(|source| source.appimages());
+        let handed = backend.as_ref().and_then(ActionsBackend::handed);
         let backend = backend.map(|mut backend| {
             backend.appimages.clone_from(&appimages);
             Arc::new(backend)
@@ -173,6 +174,7 @@ impl Service {
             apply,
             dry,
             appimages,
+            handed,
         };
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut covered = Vec::new();

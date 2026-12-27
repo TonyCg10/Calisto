@@ -1,9 +1,10 @@
 //! Profiles in the session service: the `profiles` and `profile_candidates` areas, the planner of their
-//! actions, `profile_find` and the directories they read, watched with inotify.
+//! actions, `profile_find`, the handed files and the directories they read, watched with inotify.
 
 mod actions;
 mod area;
 mod candidates;
+pub(crate) mod handed;
 mod mime;
 mod running;
 
