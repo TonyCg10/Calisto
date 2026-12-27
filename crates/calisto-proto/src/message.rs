@@ -5,7 +5,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ActionResult, Area, CheckResult, FoundFolder, Hello, Inspected, SUPPORTED_VERSIONS};
+use crate::{
+    ActionResult, Area, CheckResult, FoundFolder, HandedItem, Hello, Inspected, SUPPORTED_VERSIONS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,6 +136,11 @@ pub enum Message {
     /// Protocol v9: the answer to `appimage_check` (a refusal is a `result`).
     Checked {
         results: Vec<CheckResult>,
+    },
+    /// Protocol v10: the answer to `handed`; `more` counts the items past the listed ones.
+    Handed {
+        items: Vec<HandedItem>,
+        more: u32,
     },
     Error(ProtocolError),
 }

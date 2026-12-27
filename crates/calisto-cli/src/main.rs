@@ -624,7 +624,8 @@ fn watch_print(
         | Message::NetResult { .. }
         | Message::FoundFolders { .. }
         | Message::Inspected(_)
-        | Message::Checked { .. } => return,
+        | Message::Checked { .. }
+        | Message::Handed { .. } => return,
     };
     let items: Vec<Value> = held
         .get(&area)

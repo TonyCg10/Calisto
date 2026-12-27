@@ -1,0 +1,5 @@
+{"version":10,"request":{"type":"handed","name":"obsidian"}}
+{"version":10,"message":{"type":"handed","items":[{"id":"xkKJ3a9f","path":"/home/u/Descargas/informe.pdf","kind":"file","mode":"ro","missing":false},{"id":"Qm_7-bZ2","path":"/home/u/Notas","kind":"folder","mode":"rw","missing":false},{"id":"a1B2c3D4","path":"/home/u/viejo.txt","kind":"file","mode":"rw","missing":true}],"more":0}}
+{"version":10,"message":{"type":"handed","items":[],"more":0}}
+{"version":10,"message":{"type":"handed","items":[{"id":"Qm_7-bZ2","path":"/home/u/Notas","kind":"folder","mode":"rw","missing":false}],"more":3}}
+{"version":10,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"invalid_target","warnings":[],"effects":[]}}

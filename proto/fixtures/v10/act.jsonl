@@ -1,0 +1,3 @@
+{"version":10,"request":{"type":"act","dry_run":false,"actions":[{"kind":"handed_withdraw","name":"obsidian","ids":["Qm_7-bZ2"]}]}}
+{"version":10,"request":{"type":"act","dry_run":true,"actions":[{"kind":"handed_withdraw","name":"obsidian","ids":["Qm_7-bZ2","xkKJ3a9f"]}]}}
+{"version":10,"request":{"type":"act","dry_run":false,"actions":[{"kind":"handed_withdraw","name":"obsidian","ids":null}]}}

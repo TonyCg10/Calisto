@@ -231,7 +231,8 @@ fn summary(action: &Action) -> JournalSummary {
         | Action::AppimageKeyAccept { name, .. }
         | Action::AppimageKeyReject { name }
         | Action::AppimageCancel { name }
-        | Action::AppimageDismiss { name } => Some(name.clone()),
+        | Action::AppimageDismiss { name }
+        | Action::HandedWithdraw { name, .. } => Some(name.clone()),
         Action::ProfileCreate { entry } => Some(entry.clone()),
         Action::DriftAck { .. }
         | Action::Panic { .. }

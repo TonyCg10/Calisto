@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_PATH_BYTES, MAX_REQUEST_BYTES,
-    MAX_RULE_ADDR, MAX_RULE_NAME, MAX_SUBSCRIBE_AREAS, ProtocolError, RuleDest, SUPPORTED_VERSIONS,
-    ScanWhat, bound_text, is_valid_profile_name, valid_unit_name,
+    Action, Area, ErrorCode, MAX_ACK_KEYS, MAX_ACTIONS, MAX_HANDED, MAX_HANDED_ID, MAX_PATH_BYTES,
+    MAX_REQUEST_BYTES, MAX_RULE_ADDR, MAX_RULE_NAME, MAX_SUBSCRIBE_AREAS, ProtocolError, RuleDest,
+    SUPPORTED_VERSIONS, ScanWhat, bound_text, is_valid_profile_name, valid_unit_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -73,6 +73,10 @@ pub enum Request {
     AppimageCheck {
         name: Option<String>,
     },
+    /// Protocol v10: the files handed to the isolated application of a profile; changes nothing.
+    Handed {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,6 +141,9 @@ enum RawRequest {
     },
     AppimageCheck {
         name: Option<String>,
+    },
+    Handed {
+        name: String,
     },
 }
 
@@ -262,6 +269,22 @@ fn check_v9_action(action: &Action) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+fn check_handed_ids(ids: &[String]) -> Result<(), ProtocolError> {
+    if ids.is_empty() || ids.len() > MAX_HANDED {
+        return Err(invalid("handed_withdraw takes one to 256 ids"));
+    }
+    let plain = |id: &String| {
+        (1..=MAX_HANDED_ID).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    if !ids.iter().all(plain) {
+        return Err(invalid("a handed id is 1 to 64 of A-Z, a-z, 0-9, _ and -"));
+    }
+    Ok(())
+}
+
 fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> {
     for action in actions {
         if action.kind().min_version() > version {
@@ -286,6 +309,9 @@ fn check_actions(actions: &[Action], version: u32) -> Result<(), ProtocolError> 
         }
         check_v7_action(action)?;
         check_v9_action(action)?;
+        if let Action::HandedWithdraw { ids: Some(ids), .. } = action {
+            check_handed_ids(ids)?;
+        }
         if let Some(name) = action.profile_name()
             && !is_valid_profile_name(name)
         {
@@ -438,6 +464,15 @@ pub fn decode_request(line: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
                 check_appimage_name(name)?;
             }
             Request::AppimageCheck { name }
+        }
+        RawRequest::Handed { name } => {
+            if version < 10 {
+                return Err(invalid("handed needs protocol version 10"));
+            }
+            if !is_valid_profile_name(&name) {
+                return Err(invalid("profile name must match [a-z0-9][a-z0-9-]{0,62}"));
+            }
+            Request::Handed { name }
         }
         net => {
             if version < 6 {

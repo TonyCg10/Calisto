@@ -1139,6 +1139,8 @@ fn validate(action: &Action) -> Result<(), Reason> {
         | Action::AppimageKeyReject { .. }
         | Action::AppimageCancel { .. }
         | Action::AppimageDismiss { .. } => false,
+        // Served by the session service, which alone talks to the document portal.
+        Action::HandedWithdraw { .. } => false,
     };
     if ok {
         Ok(())
@@ -2173,7 +2175,8 @@ impl<'a> Planner<'a> {
             | Action::AppimageKeyAccept { .. }
             | Action::AppimageKeyReject { .. }
             | Action::AppimageCancel { .. }
-            | Action::AppimageDismiss { .. } => {
+            | Action::AppimageDismiss { .. }
+            | Action::HandedWithdraw { .. } => {
                 return Err(refused(Reason::InvalidTarget));
             }
         }

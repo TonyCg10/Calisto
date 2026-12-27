@@ -1,4 +1,4 @@
-//! Actions of protocols v2 to v9 (`act`), their results and effects.
+//! Actions of protocols v2 to v10 (`act`), their results and effects.
 
 use serde::{Deserialize, Serialize};
 
@@ -80,10 +80,12 @@ pub enum ActionKind {
     AppimageCancel,
     /// Protocol v9.
     AppimageDismiss,
+    /// Protocol v10.
+    HandedWithdraw,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 34] = [
+    pub const ALL: [ActionKind; 35] = [
         ActionKind::FlatpakEntry,
         ActionKind::FlatpakBus,
         ActionKind::FlatpakEnv,
@@ -118,12 +120,14 @@ impl ActionKind {
         ActionKind::AppimageKeyReject,
         ActionKind::AppimageCancel,
         ActionKind::AppimageDismiss,
+        ActionKind::HandedWithdraw,
     ];
 
     /// The first protocol version that accepts the kind.
     #[must_use]
     pub fn min_version(self) -> u32 {
         match self {
+            ActionKind::HandedWithdraw => 10,
             ActionKind::UnitDisable | ActionKind::UnitMask | ActionKind::UnitStop => 5,
             ActionKind::AurApprove | ActionKind::AurReject => 4,
             ActionKind::QuarantineRestore
@@ -324,6 +328,13 @@ pub enum Action {
     AppimageDismiss {
         name: String,
     },
+    /// Protocol v10: withdraws what was handed to the profile's application; `ids` null = all of
+    /// it. The field is required, so that leaving it out never means all.
+    HandedWithdraw {
+        name: String,
+        #[serde(deserialize_with = "Option::deserialize")]
+        ids: Option<Vec<String>>,
+    },
 }
 
 /// The grants an install writes into the new profile.
@@ -387,6 +398,7 @@ impl Action {
             Action::AppimageKeyReject { .. } => ActionKind::AppimageKeyReject,
             Action::AppimageCancel { .. } => ActionKind::AppimageCancel,
             Action::AppimageDismiss { .. } => ActionKind::AppimageDismiss,
+            Action::HandedWithdraw { .. } => ActionKind::HandedWithdraw,
         }
     }
 
@@ -413,7 +425,8 @@ impl Action {
             | Action::ProfilePath { name, .. }
             | Action::ProfilePortal { name, .. }
             | Action::ProfileBus { name, .. }
-            | Action::ProfileRemove { name } => Some(name),
+            | Action::ProfileRemove { name }
+            | Action::HandedWithdraw { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -617,6 +630,12 @@ pub enum Effect {
     Trash {
         path: String,
         trashed_as: String,
+    },
+    /// Protocol v10: one document withdrawn from a profile's application.
+    Handed {
+        profile: String,
+        path: String,
+        mode: PathMode,
     },
 }
 

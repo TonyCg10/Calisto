@@ -444,7 +444,8 @@ impl Mirror {
             | Message::NetResult { .. }
             | Message::FoundFolders { .. }
             | Message::Inspected(_)
-            | Message::Checked { .. } => {
+            | Message::Checked { .. }
+            | Message::Handed { .. } => {
                 return Applied::Nothing;
             }
         };

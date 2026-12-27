@@ -230,7 +230,7 @@ fn strip_overview(version: u32, area: Area, items: &mut Vec<Value>) {
         ],
         Area::Destinations if version < 6 => &["blocked"],
         Area::Connections if version < 6 => &["cut", "blockable", "why"],
-        Area::Journal if version < 9 => {
+        Area::Journal if version < 10 => {
             items.retain(|item| !has_later_kind(item, version));
             if version < 5 {
                 for item in items.iter_mut() {
@@ -1221,6 +1221,24 @@ mod tests {
             (seen(4), seen(5), seen(6), seen(7), seen(8)),
             (0, 1, 1, 2, 3)
         );
+    }
+
+    #[test]
+    fn a_v9_peer_gets_no_withdrawal_in_the_journal() {
+        let snapshot = Message::Snapshot {
+            area: Area::Journal,
+            revision: 1,
+            truncated: false,
+            items: vec![
+                serde_json::json!({"key": "j-1", "summary": [{"kind": "handed_withdraw", "app": "obsidian"}]}),
+                serde_json::json!({"key": "j-2", "summary": [{"kind": "profile_create"}]}),
+            ],
+        };
+        let seen = |version| match crate::broker::adapt_for_tests(&snapshot, version, None) {
+            Message::Snapshot { items, .. } => items.len(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!((seen(8), seen(9), seen(10)), (1, 1, 2));
     }
 
     #[test]

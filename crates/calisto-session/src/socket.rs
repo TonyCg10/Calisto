@@ -437,6 +437,10 @@ fn serve(
                 Err(failure) => Message::Result(refused(failure.reason)),
             },
         }),
+        Request::Handed { .. } => Some(Message::Error(ProtocolError::new(
+            ErrorCode::Unavailable,
+            "the document portal is not read yet",
+        ))),
         Request::ScanStop => {
             if let Some(scans) = scans {
                 scans.stop();

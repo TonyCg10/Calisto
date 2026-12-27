@@ -1,0 +1,6 @@
+{"version":10,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":null,"warnings":[],"effects":[{"target":"handed","profile":"obsidian","path":"/home/u/Notas","mode":"rw"}]}}
+{"version":10,"message":{"type":"result","status":"applied","dry_run":true,"undo_id":null,"warnings":[],"effects":[{"target":"handed","profile":"obsidian","path":"/home/u/Descargas/informe.pdf","mode":"ro"},{"target":"handed","profile":"obsidian","path":"/home/u/Notas","mode":"rw"}]}}
+{"version":10,"message":{"type":"result","status":"already","dry_run":false,"undo_id":null,"warnings":[],"effects":[]}}
+{"version":10,"message":{"type":"result","status":"failed","dry_run":false,"undo_id":null,"reason":"bus","warnings":[],"effects":[{"target":"handed","profile":"obsidian","path":"/home/u/Notas","mode":"rw"}]}}
+{"version":10,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"disabled","warnings":[],"effects":[]}}
+{"version":10,"message":{"type":"result","status":"refused","dry_run":false,"undo_id":null,"reason":"invalid_target","warnings":[],"effects":[]}}

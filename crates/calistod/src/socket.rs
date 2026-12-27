@@ -458,6 +458,10 @@ fn serve(
             ErrorCode::InvalidRequest,
             "calistod serves no profiles",
         ))),
+        Request::Handed { .. } => Some(Message::Error(ProtocolError::new(
+            ErrorCode::InvalidRequest,
+            "calistod serves no profiles",
+        ))),
         Request::AppimageInspect { .. } | Request::AppimageCheck { .. } => Some(Message::Error(
             ProtocolError::new(ErrorCode::InvalidRequest, "calistod serves no AppImages"),
         )),

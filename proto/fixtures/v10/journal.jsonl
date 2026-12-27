@@ -1,0 +1,2 @@
+{"version":10,"request":{"type":"get","area":"journal"}}
+{"version":10,"message":{"type":"snapshot","area":"journal","revision":4,"truncated":false,"items":[{"key":"j-000072","at":"2026-12-26T10:00:00Z","summary":[{"kind":"handed_withdraw","app":"obsidian"}],"state":"applied","undoable":false}]}}

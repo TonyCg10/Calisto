@@ -961,6 +961,7 @@ pub fn action_kind(kind: calisto_proto::ActionKind) -> &'static str {
         ActionKind::AppimageKeyReject => "Rechazar firma",
         ActionKind::AppimageCancel => "Cancelar AppImage",
         ActionKind::AppimageDismiss => "Descartar fallo",
+        ActionKind::HandedWithdraw => "Retirar entregados",
     }
 }
 

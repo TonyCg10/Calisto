@@ -1,4 +1,4 @@
-//! Calisto local protocol v1 to v9: wire types, bounds and codecs (see PROTOCOL.md).
+//! Calisto local protocol v1 to v10: wire types, bounds and codecs (see PROTOCOL.md).
 
 mod action;
 mod app;
@@ -6,6 +6,7 @@ mod appimage_item;
 mod area;
 mod envelope;
 mod flatpak_item;
+mod handed_item;
 mod hello;
 mod items;
 mod journal_item;
@@ -34,6 +35,7 @@ pub use envelope::{
 pub use flatpak_item::{
     Bus, BusEntry, BusPolicy, ContextEntry, EntryMode, EnvEntry, FlatpakItem, Origin, Permission,
 };
+pub use handed_item::{HandedItem, HandedKind};
 pub use hello::{AreaState, AreaStatus, Hello, Mode, NetDetail};
 pub use items::{
     Attribution, DriftItem, DriftKind, Exposure, Item, ListenerItem, OverviewItem, PermSource,
@@ -68,8 +70,8 @@ pub use text::{bound_list, bound_text};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The version a v1-only client speaks; `LATEST_VERSION` adds actions.
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
-pub const LATEST_VERSION: u32 = 9;
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub const LATEST_VERSION: u32 = 10;
 /// Addresses listed per `destinations` item; the rest is `addresses_more`.
 pub const MAX_DEST_ADDRESSES: usize = 8;
 /// Net rule ids and change ids are short; these bound what a request may carry (protocol v6).
@@ -78,6 +80,9 @@ pub const MAX_RULE_ADDR: usize = 64;
 /// Keys in one `destination_ack`.
 pub const MAX_ACK_KEYS: usize = 64;
 pub const MAX_ACTIONS: usize = 64;
+/// Documents in one `handed` answer and ids in one `handed_withdraw`, and bytes of one id (protocol v10).
+pub const MAX_HANDED: usize = 256;
+pub const MAX_HANDED_ID: usize = 64;
 /// Bytes of a path in a `scan` request or a scan-path action (protocol v7).
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Bounds of the `flatpak` area (PROTOCOL-V2.md): list entries and `raw` bytes.
@@ -132,6 +137,10 @@ mod fixture_tests {
 
     fn fixture_dir_v9() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v9")
+    }
+
+    fn fixture_dir_v10() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/fixtures/v10")
     }
 
     fn typed_round_trip(area: Area, item: &Value) {
@@ -213,6 +222,77 @@ mod fixture_tests {
     #[test]
     fn v9_fixtures_round_trip() {
         assert_eq!(round_trip_dir(&fixture_dir_v9()), 8);
+    }
+
+    #[test]
+    fn v10_fixtures_round_trip() {
+        assert_eq!(round_trip_dir(&fixture_dir_v10()), 6);
+    }
+
+    #[test]
+    fn v1_to_v9_hellos_list_no_handed_kind() {
+        for dir in [
+            fixture_dir(),
+            fixture_dir_v2(),
+            fixture_dir_v3(),
+            fixture_dir_v4(),
+            fixture_dir_v5(),
+            fixture_dir_v6(),
+            fixture_dir_v7(),
+            fixture_dir_v8(),
+            fixture_dir_v9(),
+        ] {
+            let text = std::fs::read_to_string(dir.join("hello.jsonl")).unwrap();
+            assert!(!text.contains("handed"), "{}", dir.display());
+        }
+        assert_eq!(ActionKind::HandedWithdraw.min_version(), 10);
+    }
+
+    fn withdraw(version: u32, ids: &str) -> String {
+        v9_line(
+            version,
+            &v9_act(&format!(
+                r#"{{"kind":"handed_withdraw","name":"obsidian",{ids}}}"#
+            )),
+        )
+    }
+
+    #[test]
+    fn handed_needs_version_10() {
+        for version in 1..10 {
+            assert_invalid(&v9_line(version, r#"{"type":"handed","name":"obsidian"}"#));
+            assert_invalid(&withdraw(version, r#""ids":null"#));
+        }
+        decode_request(v9_line(10, r#"{"type":"handed","name":"obsidian"}"#).as_bytes()).unwrap();
+        decode_request(withdraw(10, r#""ids":null"#).as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn handed_names_and_ids_are_bounded() {
+        assert_invalid(&v9_line(10, r#"{"type":"handed","name":"../x"}"#));
+        let ids = |n: usize, id: &str| {
+            format!(r#""ids":{}"#, serde_json::to_string(&vec![id; n]).unwrap())
+        };
+        let long = "a".repeat(64);
+        decode_request(withdraw(10, &ids(256, &long)).as_bytes()).unwrap();
+        for bad in [
+            ids(0, "a"),
+            ids(257, "a"),
+            ids(1, "a/b"),
+            ids(1, ""),
+            ids(1, &"a".repeat(65)),
+        ] {
+            assert_invalid(&withdraw(10, &bad));
+        }
+    }
+
+    // `null` means everything, so a forgotten field must not mean it too.
+    #[test]
+    fn a_withdrawal_without_ids_is_refused() {
+        assert_invalid(&v9_line(
+            10,
+            &v9_act(r#"{"kind":"handed_withdraw","name":"obsidian"}"#),
+        ));
     }
 
     #[test]
