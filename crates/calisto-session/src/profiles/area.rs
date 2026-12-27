@@ -220,13 +220,7 @@ fn item_of(facts: &Facts<'_>, name: &str) -> ProfileItem {
         None => (
             String::new(),
             Vec::new(),
-            ProfileValues {
-                network: false,
-                pulseaudio: false,
-                dri: false,
-                look: false,
-                x11: false,
-            },
+            ProfileValues::default(),
             Vec::new(),
             Vec::new(),
             Vec::new(),

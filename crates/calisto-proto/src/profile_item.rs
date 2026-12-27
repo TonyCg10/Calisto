@@ -56,7 +56,7 @@ pub fn is_valid_profile_name(name: &str) -> bool {
 
 /// The switches of a profile; independent on/off grants, as Flatpak's, not a state.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProfileValues {
     pub network: bool,
     pub pulseaudio: bool,
