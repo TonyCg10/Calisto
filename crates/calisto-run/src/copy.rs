@@ -16,8 +16,7 @@ pub fn wayland_only_summary(app: &str) -> String {
     format!("{app} puede no mostrar ventana")
 }
 
-pub const WAYLAND_ONLY_BODY: &str =
-    "Solo sabe usar X11 y está puesta en Wayland. Cambia «Ventanas» a «X11 propio» en su perfil.";
+pub const WAYLAND_ONLY_BODY: &str = "Parece que solo sabe usar X11 y está puesta en Wayland. Cambia «Ventanas» a «X11 propio» en su perfil.";
 
 pub const NO_COMPOSITOR: &str = "No hay conexión con el compositor Wayland.";
 pub const NO_SECURITY_CONTEXT: &str =

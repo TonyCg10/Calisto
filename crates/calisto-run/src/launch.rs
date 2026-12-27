@@ -274,7 +274,15 @@ fn x11_only_on_wayland(profile: &Profile, home: &Path, resolved: &ResolvedPaths)
     }
     program_file(&profile.exec, home, resolved)
         .and_then(|path| profile::probe(&path).ok())
-        .is_some_and(|probe| profile::verdict(&[], &probe).is_some())
+        .is_some_and(|probe| {
+            let words: Vec<_> = profile
+                .exec
+                .iter()
+                .cloned()
+                .map(profile::exec::ExecArg::Lit)
+                .collect();
+            profile::verdict(&words, &probe).is_some()
+        })
 }
 
 /// Q1 (F5-B 13b): the antivirus found something in this `AppImage`'s current tree.
@@ -318,19 +326,6 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
         require(&env.xwayland, "Xwayland")?;
     }
 
-    if x11_only_on_wayland(&profile, &env.profile.home, &resolved) {
-        let summary = copy::wayland_only_summary(&display_name(host, &args.name));
-        host.say(&format!(
-            "calisto-run: {summary}: {}\n",
-            copy::WAYLAND_ONLY_BODY
-        ));
-        host.warn(
-            &summary,
-            copy::WAYLAND_ONLY_BODY,
-            &profile::id_of(&args.name),
-        );
-    }
-
     let instance = instance_id().map_err(|e| Refusal::new(copy::host_failed(&e.to_string())))?;
     let mut spec = box_spec(&profile, &resolved, &env.profile, &instance);
 
@@ -366,6 +361,19 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
             "calisto-run: no scope of its own ({error}); identity falls back\n"
         ));
     }
+    if x11_only_on_wayland(&profile, &env.profile.home, &resolved) {
+        let summary = copy::wayland_only_summary(&copy::plain(&display_name(host, &args.name)));
+        host.say(&format!(
+            "calisto-run: {summary}: {}\n",
+            copy::WAYLAND_ONLY_BODY
+        ));
+        host.warn(
+            &summary,
+            copy::WAYLAND_ONLY_BODY,
+            &profile::id_of(&args.name),
+        );
+    }
+
     let started = Instant::now();
     let mut ended = run_box(host, &mut spec, &env.bwrap);
     let at_start = started.elapsed() < AT_START;

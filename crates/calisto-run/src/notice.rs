@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use zbus::MatchRule;
 use zbus::blocking::{Connection, MessageIterator};
-use zbus::message::Type as MessageType;
+use zbus::message::{Flags, Message, Type as MessageType};
 use zbus::zvariant::Value;
 
 use crate::{Choice, copy};
@@ -111,22 +111,26 @@ pub fn warn(connection: &Connection, summary: &str, body: &str, app_id: &str) {
     hints.insert("x-calisto-app", Value::from(app_id));
     hints.insert("urgency", Value::from(1u8));
     let actions = [BARITA, copy::BARITA_ACTION];
-    let _ = connection.call_method(
-        Some(NAME),
-        PATH,
-        Some(NAME),
-        "Notify",
-        &(
-            copy::APP_NAME,
-            0u32,
-            "",
-            summary,
-            escape_markup(body).as_str(),
-            &actions[..],
-            hints,
-            -1i32,
-        ),
+    let text = escape_markup(body);
+    let arguments = (
+        copy::APP_NAME,
+        0u32,
+        "",
+        summary,
+        text.as_str(),
+        &actions[..],
+        hints,
+        -1i32,
     );
+    // No reply asked: a notification server that hangs must not hold the launch.
+    let message = Message::method_call(PATH, "Notify")
+        .and_then(|m| m.destination(NAME))
+        .and_then(|m| m.interface(NAME))
+        .and_then(|m| m.with_flags(Flags::NoReplyExpected))
+        .and_then(|m| m.build(&arguments));
+    if let Ok(message) = message {
+        let _ = connection.send(&message);
+    }
 }
 
 fn choice_of(action: &str, unprofiled: &str) -> Choice {
