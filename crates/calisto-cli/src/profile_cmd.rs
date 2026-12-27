@@ -1,12 +1,13 @@
 //! `calisto perfil` and `calisto panic`: ask the service, show the plan, confirm, apply.
 
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use calisto_proto::{
-    Action, ActionResult, CandidateItem, Message, ProfileItem, Request, ResultStatus,
+    Action, ActionResult, CandidateItem, Effect, ErrorCode, HandedItem, Message, ProfileItem,
+    Reason, Request, ResultStatus,
 };
 use serde_json::Value;
 
@@ -27,6 +28,8 @@ pub struct Env {
     pub now: SystemTime,
     /// Seconds east of UTC on the person's clock.
     pub utc_offset: i64,
+    /// Where a relative path starts from; empty when unknown, and then none matches.
+    pub cwd: PathBuf,
 }
 
 impl Env {
@@ -54,6 +57,7 @@ impl Env {
             data_dirs,
             now: SystemTime::now(),
             utc_offset: utc_offset(),
+            cwd: std::env::current_dir().unwrap_or_default(),
             home,
         })
     }
@@ -66,6 +70,26 @@ impl Env {
 
     fn applications(&self) -> PathBuf {
         self.data_home.join("applications")
+    }
+
+    /// A path as the person types it: `~`, absolute or relative, without `.`, `..` or a final slash.
+    fn typed(&self, word: &str) -> PathBuf {
+        let path = match word.strip_prefix("~/") {
+            Some(rest) => self.home.join(rest),
+            None if word == "~" => self.home.clone(),
+            None => self.cwd.join(word),
+        };
+        let mut plain = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    plain.pop();
+                }
+                other => plain.push(other),
+            }
+        }
+        plain
     }
 
     pub fn tilde(&self, path: &Path) -> String {
@@ -260,7 +284,15 @@ impl Cmd<'_> {
             return Ok(Done::Refused);
         };
         if self.flags.json {
-            self.print_json(value)?;
+            let mut value = value.clone();
+            match self.handed(name) {
+                Ok((items, more)) => {
+                    value["handed"] = serde_json::json!(items);
+                    value["handed_more"] = more.into();
+                }
+                Err(_) => value["handed"] = Value::Null,
+            }
+            self.print_json(&value)?;
             return Ok(Done::Ok);
         }
         let Ok(item) = serde_json::from_value::<ProfileItem>(value.clone()) else {
@@ -273,7 +305,160 @@ impl Cmd<'_> {
             .map(|s| words::created_at(&s.day, s.relative, &s.clock));
         let text = views::render_profile(&item, created.as_deref());
         self.say(&text)?;
+        let section = match self.handed(name) {
+            Ok((items, more)) => {
+                let count = items.len() + usize::try_from(more).unwrap_or(0);
+                let mut lines = vec![words::handed_heading(count)];
+                if count == 0 {
+                    lines.push(words::HANDED_NONE.to_owned());
+                }
+                lines.extend(self.handed_rows(&items, more));
+                lines.join("\n")
+            }
+            Err(why) => why.to_owned(),
+        };
+        self.say(&format!("\n{section}"))?;
         Ok(Done::Ok)
+    }
+
+    /// What the profile's application holds, or the line that says why it cannot be read.
+    fn handed(&mut self, name: &str) -> Result<(Vec<HandedItem>, u32), &'static str> {
+        let request = Request::Handed {
+            name: name.to_owned(),
+        };
+        match self.send(&request) {
+            Ok(Message::Handed { items, more }) => Ok((items, more)),
+            Ok(Message::Error(e)) if e.code == ErrorCode::Unavailable => Err(words::HANDED_SILENT),
+            Ok(Message::Error(e)) if e.code == ErrorCode::IncompatibleVersion => {
+                Err(words::HANDED_OLD)
+            }
+            _ => Err(words::HANDED_UNREAD),
+        }
+    }
+
+    fn handed_rows(&self, items: &[HandedItem], more: u32) -> Vec<String> {
+        views::handed_rows(items, more, &|path| self.env.tilde(Path::new(path)))
+    }
+
+    /// Takes back what was handed over: the ids listed under `path`, or all of them (`None`).
+    pub fn withdraw(&mut self, name: &str, path: Option<&str>) -> Result<Done, Stop> {
+        self.check_json_asks_nothing()?;
+        let profiles = self.profiles().map_err(|stop| match stop {
+            Stop::Client(ClientError::NotRunning) => Stop::Say(words::withdraw_needs_service()),
+            other => other,
+        })?;
+        let Some(profile) = profiles.into_iter().find(|p| p.key == name) else {
+            self.say(&words::no_such_profile(name))?;
+            return Ok(Done::Refused);
+        };
+        let (mut items, mut more) = self.handed(name).map_err(|why| Stop::Say(why.to_owned()))?;
+        let ids = if let Some(word) = path {
+            let wanted = self.env.typed(word);
+            // The exact path first: the shown form replaces control characters and may be shared.
+            if items.iter().any(|i| Path::new(&i.path) == wanted) {
+                items.retain(|i| Path::new(&i.path) == wanted);
+            } else {
+                let shown = views::clean_text(&wanted.display().to_string()).replace('\n', " ");
+                items.retain(|i| views::clean_text(&i.path).replace('\n', " ") == shown);
+            }
+            if items.is_empty() {
+                let word = views::clean_text(word).replace('\n', " ");
+                self.say(&words::not_handed(name, &word, more > 0))?;
+                return Ok(Done::Refused);
+            }
+            more = 0;
+            Some(items.iter().map(|i| i.id.clone()).collect())
+        } else {
+            if items.is_empty() && more == 0 && !self.flags.json {
+                self.say(&words::nothing_handed(name))?;
+                return Ok(Done::Ok);
+            }
+            None
+        };
+        if !self.flags.json {
+            let mut lines = vec![words::withdraw_heading(name)];
+            lines.extend(self.handed_rows(&items, more));
+            lines.push(words::WITHDRAW_NO_UNDO.to_owned());
+            self.say(&lines.join("\n"))?;
+        }
+        if !self.confirmed()? {
+            return Ok(Done::Ok);
+        }
+        let request = Request::Act {
+            dry_run: self.flags.dry_run,
+            actions: vec![Action::HandedWithdraw {
+                name: name.to_owned(),
+                ids,
+            }],
+        };
+        let result = match self.send(&request)? {
+            Message::Result(result) => result,
+            Message::Error(e) if e.code == ErrorCode::Unavailable => {
+                return Err(Stop::Say(words::HANDED_SILENT.to_owned()));
+            }
+            Message::Error(e) => return Err(ClientError::Protocol(e).into()),
+            _ => return Err(ClientError::BadMessage("unexpected message".to_owned()).into()),
+        };
+        if self.flags.json {
+            self.print_json(&result)?;
+            return Ok(done_of(&result));
+        }
+        self.say_withdrawn(name, &result, profile.running > 0)
+    }
+
+    fn say_withdrawn(
+        &mut self,
+        name: &str,
+        result: &ActionResult,
+        running: bool,
+    ) -> Result<Done, Stop> {
+        let mut lines = Vec::new();
+        let done = match result.status {
+            ResultStatus::Applied | ResultStatus::Already if result.dry_run => {
+                lines.push(words::DRY_RUN_DONE.to_owned());
+                Done::Ok
+            }
+            ResultStatus::Applied => {
+                lines.push(words::WITHDRAWN.to_owned());
+                Done::Ok
+            }
+            ResultStatus::Already => {
+                lines.push(words::ALREADY.to_owned());
+                Done::Ok
+            }
+            // Some or all may be gone: the portal is what knows.
+            ResultStatus::Failed if result.reason == Some(Reason::Bus) => {
+                let gone: Vec<String> = result
+                    .effects
+                    .iter()
+                    .filter_map(|effect| match effect {
+                        Effect::Handed { path, .. } => Some(format!(
+                            "  {}",
+                            views::clean_text(&self.env.tilde(Path::new(path))).replace('\n', " ")
+                        )),
+                        _ => None,
+                    })
+                    .collect();
+                if gone.is_empty() {
+                    lines.push(words::WITHDRAW_UNCONFIRMED.to_owned());
+                } else {
+                    lines.push(words::WITHDRAW_PARTIAL.to_owned());
+                    lines.extend(gone);
+                }
+                lines.push(words::look_again(name));
+                Done::Refused
+            }
+            _ => {
+                lines.push(words::not_done(words::refusal(result.reason)));
+                Done::Refused
+            }
+        };
+        let took = !result.dry_run && !result.effects.is_empty();
+        if running && (took || (result.status == ResultStatus::Applied && !result.dry_run)) {
+            lines.push(words::WITHDRAW_STILL_OPEN.to_owned());
+        }
+        self.say(&lines.join("\n"))?;
+        Ok(done)
     }
 
     fn system_entry(&self, entry: &str) -> Option<PathBuf> {
@@ -525,7 +710,10 @@ pub fn panic_since(env: &Env) -> Option<String> {
 mod tests {
     use std::cell::RefCell;
 
-    use calisto_proto::{ActionResult, Area, Reason};
+    use calisto_proto::{
+        ActionResult, Area, Effect, ErrorCode, HandedItem, HandedKind, PathMode, ProtocolError,
+        Reason,
+    };
     use serde_json::json;
 
     use super::*;
@@ -548,6 +736,7 @@ mod tests {
                 data_home: home.join(".local/share"),
                 state_dir: home.join(".local/state/calisto"),
                 data_dirs: vec![self.0.join("usr/share")],
+                cwd: home.join("Documentos"),
                 // 2026-12-24T12:00:00Z
                 now: UNIX_EPOCH + Duration::from_secs(1_798_113_600),
                 utc_offset: 3600,
@@ -600,6 +789,8 @@ mod tests {
         candidates: Vec<Value>,
         profiles: Vec<Value>,
         answer: ActionResult,
+        /// The reply to `handed`; `None` closes the connection.
+        handed: Option<Message>,
         seen: RefCell<Vec<Request>>,
     }
 
@@ -609,6 +800,10 @@ mod tests {
                 candidates,
                 profiles,
                 answer,
+                handed: Some(Message::Handed {
+                    items: Vec::new(),
+                    more: 0,
+                }),
                 seen: RefCell::new(Vec::new()),
             }
         }
@@ -630,6 +825,7 @@ mod tests {
                     }
                 }
                 Request::Act { .. } => Message::Result(self.answer.clone()),
+                Request::Handed { .. } => self.handed.clone().ok_or(ClientError::Closed)?,
                 Request::ProfileFind { .. } => Message::FoundFolders {
                     folders: vec![calisto_proto::FoundFolder {
                         path: "/home/u/.config/mpv".to_owned(),
@@ -1093,5 +1289,273 @@ Los perfiles siguen guardados. Para volver: calisto panic --off
         });
         assert!(matches!(done, Ok(Done::Refused)));
         assert_eq!(out, "No hay perfil «nope»: calisto perfil crear nope\n");
+    }
+
+    fn handed_item(id: &str, path: &Path, kind: HandedKind, mode: PathMode) -> HandedItem {
+        HandedItem {
+            id: id.to_owned(),
+            path: path.display().to_string(),
+            kind,
+            mode,
+            missing: false,
+        }
+    }
+
+    /// `mpv` with a folder (twice under one path), and a file that is gone.
+    fn with_handed(env: &Env, answer: ActionResult) -> Fake {
+        let notes = env.home.join("Notas");
+        let mut report = handed_item(
+            "c",
+            &env.home.join("Documentos/informe\u{1b}.pdf"),
+            HandedKind::File,
+            PathMode::Ro,
+        );
+        report.missing = true;
+        let mut fake = Fake::new(Vec::new(), vec![mpv_profile(&env.home)], answer);
+        fake.handed = Some(Message::Handed {
+            items: vec![
+                report,
+                handed_item("a", &notes, HandedKind::Folder, PathMode::Rw),
+                handed_item("b", &notes, HandedKind::Folder, PathMode::Rw),
+            ],
+            more: 0,
+        });
+        fake
+    }
+
+    fn done_answer() -> ActionResult {
+        result(ResultStatus::Applied, false, None)
+    }
+
+    fn withdraw_action(ids: Option<&[&str]>) -> Action {
+        Action::HandedWithdraw {
+            name: "mpv".to_owned(),
+            ids: ids.map(|ids| ids.iter().map(|s| (*s).to_owned()).collect()),
+        }
+    }
+
+    #[test]
+    fn view_ends_with_what_was_handed_over() {
+        let tmp = Tmp::new("view-handed");
+        let env = tmp.env();
+        let mut fake = with_handed(&env, done_answer());
+        let (done, out) = run(&env, Some(&fake), Flags::default(), "", |c| c.view("mpv"));
+        assert!(matches!(done, Ok(Done::Ok)));
+        assert!(
+            out.ends_with(
+                "
+Entregados (3)
+  ~/Documentos/informe .pdf  archivo · solo lectura · ya no existe
+  ~/Notas                    carpeta · lectura y escritura
+  ~/Notas                    carpeta · lectura y escritura
+"
+            ),
+            "{out}"
+        );
+        if let Some(Message::Handed { more, .. }) = &mut fake.handed {
+            *more = 4;
+        }
+        let (_, out) = run(&env, Some(&fake), Flags::default(), "", |c| c.view("mpv"));
+        assert!(out.contains("\nEntregados (7)\n"), "{out}");
+        assert!(out.ends_with("\n  … y 4 más\n"), "{out}");
+        fake.handed = Some(Message::Handed {
+            items: Vec::new(),
+            more: 0,
+        });
+        let (_, out) = run(&env, Some(&fake), Flags::default(), "", |c| c.view("mpv"));
+        assert!(out.ends_with("\nEntregados (0)\n  ninguno\n"), "{out}");
+    }
+
+    #[test]
+    fn view_without_the_list_says_why_and_still_succeeds() {
+        let tmp = Tmp::new("view-silent");
+        let env = tmp.env();
+        let mut fake = with_handed(&env, done_answer());
+        let error = |code| Some(Message::Error(ProtocolError::new(code, "x")));
+        for (handed, line) in [
+            (error(ErrorCode::Unavailable), words::HANDED_SILENT),
+            (error(ErrorCode::IncompatibleVersion), words::HANDED_OLD),
+            (None, words::HANDED_UNREAD),
+        ] {
+            fake.handed = handed;
+            let (done, out) = run(&env, Some(&fake), Flags::default(), "", |c| c.view("mpv"));
+            assert!(matches!(done, Ok(Done::Ok)));
+            assert!(out.starts_with("mpv · org.calisto.run.mpv"), "{out}");
+            assert!(out.ends_with(&format!("\n{line}\n")), "{out}");
+            let json = Flags {
+                json: true,
+                ..Flags::default()
+            };
+            let (_, out) = run(&env, Some(&fake), json, "", |c| c.view("mpv"));
+            let value: Value = serde_json::from_str(out.trim()).unwrap();
+            assert_eq!(value["handed"], Value::Null);
+        }
+    }
+
+    #[test]
+    fn view_as_json_carries_the_list() {
+        let tmp = Tmp::new("view-json");
+        let env = tmp.env();
+        let fake = with_handed(&env, done_answer());
+        let json = Flags {
+            json: true,
+            ..Flags::default()
+        };
+        let (_, out) = run(&env, Some(&fake), json, "", |c| c.view("mpv"));
+        let value: Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(value["id"], "org.calisto.run.mpv");
+        assert_eq!(value["handed"].as_array().unwrap().len(), 3);
+        assert_eq!(value["handed"][1]["kind"], "folder");
+        assert_eq!(value["handed_more"], 0);
+    }
+
+    #[test]
+    fn withdraw_shows_warns_asks_and_sends_every_id_of_the_path() {
+        let tmp = Tmp::new("withdraw");
+        let env = tmp.env();
+        let fake = with_handed(&env, done_answer());
+        let (done, out) = run(&env, Some(&fake), Flags::default(), "s\n", |c| {
+            c.withdraw("mpv", Some("~/Notas/"))
+        });
+        assert!(matches!(done, Ok(Done::Ok)));
+        assert_eq!(
+            out,
+            "Se retira a mpv:
+  ~/Notas  carpeta · lectura y escritura
+  ~/Notas  carpeta · lectura y escritura
+No se puede deshacer: para devolver el acceso, elige el archivo otra vez desde la app.
+¿Seguir? Escribe «s» para confirmar: Hecho.
+"
+        );
+        assert_eq!(fake.acts(), [(false, withdraw_action(Some(&["a", "b"])))]);
+    }
+
+    #[test]
+    fn withdraw_takes_absolute_and_relative_paths_and_the_shown_form() {
+        let tmp = Tmp::new("withdraw-paths");
+        let env = tmp.env();
+        let absolute = env.home.join("Notas").display().to_string();
+        for (typed, ids) in [
+            (absolute.as_str(), &["a", "b"][..]),
+            ("../Notas", &["a", "b"][..]),
+            ("./informe\u{1b}.pdf", &["c"][..]),
+            ("informe .pdf", &["c"][..]),
+        ] {
+            let fake = with_handed(&env, done_answer());
+            let (done, out) = run(&env, Some(&fake), yes(), "", |c| {
+                c.withdraw("mpv", Some(typed))
+            });
+            assert!(matches!(done, Ok(Done::Ok)), "{typed}: {out}");
+            assert!(!out.contains('\u{1b}'));
+            assert_eq!(
+                fake.acts(),
+                [(false, withdraw_action(Some(ids)))],
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_running_application_keeps_what_it_has_open() {
+        let tmp = Tmp::new("withdraw-running");
+        let env = tmp.env();
+        let mut fake = with_handed(&env, done_answer());
+        fake.profiles[0]["running"] = json!(1);
+        let (_, out) = run(&env, Some(&fake), yes(), "", |c| c.withdraw("mpv", None));
+        assert!(
+            out.ends_with("Hecho.\nSi lo tiene abierto ahora, lo conserva hasta cerrarlo.\n"),
+            "{out}"
+        );
+        assert_eq!(fake.acts(), [(false, withdraw_action(None))]);
+    }
+
+    #[test]
+    fn a_path_the_application_does_not_hold_changes_nothing() {
+        let tmp = Tmp::new("withdraw-unknown");
+        let env = tmp.env();
+        let fake = with_handed(&env, done_answer());
+        let (done, out) = run(&env, Some(&fake), yes(), "", |c| {
+            c.withdraw("mpv", Some("~/Otra"))
+        });
+        assert!(matches!(done, Ok(Done::Refused)));
+        assert_eq!(
+            out,
+            "«mpv» no tiene entregado «~/Otra»: no se ha cambiado nada. Mira la lista: calisto perfil ver mpv\n"
+        );
+        let (done, _) = run(&env, Some(&fake), yes(), "", |c| c.withdraw("nope", None));
+        assert!(matches!(done, Ok(Done::Refused)));
+        assert!(fake.acts().is_empty());
+    }
+
+    #[test]
+    fn withdraw_asks_first_and_dry_run_only_checks() {
+        let tmp = Tmp::new("withdraw-ask");
+        let env = tmp.env();
+        let fake = with_handed(&env, done_answer());
+        let (_, out) = run(&env, Some(&fake), Flags::default(), "n\n", |c| {
+            c.withdraw("mpv", None)
+        });
+        assert!(out.ends_with("No se ha cambiado nada.\n"));
+        assert!(fake.acts().is_empty());
+        let json = Flags {
+            json: true,
+            ..Flags::default()
+        };
+        let (done, _) = run(&env, Some(&fake), json, "", |c| c.withdraw("mpv", None));
+        assert!(matches!(done, Err(Stop::Say(_))));
+        let fake = with_handed(&env, result(ResultStatus::Applied, true, None));
+        let dry = Flags {
+            dry_run: true,
+            ..Flags::default()
+        };
+        let (_, out) = run(&env, Some(&fake), dry, "", |c| c.withdraw("mpv", None));
+        assert!(out.ends_with("Prueba hecha: no se ha cambiado nada.\n"));
+        assert!(fake.acts()[0].0);
+    }
+
+    #[test]
+    fn a_partial_failure_says_what_went_and_to_look_again() {
+        let tmp = Tmp::new("withdraw-failed");
+        let env = tmp.env();
+        let mut answer = result(ResultStatus::Failed, false, None);
+        answer.reason = Some(Reason::Bus);
+        answer.effects = vec![Effect::Handed {
+            profile: "mpv".to_owned(),
+            path: env.home.join("Notas").display().to_string(),
+            mode: PathMode::Rw,
+        }];
+        let fake = with_handed(&env, answer.clone());
+        let (done, out) = run(&env, Some(&fake), yes(), "", |c| c.withdraw("mpv", None));
+        assert!(matches!(done, Ok(Done::Refused)));
+        assert!(
+            out.ends_with(
+                "No se retiró todo. Sí se retiró:
+  ~/Notas
+Vuelve a mirar: calisto perfil ver mpv
+"
+            ),
+            "{out}"
+        );
+        answer.effects.clear();
+        let fake = with_handed(&env, answer);
+        let (_, out) = run(&env, Some(&fake), yes(), "", |c| c.withdraw("mpv", None));
+        assert!(
+            out.ends_with("No se pudo confirmar que se retirara nada.\nVuelve a mirar: calisto perfil ver mpv\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn withdraw_without_a_service_names_the_order_that_starts_it() {
+        let tmp = Tmp::new("withdraw-offline");
+        let env = tmp.env();
+        let (done, _) = run(&env, None, yes(), "", |c| c.withdraw("mpv", None));
+        let Err(Stop::Say(why)) = done else {
+            panic!("{done:?}")
+        };
+        assert!(
+            why.ends_with("systemctl --user start calisto-session"),
+            "{why}"
+        );
     }
 }

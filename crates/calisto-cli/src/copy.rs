@@ -29,6 +29,8 @@ Uso: calisto [--json] [--all] [--config RUTA] [ORDEN]
                          net unblock ID, net revert, net resume, net protected
   perfil                 aplicaciones que se abren aisladas
   perfil crear|ver|quitar|editar|buscar NOMBRE
+  perfil retirar NOMBRE RUTA|--todo
+                         quita a una aplicación aislada los archivos que le entregaste
   appimage               AppImage instalados
   appimage ver RUTA|NOMBRE | instalar RUTA | buscar [NOMBRE]
   appimage actualizar|atras|quitar|revisar NOMBRE
@@ -62,6 +64,7 @@ Opciones:
   --user                 la unidad es de usuario, no del sistema (services)
   --now                  desactivar o enmascarar también la para ahora (services)
   --only                 no incluye lo que la vuelve a arrancar (services)
+  --todo                 todos los archivos entregados (perfil retirar)
   --dry-run              enseña qué cambiaría y no cambia nada (services, perfil, appimage, panic)
   --yes                  no pregunta antes de aplicar (services, perfil, appimage)";
 
@@ -1916,6 +1919,62 @@ pub mod profiles {
     pub const VIEW_NONE: &str = "ninguno";
     pub const VIEW_OWN_HOME: &str = "su casa propia";
     pub const VIEW_LABEL_WIDTH: usize = 16;
+
+    pub const HANDED_NONE: &str = "  ninguno";
+    pub const HANDED_FILE: &str = "archivo";
+    pub const HANDED_FOLDER: &str = "carpeta";
+    pub const HANDED_MISSING: &str = "ya no existe";
+    pub const HANDED_SILENT: &str =
+        "Entregados: el portal de documentos no responde; no se pueden ver ahora.";
+    pub const HANDED_OLD: &str = "Entregados: calisto-session es anterior a la versión 0.11; reinícialo: systemctl --user restart calisto-session";
+    pub const HANDED_UNREAD: &str = "Entregados: no se pudieron leer.";
+    pub const WITHDRAW_NO_UNDO: &str =
+        "No se puede deshacer: para devolver el acceso, elige el archivo otra vez desde la app.";
+    pub const WITHDRAWN: &str = "Hecho.";
+    pub const WITHDRAW_STILL_OPEN: &str = "Si lo tiene abierto ahora, lo conserva hasta cerrarlo.";
+    pub const WITHDRAW_PARTIAL: &str = "No se retiró todo. Sí se retiró:";
+    pub const WITHDRAW_UNCONFIRMED: &str = "No se pudo confirmar que se retirara nada.";
+
+    pub fn handed_heading(count: usize) -> String {
+        format!("Entregados ({count})")
+    }
+
+    pub fn handed_more(more: u32) -> String {
+        format!("  … y {more} más")
+    }
+
+    pub fn withdraw_heading(name: &str) -> String {
+        format!("Se retira a {name}:")
+    }
+
+    pub fn nothing_handed(name: &str) -> String {
+        format!("«{name}» no tiene archivos entregados: no se ha cambiado nada.")
+    }
+
+    pub fn not_handed(name: &str, path: &str, cut: bool) -> String {
+        let rest = if cut {
+            "La lista está cortada; para retirarlo todo: --todo"
+        } else {
+            "Mira la lista:"
+        };
+        let mut line =
+            format!("«{name}» no tiene entregado «{path}»: no se ha cambiado nada. {rest}");
+        if !cut {
+            line.push_str(&format!(" calisto perfil ver {name}"));
+        }
+        line
+    }
+
+    pub fn withdraw_needs_service() -> String {
+        format!(
+            "calisto-session no está en marcha; arráncalo: {}",
+            super::START_SESSION
+        )
+    }
+
+    pub fn look_again(name: &str) -> String {
+        format!("Vuelve a mirar: calisto perfil ver {name}")
+    }
 
     pub const EDIT_VALID: &str = "Guardado. El perfil es válido.";
     pub const EDIT_AGAIN: &str = "¿Volver a editar? [S/n] ";

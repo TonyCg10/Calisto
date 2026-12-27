@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use calisto_core::rfc3339;
-use calisto_proto::ProfileItem;
+use calisto_proto::{HandedItem, HandedKind, ProfileItem};
 
 use super::{Cell, RenderOptions, short_date, table};
 use crate::copy::profiles as words;
@@ -165,6 +165,32 @@ pub fn render_view(item: &ProfileItem, created: Option<&str>) -> String {
         lines.push(words::view_error(error.line, &error.text, &item.name));
     }
     clean_lines(&lines)
+}
+
+/// One line per handed file, and how many were left out. `tilde` shortens a host path.
+pub fn handed_rows(items: &[HandedItem], more: u32, tilde: &dyn Fn(&str) -> String) -> Vec<String> {
+    let paths: Vec<String> = items.iter().map(|item| clean(&tilde(&item.path))).collect();
+    let width = paths.iter().map(|p| p.chars().count()).max().unwrap_or(0);
+    let mut lines: Vec<String> = items
+        .iter()
+        .zip(&paths)
+        .map(|(item, path)| {
+            let kind = match item.kind {
+                HandedKind::File => words::HANDED_FILE,
+                HandedKind::Folder => words::HANDED_FOLDER,
+            };
+            let mut line = format!("  {path:<width$}  {kind} · {}", words::path_mode(item.mode));
+            if item.missing {
+                line.push_str(words::SEGMENT_SEPARATOR);
+                line.push_str(words::HANDED_MISSING);
+            }
+            line
+        })
+        .collect();
+    if more > 0 {
+        lines.push(words::handed_more(more));
+    }
+    lines
 }
 
 fn clean_lines(lines: &[String]) -> String {

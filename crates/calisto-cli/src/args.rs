@@ -84,6 +84,11 @@ pub enum ProfileCommand {
     Remove(String),
     Edit(String),
     Find(String),
+    /// `retirar NOMBRE RUTA`, or `--todo` (`path` is `None`).
+    Withdraw {
+        name: String,
+        path: Option<String>,
+    },
 }
 
 /// What `calisto appimage` was asked to do; `Install` holds the file's path, `View` a path or a name.
@@ -190,6 +195,7 @@ struct ActFlags {
     yes: bool,
     print: bool,
     off: bool,
+    todo: bool,
 }
 
 impl ActFlags {
@@ -203,6 +209,7 @@ impl ActFlags {
             ("--yes", self.yes),
             ("--print", self.print),
             ("--off", self.off),
+            ("--todo", self.todo),
         ];
         match set.iter().find(|(name, on)| *on && !allowed.contains(name)) {
             Some((name, _)) => Err(ArgsError::UnexpectedArgument((*name).to_owned())),
@@ -252,6 +259,7 @@ pub fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, ArgsError>
             "--yes" | "-y" => flags.yes = true,
             "--print" => flags.print = true,
             "--off" => flags.off = true,
+            "--todo" => flags.todo = true,
             "--app" => app = Some(args.next().ok_or(ArgsError::MissingValue("--app"))?),
             flag if flag.starts_with("--app=") => app = Some(flag["--app=".len()..].to_owned()),
             "--write" | "--remove" | "--revoke" | "--no-allow" => setup_flags.push(arg),
@@ -340,6 +348,17 @@ fn with_flags(
         Command::Profile(change @ (ProfileCommand::Create(_) | ProfileCommand::Remove(_))) => {
             flags.reject(&["--dry-run", "--yes"])?;
             Command::Profile(change)
+        }
+        Command::Profile(ProfileCommand::Withdraw { name, path }) => {
+            flags.reject(&["--dry-run", "--yes", "--todo"])?;
+            match (&path, flags.todo) {
+                (Some(_), true) => {
+                    return Err(ArgsError::UnexpectedArgument("--todo".to_owned()));
+                }
+                (None, false) => return Err(ArgsError::MissingValue("retirar")),
+                _ => {}
+            }
+            Command::Profile(ProfileCommand::Withdraw { name, path })
         }
         Command::Appimage(change) => {
             appimage_flags(&change, flags, json)?;
@@ -472,6 +491,9 @@ fn profile_of(rest: &[String]) -> Result<Command, ArgsError> {
     let Some((sub, rest)) = rest.split_first() else {
         return Ok(Command::Profile(ProfileCommand::List));
     };
+    if sub == "retirar" {
+        return withdraw_of(rest);
+    }
     let make: fn(String) -> ProfileCommand = match sub.as_str() {
         "crear" => |word| {
             let entry = if word.ends_with(".desktop") {
@@ -502,6 +524,23 @@ fn profile_of(rest: &[String]) -> Result<Command, ArgsError> {
         return Err(ArgsError::UnexpectedArgument(word.clone()));
     }
     Ok(Command::Profile(make(word.clone())))
+}
+
+/// Whether `--todo` stands in for the path is checked with the flags.
+fn withdraw_of(rest: &[String]) -> Result<Command, ArgsError> {
+    let (name, path) = match rest {
+        [name] => (name, None),
+        [name, path] => (name, Some(path.clone())),
+        [] => return Err(ArgsError::MissingValue("retirar")),
+        [_, _, extra, ..] => return Err(ArgsError::UnexpectedArgument(extra.clone())),
+    };
+    if !is_valid_profile_name(name) {
+        return Err(ArgsError::UnexpectedArgument(name.clone()));
+    }
+    Ok(Command::Profile(ProfileCommand::Withdraw {
+        name: name.clone(),
+        path,
+    }))
 }
 
 fn appimage_of(rest: &[String]) -> Result<Command, ArgsError> {
@@ -1234,6 +1273,37 @@ mod tests {
         assert!(parse("perfil editar ../x").is_err());
         assert!(parse("perfil ver").is_err());
         assert!(parse("perfil ver a b").is_err());
+        let withdraw = |line: &str| parse(line).map(|args| args.command);
+        let of = |path: Option<&str>| {
+            Command::Profile(ProfileCommand::Withdraw {
+                name: "mpv".to_owned(),
+                path: path.map(str::to_owned),
+            })
+        };
+        assert_eq!(
+            withdraw("perfil retirar mpv ~/Notas"),
+            Ok(of(Some("~/Notas")))
+        );
+        assert_eq!(withdraw("perfil retirar mpv --todo"), Ok(of(None)));
+        assert!(
+            parse("perfil retirar mpv /x --dry-run --json")
+                .unwrap()
+                .dry_run
+        );
+        assert!(parse("perfil retirar mpv --todo --yes").unwrap().yes);
+        for wrong in [
+            "perfil retirar",
+            "perfil retirar mpv",
+            "perfil retirar mpv /x --todo",
+            "perfil retirar mpv /x /y",
+            "perfil retirar ../x --todo",
+            "perfil ver mpv --todo",
+            "perfil quitar mpv --todo",
+            "status --todo",
+            "panic --todo",
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
         assert!(parse("perfil saltar a").is_err());
         assert_eq!(parse("panic").unwrap().command, Command::Panic { on: true });
         assert_eq!(

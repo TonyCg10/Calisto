@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use calisto_proto::{
-    Area, ErrorCode, LATEST_VERSION, MAX_MESSAGE_BYTES, Message, PROTOCOL_VERSION, ProtocolError,
-    Request, RequestEnvelope, decode_message, encode_request,
+    Action, Area, ErrorCode, LATEST_VERSION, MAX_MESSAGE_BYTES, Message, PROTOCOL_VERSION,
+    ProtocolError, Request, RequestEnvelope, decode_message, encode_request,
 };
 
 /// A `get` may wait 2 s inside the service; this leaves room beyond it.
@@ -107,6 +107,12 @@ fn unit_active() -> bool {
     calisto_core::run_child(&spec, &AtomicBool::new(false)).is_ok()
 }
 
+/// The version that added the handed files.
+const HANDED_VERSION: u32 = 10;
+
+/// A withdrawal asks the document portal three times, each with its own 5 s inside the service.
+const WITHDRAW_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// The version that added the net requests.
 const NET_VERSION: u32 = 6;
 
@@ -115,12 +121,20 @@ const NET_VERSION: u32 = 6;
 fn version_of(request: &Request) -> u32 {
     let areas: &[Area] = match request {
         // Services gained unit fields in version 5, connections and destinations their block marks
-        // in version 6: older versions strip them.
+        // in version 6: older versions strip them. Profile areas start at the latest so that
+        // `perfil` speaks it, and fall back to an older service.
         Request::Hello
         | Request::Get {
-            area: Area::Services | Area::Connections | Area::Destinations,
+            area:
+                Area::Services
+                | Area::Connections
+                | Area::Destinations
+                | Area::Profiles
+                | Area::ProfileCandidates,
             ..
         } => return LATEST_VERSION,
+        Request::Handed { .. } => return HANDED_VERSION,
+        Request::Act { actions, .. } if withdraws(actions) => return HANDED_VERSION,
         // Never retried at an older version, so asked at the one that added them.
         Request::NetRuleAdd { .. }
         | Request::NetRuleRemove { .. }
@@ -143,6 +157,26 @@ fn version_of(request: &Request) -> u32 {
         _ => &[],
     };
     floor_of(areas)
+}
+
+fn withdraws(actions: &[Action]) -> bool {
+    actions
+        .iter()
+        .any(|action| matches!(action, Action::HandedWithdraw { .. }))
+}
+
+/// One request of `calisto perfil`. Reads fall back to an older service; a change goes at the latest.
+///
+/// # Errors
+/// As [`request`].
+pub fn request_profile(socket: &Path, asked: &Request) -> Result<Message, ClientError> {
+    match asked {
+        Request::Get { .. } | Request::Handed { .. } => request(socket, asked),
+        Request::Act { actions, .. } if withdraws(actions) => {
+            request_within(socket, asked, WITHDRAW_TIMEOUT)
+        }
+        _ => request_at(socket, asked, LATEST_VERSION),
+    }
 }
 
 /// The version the areas need at least; the one asked when the service does not know the newest.
@@ -365,7 +399,7 @@ mod tests {
     use std::thread;
 
     use calisto_core::Config;
-    use calisto_proto::ErrorCode;
+    use calisto_proto::{Action, ErrorCode};
     use calisto_session::Service;
 
     use super::*;
@@ -638,6 +672,66 @@ mod tests {
         let line = request_line(&socket, &get).unwrap();
         assert!(String::from_utf8_lossy(&line).contains("later"));
         assert_eq!(old_service.join().unwrap(), [u64::from(LATEST_VERSION), 3]);
+    }
+
+    #[test]
+    fn the_handed_requests_are_sent_at_version_10() {
+        let list = Request::Handed {
+            name: "mpv".to_owned(),
+        };
+        let act = Request::Act {
+            dry_run: false,
+            actions: vec![Action::HandedWithdraw {
+                name: "mpv".to_owned(),
+                ids: None,
+            }],
+        };
+        assert_eq!((version_of(&list), version_of(&act)), (10, 10));
+        let profiles = Request::Get {
+            area: Area::Profiles,
+            app: None,
+        };
+        assert_eq!(version_of(&profiles), LATEST_VERSION);
+    }
+
+    #[test]
+    fn an_older_service_still_answers_the_profiles_and_refuses_the_handed_files() {
+        use std::io::{BufRead, BufReader, Write};
+        let tmp = Tmp::new("old-profiles");
+        let socket = tmp.0.join("calisto.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let old_service = thread::spawn(move || {
+            let mut versions = Vec::new();
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                versions.push(asked["version"].as_u64().unwrap());
+                let reply = if versions.last() == Some(&10) {
+                    r#"{"version":1,"message":{"type":"error","code":"incompatible_version","message":"old","supported_versions":[1,2,3,4,5,6,7,8,9]}}"#
+                } else {
+                    r#"{"version":9,"message":{"type":"unavailable","area":"profiles","revision":1,"reason":"later"}}"#
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+            versions
+        });
+        let get = Request::Get {
+            area: Area::Profiles,
+            app: None,
+        };
+        let got = request_profile(&socket, &get).unwrap();
+        assert!(matches!(got, Message::Unavailable { .. }), "{got:?}");
+        let handed = Request::Handed {
+            name: "mpv".to_owned(),
+        };
+        let got = request_profile(&socket, &handed).unwrap();
+        assert!(
+            matches!(&got, Message::Error(e) if e.code == ErrorCode::IncompatibleVersion),
+            "{got:?}"
+        );
+        assert_eq!(old_service.join().unwrap(), [10, 9, 10]);
     }
 
     #[test]

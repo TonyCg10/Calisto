@@ -33,7 +33,8 @@ use serde_json::Value;
 use args::{AppimageCommand, Args, Command, NetCommand, ProfileCommand, parse_args};
 use calisto_proto::ResultStatus;
 use client::{
-    ClientError, request, request_at, request_line, request_within, subscribe, subscribe_lines,
+    ClientError, request, request_at, request_line, request_profile, request_within, subscribe,
+    subscribe_lines,
 };
 use profile_cmd::{Cmd, Done, Env, Flags, Stop};
 use views::{RenderOptions, StatusParts};
@@ -273,7 +274,7 @@ fn profile_command(command: Option<&ProfileCommand>, args: &Args) -> ExitCode {
     let options = render_options(args);
     let socket = calisto_session::socket_path().ok();
     let mut ask = |req: &Request| match &socket {
-        Some(path) => request_at(path, req, calisto_proto::LATEST_VERSION),
+        Some(path) => request_profile(path, req),
         None => Err(ClientError::NoSocket),
     };
     let stdin = std::io::stdin();
@@ -297,6 +298,7 @@ fn profile_command(command: Option<&ProfileCommand>, args: &Args) -> ExitCode {
         (Some(ProfileCommand::Create(entry)), _) => cmd.create(entry),
         (Some(ProfileCommand::Remove(name)), _) => cmd.remove(name),
         (Some(ProfileCommand::Find(name)), _) => cmd.find(name),
+        (Some(ProfileCommand::Withdraw { name, path }), _) => cmd.withdraw(name, path.as_deref()),
         (Some(ProfileCommand::Edit(name)), _) => {
             let visual = std::env::var("VISUAL").ok();
             let editor = std::env::var("EDITOR").ok();

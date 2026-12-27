@@ -37,7 +37,9 @@ pub use journal::render as render_journal;
 pub use journal::summary_text;
 pub use listeners::render as render_listeners;
 pub use permissions::render as render_permissions;
-pub use profiles::{render_list as render_profiles, render_view as render_profile, stamp};
+pub use profiles::{
+    handed_rows, render_list as render_profiles, render_view as render_profile, stamp,
+};
 pub use quarantine::render as render_quarantine;
 pub use scans::{render as render_scans, tilde};
 pub use sensors::render as render_sensors;

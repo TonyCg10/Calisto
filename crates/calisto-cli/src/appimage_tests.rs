@@ -34,6 +34,7 @@ impl Tmp {
             // 2026-12-24T12:00:00Z
             now: UNIX_EPOCH + Duration::from_secs(1_798_113_600),
             utc_offset: 3600,
+            cwd: PathBuf::new(),
             home,
         }
     }
