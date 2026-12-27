@@ -336,6 +336,9 @@ in quiet hours, with no resident scanner and no file ever deleted.
 
 ## F9: Mark isolated windows
 
+**Status:** built in the niri fork, 2026-12-27 (`55f82163`, local): `is-restricted` in window rules and IPC.
+Not installed, the border rule is not in the niri configuration yet, and nothing was seen on screen.
+
 ### Outcome
 
 A window whose client runs isolated carries a visible mark.
