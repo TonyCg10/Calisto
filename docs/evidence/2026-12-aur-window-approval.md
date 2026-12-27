@@ -43,3 +43,12 @@ Round 1, Opus 5.5 (subagent, manual diff review: the `code-review` skill diffed 
 Fixed: drop of a pending review now skips a newer review of other content; journal `strip` empties the review; approval refused (`invalid_target`) when `hosts_more > 0`; payload kinds cleaned in CLI output; undo-after-build limit documented in PROTOCOL-V4.
 Not fixed, for the author: `calisto aur approve` and `calisto undo` ignore the kill switch (like the gate); area `aur_pending` can pass 1 MiB only with 64 huge reviews; `contrib/systemd/calisto-session.service` Description still says read-only.
 Rounds: 1 of 3. Defects: 6 low, 0 serious. Battery runs: 1 full plus a re-run of fmt, clippy and the touched crates' tests after the fixes.
+
+## Follow-up (2026-12-26)
+
+- `calisto aur approve` refuses with the kill switch set, before asking anything (exit 2).
+- `calisto undo` unchanged: F3 and F6 keep it working with the kill switch on purpose; a redo is already refused.
+- The `aur_pending` source stops reading just past 1 MiB (at most one 256 KiB record over). The wire was already
+  bounded: a snapshot cuts at 1 MiB and sets `truncated`.
+- Service description no longer says read-only.
+- No subagent review (light unit), no smoke; not run against the installed service.

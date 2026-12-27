@@ -1,5 +1,5 @@
 [Unit]
-Description=Calisto session service (read-only security overview)
+Description=Calisto session service (security overview and actions)
 
 [Service]
 Type=simple

@@ -6,12 +6,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use calisto_aur::{
-    content_hash, expire_pending, get_pending, git_commit, hash_files, list_pending, load_record,
-    pending_dir, take_pending, update_record, write_pending,
+    content_hash, expire_pending, get_pending, git_commit, hash_files, list_pending_capped,
+    load_record, pending_dir, take_pending, update_record, write_pending,
 };
 use calisto_core::aur::{Approval, LogEntry, LogEvent};
 use calisto_core::{AurStore, DirState, rfc3339};
-use calisto_proto::{Area, PendingKind, PendingReview, Reason};
+use calisto_proto::{Area, MAX_MESSAGE_BYTES, PendingKind, PendingReview, Reason};
 
 use super::advisories::modified;
 use crate::{Context, Source};
@@ -134,6 +134,12 @@ pub fn approve_log(review: &PendingReview) -> (LogEvent, String) {
     }
 }
 
+/// The reviews the area publishes. The read stops just past one message (1 MiB): more would not
+/// fit in a snapshot, and going over by one record keeps the snapshot's `truncated` mark.
+fn published(aur: &Path) -> std::io::Result<Vec<PendingReview>> {
+    list_pending_capped(aur, MAX_MESSAGE_BYTES as u64)
+}
+
 pub struct AurPendingSource {
     dir: Option<PathBuf>,
 }
@@ -174,7 +180,7 @@ fn run(ctx: &Context, aur: Option<&Path>) {
         }
         let now = Some(modified(&dir));
         if seen != now {
-            match list_pending(aur) {
+            match published(aur) {
                 Ok(items) => {
                     seen = now;
                     ctx.publisher.publish(&items);
@@ -189,5 +195,52 @@ fn run(ctx: &Context, aur: Option<&Path>) {
             thread::sleep(SLICE);
             waited += SLICE;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calisto_core::{AreaStore, to_entries};
+    use calisto_proto::Message;
+
+    #[test]
+    fn the_read_stops_just_past_one_message_and_the_snapshot_says_it_was_cut() {
+        let dir = std::env::temp_dir().join(format!("calisto-aur-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for n in 0..12 {
+            let name = format!("pkg{n:02}");
+            let review = PendingReview {
+                key: name.clone(),
+                pkgbase: name,
+                version: "1-1".to_owned(),
+                kind: PendingKind::Gate,
+                dir: "d".repeat(200 * 1024),
+                content_hash: "0".repeat(64),
+                warnings: Vec::new(),
+                warnings_more: 0,
+                hosts: Vec::new(),
+                hosts_more: 0,
+                payload_kinds: Vec::new(),
+                maintainer: None,
+                created: "2026-12-26T00:00:00Z".to_owned(),
+            };
+            write_pending(&dir, &review).unwrap();
+        }
+        let items = published(&dir).unwrap();
+        // Six records of a little over 200 KiB cross 1 MiB; nothing past the sixth is read.
+        assert_eq!(items.len(), 6);
+        let mut store = AreaStore::new(Area::AurPending);
+        let _ = store.replace(to_entries(&items));
+        let Message::Snapshot {
+            items, truncated, ..
+        } = store.snapshot()
+        else {
+            panic!("no snapshot");
+        };
+        assert_eq!(items.len(), 5);
+        assert!(truncated);
+        assert!(serde_json::to_vec(&items).unwrap().len() < MAX_MESSAGE_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

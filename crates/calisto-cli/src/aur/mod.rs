@@ -154,6 +154,7 @@ fn approve(pkgbase: &str) -> ExitCode {
         roots: &roots,
         portal: &portal,
         store: portal.aur_store(),
+        kill_switch: Path::new(crate::services_act::KILL_SWITCH),
         now: SystemTime::now(),
     };
     ExitCode::from(pending::run_approve(&env, pkgbase, gate::Terminal::open()))

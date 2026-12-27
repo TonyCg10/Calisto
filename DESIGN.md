@@ -673,8 +673,8 @@ network; without a clear user it does the network only. Prefer it without
 `sudo`: root then runs `install` and `systemctl` alone, not a program in the
 person's home. `--json` as the person asks for nothing and answers `needs_root`.
 `/etc/calisto/disabled` also stops every change through `calisto-session`,
-profiles included, until it is removed; the messages say so. It says what it did and
-what it did not, and exits with 1 when a half is missing. Before stopping `calistod`, panic
+profiles included, and `calisto aur approve`, until it is removed; the messages say so. It says what it
+did and what it did not, and exits with 1 when a half is missing. Before stopping `calistod`, panic
 writes `/etc/calisto/panic-left-off` if it was not running (a panic already in force keeps what the first
 one found; a stale mark goes when `calistod` runs). `--off` is the mirror: it removes the
 flag, then removes `/etc/calisto/disabled` and that file and restarts `calistod` (it reads the switch only

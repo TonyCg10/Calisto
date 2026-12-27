@@ -201,12 +201,18 @@ pub struct Env<'a> {
     pub roots: &'a Roots,
     pub portal: &'a dyn PortalStore,
     pub store: &'a SessionAur,
+    pub kill_switch: &'a Path,
     pub now: SystemTime,
 }
 
 /// Shows the pending review of `pkgbase`, asks as the gate does, and approves through the same
 /// action a window sends. Exit codes: 0 approved, 1 declined or nothing to approve, 2 error, 3 no terminal.
 pub fn run_approve(env: &Env, pkgbase: &str, terminal: Option<Terminal>) -> u8 {
+    if calisto_session::kill_switch_present(env.kill_switch) {
+        let off = copy::aur::approve_failed(Some(calisto_proto::Reason::Disabled));
+        eprintln!("{}", copy::aur::error(&off));
+        return EXIT_ERROR;
+    }
     let Some(review) = get_pending(env.aur, pkgbase) else {
         eprintln!(
             "{}",
@@ -400,6 +406,7 @@ mod tests {
             roots: &f.roots,
             portal: &portal,
             store: portal.aur_store(),
+            kill_switch: &f.root.join("disabled"),
             now: UNIX_EPOCH + Duration::from_secs(1_798_200_000),
         };
         let (t, sink) = terminal(input);
@@ -409,6 +416,20 @@ mod tests {
 
     fn record(f: &Fixture) -> calisto_core::aur::Record {
         load_record(&f.state.join("aur/approvals.json"))
+    }
+
+    #[test]
+    fn the_kill_switch_refuses_approve_before_asking() {
+        let f = fixture(
+            "killed",
+            vec![warning("first_review", PendingSeverity::Mild, None)],
+        );
+        std::fs::write(f.root.join("disabled"), b"").unwrap();
+        let (code, said) = approve(&f, "s\n");
+        assert_eq!(code, EXIT_ERROR);
+        assert_eq!(said, "", "nothing is asked");
+        assert!(record(&f).packages.is_empty());
+        assert!(get_pending(&f.state.join("aur"), "toy").is_some());
     }
 
     #[test]
@@ -582,6 +603,7 @@ mod tests {
             roots: &f.roots,
             portal: &portal,
             store: portal.aur_store(),
+            kill_switch: &f.root.join("disabled"),
             now: UNIX_EPOCH,
         };
         assert_eq!(run_approve(&env, "toy", None), EXIT_NO_TERMINAL);

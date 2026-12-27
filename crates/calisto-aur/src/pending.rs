@@ -51,8 +51,11 @@ fn lock(state_dir: &Path) -> io::Result<File> {
 }
 
 fn read_one(path: &Path, pkgbase: &str) -> Option<PendingReview> {
-    let bytes = read_capped(path, MAX_PENDING_BYTES).ok()?;
-    let review: PendingReview = serde_json::from_slice(&bytes).ok()?;
+    parse(&read_capped(path, MAX_PENDING_BYTES).ok()?, pkgbase)
+}
+
+fn parse(bytes: &[u8], pkgbase: &str) -> Option<PendingReview> {
+    let review: PendingReview = serde_json::from_slice(bytes).ok()?;
     // The file name, the key and the base agree, or the file is not ours.
     (review.pkgbase == pkgbase && review.key == pkgbase).then_some(review)
 }
@@ -101,10 +104,34 @@ pub fn write(state_dir: &Path, review: &PendingReview) -> io::Result<()> {
 /// # Errors
 /// The directory exists but cannot be read.
 pub fn list(state_dir: &Path) -> io::Result<Vec<PendingReview>> {
-    Ok(names(state_dir)?
-        .into_iter()
-        .filter_map(|base| read_one(&file_of(state_dir, &base), &base))
-        .collect())
+    list_capped(state_dir, u64::MAX)
+}
+
+/// Like [`list`], but opens no further file once more than `budget` bytes have been read, so the
+/// read ends at most one record past it.
+///
+/// # Errors
+/// The directory exists but cannot be read.
+pub fn list_capped(state_dir: &Path, budget: u64) -> io::Result<Vec<PendingReview>> {
+    let mut read: u64 = 0;
+    let mut found = Vec::new();
+    for base in names(state_dir)? {
+        if read > budget {
+            break;
+        }
+        match read_capped(&file_of(state_dir, &base), MAX_PENDING_BYTES) {
+            Ok(bytes) => {
+                read = read.saturating_add(bytes.len() as u64);
+                found.extend(parse(&bytes, &base));
+            }
+            // An oversized file was read up to the cap before being refused.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                read = read.saturating_add(MAX_PENDING_BYTES);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(found)
 }
 
 /// The review of one package base, left in place.
