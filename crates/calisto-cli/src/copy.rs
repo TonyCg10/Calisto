@@ -1953,16 +1953,11 @@ pub mod profiles {
 
     pub fn not_handed(name: &str, path: &str, cut: bool) -> String {
         let rest = if cut {
-            "La lista está cortada; para retirarlo todo: --todo"
+            "La lista está cortada; para retirarlo todo: --todo".to_owned()
         } else {
-            "Mira la lista:"
+            format!("Mira la lista: calisto perfil ver {name}")
         };
-        let mut line =
-            format!("«{name}» no tiene entregado «{path}»: no se ha cambiado nada. {rest}");
-        if !cut {
-            line.push_str(&format!(" calisto perfil ver {name}"));
-        }
-        line
+        format!("«{name}» no tiene entregado «{path}»: no se ha cambiado nada. {rest}")
     }
 
     pub fn withdraw_needs_service() -> String {
