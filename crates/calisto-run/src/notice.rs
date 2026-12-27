@@ -105,6 +105,30 @@ pub fn refuse(connection: &Connection, summary: &str, body: &str, app_id: &str) 
     receive.recv_timeout(WAIT).unwrap_or(Choice::Dismissed)
 }
 
+/// A notice to read, with «Ver en Barita» for the shell and nothing to wait for.
+pub fn warn(connection: &Connection, summary: &str, body: &str, app_id: &str) {
+    let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+    hints.insert("x-calisto-app", Value::from(app_id));
+    hints.insert("urgency", Value::from(1u8));
+    let actions = [BARITA, copy::BARITA_ACTION];
+    let _ = connection.call_method(
+        Some(NAME),
+        PATH,
+        Some(NAME),
+        "Notify",
+        &(
+            copy::APP_NAME,
+            0u32,
+            "",
+            summary,
+            escape_markup(body).as_str(),
+            &actions[..],
+            hints,
+            -1i32,
+        ),
+    );
+}
+
 fn choice_of(action: &str, unprofiled: &str) -> Choice {
     match action {
         a if a == unprofiled => Choice::Unprofiled,

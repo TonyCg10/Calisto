@@ -110,6 +110,8 @@ pub trait Host {
     ) -> io::Result<Child>;
     /// Shows the refusal notice and waits up to 60 s for an answer.
     fn notify(&mut self, summary: &str, body: &str, app_id: &str) -> Choice;
+    /// Shows a notice with no answer; best effort.
+    fn warn(&mut self, _summary: &str, _body: &str, _app_id: &str) {}
     /// A line for the person who started `calisto-run` from a terminal (and for the user journal).
     fn say(&mut self, text: &str);
 }

@@ -10,6 +10,15 @@ pub fn notice_summary(app: &str) -> String {
     format!("{app} no se abrió aislada")
 }
 
+/// Title of the warning for an X11 program opened on Wayland alone: it would show no window.
+#[must_use]
+pub fn wayland_only_summary(app: &str) -> String {
+    format!("{app} puede no mostrar ventana")
+}
+
+pub const WAYLAND_ONLY_BODY: &str =
+    "Solo sabe usar X11 y está puesta en Wayland. Cambia «Ventanas» a «X11 propio» en su perfil.";
+
 pub const NO_COMPOSITOR: &str = "No hay conexión con el compositor Wayland.";
 pub const NO_SECURITY_CONTEXT: &str =
     "El compositor no ofrece la conexión restringida (wp_security_context_v1).";

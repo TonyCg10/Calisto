@@ -266,6 +266,17 @@ fn require_program(
         .ok_or_else(|| Refusal::new(copy::missing_program(&exec[0])))
 }
 
+/// Whether the program names `libX11` and nothing that draws on Wayland, in a box with no X server. An
+/// `AppImage` is judged when it is installed, and a script says nothing.
+fn x11_only_on_wayland(profile: &Profile, home: &Path, resolved: &ResolvedPaths) -> bool {
+    if profile.values.x11 || profile.appimage.is_some() {
+        return false;
+    }
+    program_file(&profile.exec, home, resolved)
+        .and_then(|path| profile::probe(&path).ok())
+        .is_some_and(|probe| profile::verdict(&[], &probe).is_some())
+}
+
 /// Q1 (F5-B 13b): the antivirus found something in this `AppImage`'s current tree.
 fn detected(env: &RunEnv, profile: &Profile) -> Result<(), Refusal> {
     let Some(table) = &profile.appimage else {
@@ -305,6 +316,19 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     if profile.values.x11 {
         require(&env.satellite, "xwayland-satellite")?;
         require(&env.xwayland, "Xwayland")?;
+    }
+
+    if x11_only_on_wayland(&profile, &env.profile.home, &resolved) {
+        let summary = copy::wayland_only_summary(&display_name(host, &args.name));
+        host.say(&format!(
+            "calisto-run: {summary}: {}\n",
+            copy::WAYLAND_ONLY_BODY
+        ));
+        host.warn(
+            &summary,
+            copy::WAYLAND_ONLY_BODY,
+            &profile::id_of(&args.name),
+        );
     }
 
     let instance = instance_id().map_err(|e| Refusal::new(copy::host_failed(&e.to_string())))?;

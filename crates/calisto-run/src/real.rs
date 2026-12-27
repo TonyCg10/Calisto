@@ -295,6 +295,12 @@ impl Host for RealHost {
         }
     }
 
+    fn warn(&mut self, summary: &str, body: &str, app_id: &str) {
+        if let Ok(bus) = self.bus() {
+            notice::warn(bus, summary, body, app_id);
+        }
+    }
+
     fn say(&mut self, text: &str) {
         eprint!("{text}");
     }

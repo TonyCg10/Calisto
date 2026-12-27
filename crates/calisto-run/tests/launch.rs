@@ -49,6 +49,7 @@ struct Fake {
     scopes: Vec<String>,
     /// Ordinary scopes asked for on the way out of the profile's.
     left: Vec<String>,
+    warnings: Vec<String>,
     notices: Vec<(String, String, String)>,
     documents: Vec<PathBuf>,
     /// Runtime directories that existed when the box was spawned.
@@ -97,6 +98,7 @@ impl Fake {
             exec_env: Vec::new(),
             scopes: Vec::new(),
             left: Vec::new(),
+            warnings: Vec::new(),
             notices: Vec::new(),
             documents: Vec::new(),
             seen: Vec::new(),
@@ -254,6 +256,10 @@ impl Host for Fake {
         self.choice
     }
 
+    fn warn(&mut self, summary: &str, _: &str, _: &str) {
+        self.warnings.push(summary.to_owned());
+    }
+
     fn say(&mut self, _: &str) {}
 }
 
@@ -310,6 +316,32 @@ fn an_invalid_profile_is_refused_before_any_box() {
         record.contains("\"reason\"") && record.contains("\"at\""),
         "{record}"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_x11_program_on_wayland_alone_is_warned_about_and_still_opens() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp();
+    let app = root.join("app/x11app");
+    fs::create_dir_all(app.parent().unwrap()).unwrap();
+    // A real program that also names the X11 library, as one that loads it by itself does.
+    let mut bytes = fs::read("/usr/bin/true").unwrap();
+    bytes.extend_from_slice(b"\0libX11.so.6\0");
+    fs::write(&app, bytes).unwrap();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    let word = app.display().to_string();
+    let mut fake = Fake::new(&root);
+    let profile = default_profile(
+        "app.desktop",
+        "app",
+        vec![word.clone()],
+        &Offered::default(),
+    );
+    fake.write_profile("app", &render(&profile));
+    let outcome = run(&os(&["app", "--", &word]), &mut fake);
+    assert_eq!(outcome, Outcome::Exited(0));
+    assert_eq!(fake.warnings, ["app puede no mostrar ventana"]);
     fs::remove_dir_all(root).unwrap();
 }
 
