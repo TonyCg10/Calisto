@@ -264,9 +264,15 @@ fn electron_markers() {
 #[test]
 fn x11_rule_on_trees() {
     let tree = Tree::new("x11");
-    tree.elf("usr/lib/libthing.so", &["libX11.so.6"]);
-    // A script `AppRun` and no ELF program: no verdict.
+    // A script `AppRun` and nothing that names X11: no verdict.
     assert_eq!(tree.facts().x11, None);
+
+    // Behind a script `AppRun` the image's libraries decide, and its programs count too.
+    tree.elf("usr/lib/libthing.so", &["libX11.so.6"]);
+    assert_eq!(tree.facts().x11, Some(X11Rule::LoadsX11Only));
+    tree.elf("usr/bin/app.real", &["libwayland-client.so.0"]);
+    assert_eq!(tree.facts().x11, None);
+    tree.remove("usr/bin/app.real");
 
     tree.elf("usr/bin/app", &["libc.so.6"]);
     tree.link("AppRun", "usr/bin/app");

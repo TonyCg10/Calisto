@@ -15,6 +15,8 @@ const MAX_FILES: usize = 4096;
 const MAX_FILE_BYTES: u64 = 256 << 20;
 const MAX_TOTAL_BYTES: u64 = 4 << 30;
 const LIB_DIRS: [&str; 2] = ["usr/lib", "lib"];
+/// Read too when there is no ELF main binary: the program a script `AppRun` starts is in one of them.
+const BIN_DIRS: [&str; 2] = ["usr/bin", "bin"];
 const CHUNK: usize = 256 << 10;
 
 /// A word looked for in a binary.
@@ -169,8 +171,10 @@ pub(crate) fn main_binary(tree: &Tree, program: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn scan(tree: &Tree, main: Option<&Path>, files: &[Found]) -> Scan {
+    let programs: &[&str] = if main.is_none() { &BIN_DIRS } else { &[] };
     let dirs: BTreeSet<PathBuf> = LIB_DIRS
         .iter()
+        .chain(programs)
         .filter_map(|dir| tree.resolve(Path::new(dir)))
         .collect();
     let libraries = files
@@ -197,17 +201,13 @@ pub(crate) fn scan(tree: &Tree, main: Option<&Path>, files: &[Found]) -> Scan {
     Scan(scanned)
 }
 
-/// No verdict without an ELF main binary. A Wayland client library, a Qt Wayland plugin or Electron clears it.
+/// A Wayland client library, a Qt Wayland plugin or Electron clears it.
 pub(crate) fn rule(
     exec: &[ExecArg],
-    has_main: bool,
     scan: &Scan,
     files: &[Found],
     electron: bool,
 ) -> Option<X11Rule> {
-    if !has_main {
-        return None;
-    }
     let qt_wayland = files.iter().any(|f| {
         let name = f.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         name.starts_with("libqwayland")

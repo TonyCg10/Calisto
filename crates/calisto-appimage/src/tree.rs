@@ -60,13 +60,7 @@ pub fn inspect_tree(root: &Path) -> Result<TreeFacts, ReadError> {
         .app_image_version
         .or_else(|| version::from_metainfo(&tree, &found.file));
     Ok(TreeFacts {
-        x11: x11::rule(
-            &found.exec,
-            main.is_some(),
-            &scan,
-            &files,
-            electron.is_some(),
-        ),
+        x11: x11::rule(&found.exec, &scan, &files, electron.is_some()),
         proposals: propose::proposals(&scan, electron.as_deref()),
         entry_file: found.file,
         entry: found.facts,
