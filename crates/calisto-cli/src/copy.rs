@@ -1899,6 +1899,7 @@ pub mod profiles {
     pub const CONFIRM: &str = "¿Seguir? Escribe «s» para confirmar: ";
     pub const CANCELLED: &str = "No se ha cambiado nada.";
     pub const DRY_RUN_DONE: &str = "Prueba hecha: no se ha cambiado nada.";
+    pub const X11_UNKNOWN: &str = "calisto-session no dice si puede darle uno propio: es anterior a la versión 0.12 o aún no está listo. Reinícialo: systemctl --user restart calisto-session";
     pub const X11_SECOND_LINE: &str = "Falta «xwayland-satellite», que le daría uno propio. Instálalo y vuelve a intentarlo. Calisto no le da el X11 de tu sesión.";
 
     pub const ALREADY: &str = "Ya estaba así: no se ha cambiado nada.";
@@ -2003,11 +2004,14 @@ pub mod profiles {
         }
     }
 
-    pub fn x11_refusal(name: &str, rule: &X11Rule) -> String {
-        format!(
-            "No: {name} necesita X11 ({}).\n{X11_SECOND_LINE}",
-            x11_why(rule)
-        )
+    /// `ready` is what the service says of its own X servers; `None` when it says nothing.
+    pub fn x11_refusal(name: &str, rule: &X11Rule, ready: Option<bool>) -> String {
+        let second = if ready.is_none() {
+            X11_UNKNOWN
+        } else {
+            X11_SECOND_LINE
+        };
+        format!("No: {name} necesita X11 ({}).\n{second}", x11_why(rule))
     }
 
     pub fn x11_own(rule: &X11Rule) -> String {

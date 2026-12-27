@@ -18,6 +18,7 @@ pub const MISMATCH: &str =
 pub const NO_PROFILE: &str = "No tiene perfil de Calisto.";
 pub const INHERITED: &str = "calisto-run: no se pudo leer /proc/self/fd; no se abre nada\n";
 pub const PROXY_NOT_READY: &str = "El filtro del bus de sesión no arrancó a tiempo.";
+pub const NO_FREE_DISPLAY: &str = "No queda ningún número de pantalla libre para su servidor X11.";
 pub const X_SERVER_NOT_READY: &str = "Su servidor X11 no arrancó a tiempo.";
 pub const DOCUMENTS_DOWN: &str = "El portal de documentos no responde; sin él, la aplicación no podría abrir los archivos que elijas.";
 /// Only a profile with network asks for it.

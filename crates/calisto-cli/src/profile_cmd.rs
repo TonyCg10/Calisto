@@ -101,13 +101,13 @@ impl Env {
     }
 }
 
-/// Whether the service can give an application its own X server. An older one says nothing: no.
-pub(crate) fn gives_x11(overview: &[Value]) -> bool {
+/// Whether the service can give an application its own X server. `None`: it is older than 0.12 or not ready yet.
+pub(crate) fn x11_ready(overview: &[Value]) -> Option<bool> {
     let items: Vec<OverviewItem> = views::decode(overview);
     items
         .into_iter()
         .filter_map(|item| item.profiles.flatten())
-        .any(|profiles| profiles.x11_ready == Some(true))
+        .find_map(|profiles| profiles.x11_ready)
 }
 
 /// The local clock's offset from `date +%z` (`+0100`); UTC when it cannot be read.
@@ -506,11 +506,12 @@ impl Cmd<'_> {
             self.say(&text)?;
             return Ok(Done::Refused);
         };
-        if let Some(rule) = &candidate.x11
-            && !gives_x11(&self.fetch(calisto_proto::Area::Overview)?)
-        {
-            self.say(&words::x11_refusal(&candidate.name, rule))?;
-            return Ok(Done::Refused);
+        if let Some(rule) = &candidate.x11 {
+            let ready = x11_ready(&self.fetch(calisto_proto::Area::Overview)?);
+            if ready != Some(true) {
+                self.say(&words::x11_refusal(&candidate.name, rule, ready))?;
+                return Ok(Done::Refused);
+            }
         }
         if candidate.shell_exec {
             self.say(&words::shell_refusal(&candidate.name))?;
@@ -1082,17 +1083,26 @@ Para darle lo que necesite: calisto perfil editar mpv
         assert_eq!(fake.acts().len(), 1);
 
         fake.seen.borrow_mut().clear();
-        for missing in [Some(false), None] {
-            fake.x11_ready = missing;
+        for (ready, second) in [
+            (
+                Some(false),
+                "Falta «xwayland-satellite», que le daría uno propio. Instálalo y vuelve a intentarlo. Calisto no le da el X11 de tu sesión.",
+            ),
+            (
+                None,
+                "calisto-session no dice si puede darle uno propio: es anterior a la versión 0.12 o aún no está listo. Reinícialo: systemctl --user restart calisto-session",
+            ),
+        ] {
+            fake.x11_ready = ready;
             let (done, out) = run(&env, Some(&fake), yes(), "", |c| {
                 c.create("decent-sampler.desktop")
             });
             assert!(matches!(done, Ok(Done::Refused)));
             assert_eq!(
                 out,
-                "No: Decent Sampler necesita X11 (el programa carga libX11 y ninguna biblioteca Wayland).
-Falta «xwayland-satellite», que le daría uno propio. Instálalo y vuelve a intentarlo. Calisto no le da el X11 de tu sesión.
-"
+                format!(
+                    "No: Decent Sampler necesita X11 (el programa carga libX11 y ninguna biblioteca Wayland).\n{second}\n"
+                )
             );
         }
         assert!(fake.acts().is_empty());

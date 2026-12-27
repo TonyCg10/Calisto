@@ -362,6 +362,10 @@ fn yes_grants_nothing_and_refusals_change_nothing() {
     let (done, out) = run_with(&env, Some(&fake), None, yes, "", &command);
     assert!(matches!(done, Ok(Done::Refused)));
     assert!(out.contains("No: Krita necesita X11 ("), "{out}");
+    assert!(
+        out.contains("calisto-session no dice si puede darle uno propio"),
+        "{out}"
+    );
     assert!(fake.acts().is_empty());
     let json = Flags { json: true, ..yes };
     let (done, out) = run_with(&env, Some(&fake), None, json, "", &command);

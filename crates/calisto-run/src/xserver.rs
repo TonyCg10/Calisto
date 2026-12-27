@@ -36,7 +36,7 @@ pub fn free_display(dir: &Path, sockets: &str) -> Option<u32> {
 /// The running server of a `spec` with `x11`, once it answers; `None` without it.
 ///
 /// # Errors
-/// The server did not start, exited, or did not let a client in within [`READY`].
+/// The server did not start, exited, or did not let a client in within [`READY`], or no display number is free.
 pub fn start(
     host: &mut dyn Host,
     spec: &mut BoxSpec,
@@ -46,10 +46,15 @@ pub fn start(
         return Ok(None);
     };
     let failed = |e: io::Error| Refusal::new(copy::host_failed(&format!("X11: {e}")));
-    // `/proc/net` is this process's own network namespace: the one a box with network shares.
-    let sockets = fs::read_to_string("/proc/net/unix").unwrap_or_default();
+    // A box with network shares this process's network namespace, and its abstract sockets. Without network they
+    // are out of reach, and no other program can use up the numbers.
+    let sockets = if spec.network {
+        fs::read_to_string("/proc/net/unix").unwrap_or_default()
+    } else {
+        String::new()
+    };
     x11.display = free_display(Path::new(X11_SOCKETS), &sockets)
-        .ok_or_else(|| Refusal::new(copy::X_SERVER_NOT_READY))?;
+        .ok_or_else(|| Refusal::new(copy::NO_FREE_DISPLAY))?;
     let listener = UnixListener::bind(&x11.socket).map_err(failed)?;
     x11.listen_fd = raw(&listener);
     let socket = x11.socket.clone();

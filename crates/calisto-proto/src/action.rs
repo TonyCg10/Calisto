@@ -464,7 +464,7 @@ pub enum Reason {
     Protected,
     /// Protocol v7: a scan is already queued or running.
     Busy,
-    /// Protocol v8: the entry needs X11, so it gets no profile.
+    /// Protocol v8: the entry needs X11 and cannot have a server of its own (until v11, no entry could).
     X11Required,
     /// Protocol v8: the entry's `Exec` is a shell line.
     ShellExec,

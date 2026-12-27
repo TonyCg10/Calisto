@@ -28,8 +28,8 @@ no other application's windows. The session's X11 is never offered.
   peer, and clients of those versions refuse it on their own side.
 - `x11_required` now means that the application needs X11 and the two programs are not both installed. `profile_set`
   of `x11` to `true` is refused with it too; to `false` always works.
-- An update, a rollback and an accepted key change `x11` only when the two versions differ: the new one needs X11,
-  `true`; only the old one did, `false`. Otherwise it stays as the person left it. The change is part of the action's
+- An update, a rollback and an accepted key change `x11` when one of the two versions needs X11: the new one,
+  `true`; only the old one, `false`. Otherwise it stays as the person left it. The change is part of the action's
   effects and of its undo.
 
 ## 3. Fixtures

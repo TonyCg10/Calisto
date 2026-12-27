@@ -59,7 +59,9 @@ An application that needs X11 gets an X server of its own when
 `xwayland-satellite` is installed (`sudo pacman -S xwayland-satellite`, which
 brings Xwayland). Without it Calisto gives it no profile. Your session's X11 is
 never used. A Calisto older than 0.12 refuses the profiles with `x11 = true`,
-and no others: before you go back to one, set it to `false` or remove them.
+and no others: before you go back to one, set it to `false` or remove them. It
+cannot read the record of an installed AppImage that needs X11 either, whatever
+its profile says: remove that AppImage first.
 
 ## What it covers
 

@@ -171,8 +171,8 @@ impl Cmd<'_> {
             if self.flags.json {
                 self.print_json(&inspected)?;
             } else {
-                let x11_fits = self.x11_fits(&inspected)?;
-                self.sheet(&inspected, live, x11_fits)?;
+                let x11 = self.x11_ready(&inspected)?;
+                self.sheet(&inspected, live, x11)?;
             }
             return Ok(Done::Ok);
         }
@@ -227,24 +227,25 @@ impl Cmd<'_> {
     }
 
     /// Whether `found` can be isolated here as to X11: it does not need it, or can get a server of its own.
-    fn x11_fits(&mut self, found: &Inspected) -> Result<bool, Stop> {
+    /// `None`: the service does not say.
+    fn x11_ready(&mut self, found: &Inspected) -> Result<Option<bool>, Stop> {
         if found.x11.is_none() {
-            return Ok(true);
+            return Ok(Some(true));
         }
         let request = Request::Get {
             area: Area::Overview,
             app: None,
         };
         match (self.ask)(&request) {
-            Ok(Message::Snapshot { items, .. }) => Ok(crate::profile_cmd::gives_x11(&items)),
-            Ok(_) => Ok(false),
-            Err(e) if stopped(&e) => Ok(x11_ready(&self.here()?.tools.x11)),
+            Ok(Message::Snapshot { items, .. }) => Ok(crate::profile_cmd::x11_ready(&items)),
+            Ok(_) => Ok(None),
+            Err(e) if stopped(&e) => Ok(Some(x11_ready(&self.here()?.tools.x11))),
             Err(e) => Err(e.into()),
         }
     }
 
     /// What the file is: name, version, size, signature, where updates come from and Electron.
-    fn sheet(&mut self, found: &Inspected, live: bool, x11_fits: bool) -> Result<(), Stop> {
+    fn sheet(&mut self, found: &Inspected, live: bool, x11: Option<bool>) -> Result<(), Stop> {
         let mut lines = vec![words::sheet_header(
             &one_line(&found.display),
             found.version.as_deref(),
@@ -290,10 +291,10 @@ impl Cmd<'_> {
         );
         self.tell(&lines.join("\n"))?;
         if let Some(rule) = &found.x11 {
-            let text = if x11_fits {
+            let text = if x11 == Some(true) {
                 profiles::x11_own(rule)
             } else {
-                profiles::x11_refusal(&found.display, rule)
+                profiles::x11_refusal(&found.display, rule, x11)
             };
             self.tell(&text)?;
         }
@@ -403,11 +404,11 @@ impl Cmd<'_> {
             Ok(found) => found,
             Err(done) => return Ok(done),
         };
-        let x11_fits = self.x11_fits(&found)?;
+        let x11 = self.x11_ready(&found)?;
         if !self.flags.json {
-            self.sheet(&found, live, x11_fits)?;
+            self.sheet(&found, live, x11)?;
         }
-        if !x11_fits {
+        if x11 != Some(true) {
             if self.flags.json {
                 return self.refuse(&Outcome::of(refused_result(
                     Some(Reason::X11Required),
