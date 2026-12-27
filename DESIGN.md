@@ -33,7 +33,8 @@ unprivileged user namespaces.
   needs.
 - **Fail open.** When Calisto crashes, hangs or is removed, the network, the
   login and every application keep working as if it had never been installed.
-- **Reversible from a terminal.** Each change records its inverse first.
+- **Reversible from a terminal.** Each change records its inverse first. One exception: withdrawing handed files
+  (D61).
 - **Reuse.** Calisto composes bubblewrap, xdg-dbus-proxy, the portals,
   systemd, nftables, eBPF, ClamAV, curl, pacman and paru. It writes the glue,
   the rules and the views.
@@ -372,6 +373,13 @@ change never reaches a running instance.
 - **Files.** An argument that is an existing local file or a `file://` URI
   goes into the document portal for the profile's id and is replaced by its
   path under `$XDG_RUNTIME_DIR/doc/`. The box gets that file only.
+- **What was handed over.** The document portal keeps what a person chose in its file chooser, or opened with the
+  application, until somebody takes it back (0.11.0; `calisto perfil ver` and `perfil retirar`, protocol v10). The
+  list is read on request, in every mode: the portal announces no change. Withdrawing follows the kill switch,
+  revokes the profile's application only and reads again to say what is gone; its journal record is not undoable
+  (D61). One thread asks the portal, with a 5 s deadline per question, so a silent one holds no action lane. A file
+  the application already holds open stays readable until it closes it. Removing a profile withdraws nothing: the
+  grants show again if a profile gets the same name.
 - **X11.** Not offered. An entry that forces X11 in `Exec`, or whose binary
   links `libX11` and no Wayland or toolkit library, gets no profile; the
   verdict names the rule.
@@ -834,3 +842,4 @@ Approved by the author on 2026-12-24.
 | D58 | Squashfs reader (N1) | `backhand`, pure Rust, bundled C for xz and zstd; 25 new crates (C0) | An own reader |
 | D59 | Signatures (N2) | `gpg --show-keys` and `gpgv` as boxed children, keys pinned on first use | An OpenPGP crate |
 | D60 | Downloads (N3) | The whole file by curl; no zsync delta | Delta: a large parser surface |
+| D61 | Withdrawing handed files (0.11.0) | `handed` lists them on request; `handed_withdraw` revokes the profile's own permissions and is journalled with no inverse, an exception to «each change records its inverse first»: it only takes access away, and the person hands a file over again from the application | An undo that grants again: Calisto would give a box a file the person did not just choose. `Delete` on the portal: takes the document from every application |

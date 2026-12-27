@@ -25,7 +25,7 @@ application read, and withdraw it one by one or all at once.
 - **Removing a profile withdraws nothing**, as today: what was handed over waits, and shows again if the profile is
   created again under the same name.
 - **Read-only list works in every mode;** withdrawing follows the kill switch (`disabled`), like every action.
-- **Only the profile's own documents:** an id the application does not hold is skipped; if none is left, `unchanged`.
+- **Only the profile's own documents:** an id the application does not hold is skipped; if none is left, `already`.
 - **Refresh in Barita:** on opening the editor, after each withdrawal, and every 5 s while the editor is on screen.
 - **Two texts differ from the preview** (author to approve with this plan):
   - the first line adds files opened with the application: `Lo elegiste tú al abrir o guardar desde la app, o al abrirlo
@@ -37,7 +37,7 @@ application read, and withdraw it one by one or all at once.
 ```json
 {"version":10,"request":{"type":"handed","name":"obsidian"}}
 {"version":10,"message":{"type":"handed","items":[{"id":"xkKJ…","path":"/home/u/Notas","kind":"folder","mode":"rw","missing":false}],"more":0}}
-{"version":10,"request":{"type":"act","dry_run":false,"action":{"kind":"handed_withdraw","name":"obsidian","ids":["xkKJ…"]}}}
+{"version":10,"request":{"type":"act","dry_run":false,"actions":[{"kind":"handed_withdraw","name":"obsidian","ids":["xkKJ…"]}]}}
 ```
 
 - `kind` `file` | `folder`; `mode` `ro` | `rw`; `path` lossy UTF-8. At most 256 items sorted by path; `more` counts the rest.
@@ -76,7 +76,7 @@ the fixtures) and lands after Calisto 0.11.0 is installed.
   action lane. `actions.rs`: `HandedWithdraw` on the apply lane; read, keep the ids it holds, revoke, read again;
   one still there is `failed`. `calisto-core/src/journal.rs`: the record, never undoable.
 - Tests (fake portal): only the profile's ids are revoked and another application keeps its own; `null` takes all; a
-  foreign id is skipped, only foreign ids is `unchanged`; `dry_run` revokes nothing; a silent portal is `unavailable`
+  foreign id is skipped, only foreign ids is `already`; `dry_run` revokes nothing; a silent portal is `unavailable`
   and a profile action still runs meanwhile; a moved file is `missing`; a non-UTF-8 path and the trailing NUL; 257
   documents give 256 and `more` 1; the kill switch refuses withdrawing and still lists; `calisto undo` refuses it.
 

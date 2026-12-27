@@ -37,7 +37,8 @@ Read when the trigger applies, before acting on that matter:
   the PKGBUILD tools and the AppImage reader run as the user, isolated.
 - Nobody sources or runs a PKGBUILD outside the build sandbox, tests included.
 - Every action that changes the system records its inverse before it runs and
-  honours `dry_run`. Calisto deletes no user file; quarantine moves it.
+  honours `dry_run`. The one exception is `handed_withdraw`, which only takes
+  access away and has no inverse (DESIGN.md D61). Calisto deletes no user file; quarantine moves it.
 - The protected list in DESIGN.md is code, covered by tests. No action stops,
   disables, masks or blocks an entry of it.
 - Network rules live in the nftables table `inet calisto` and nowhere else.
