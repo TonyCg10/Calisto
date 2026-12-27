@@ -71,6 +71,21 @@ pub fn open_checked(path: &Path) -> io::Result<OwnedFd> {
     }
 }
 
+/// [`open_checked`] for the document portal, which refuses a descriptor that carries `O_NOFOLLOW` with
+/// `Invalid fd passed`. It is reopened through the descriptor, so it is the same file whatever the path
+/// names by then.
+///
+/// # Errors
+/// It is gone or now leads elsewhere.
+pub fn open_document(path: &Path) -> io::Result<OwnedFd> {
+    let checked = open_checked(path)?;
+    Ok(open(
+        format!("/proc/self/fd/{}", checked.as_raw_fd()),
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?)
+}
+
 /// Creates `bwrapinfo.json` (0600) for `--info-fd`, in the directory the launch made for it.
 ///
 /// # Errors
@@ -129,6 +144,27 @@ mod tests {
         fs::remove_dir(root.join("a")).unwrap();
         std::os::unix::fs::symlink(root.join("secret"), root.join("a")).unwrap();
         assert!(open_granted(&granted).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_document_carries_no_nofollow_and_stays_the_file_checked() {
+        let root = std::env::temp_dir().join(format!("calisto-run-doc-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let file = root.join("photo.jpg");
+        fs::write(&file, b"x").unwrap();
+        let fd = open_document(&file).unwrap();
+        let flags = rustix::fs::fcntl_getfl(&fd).unwrap();
+        assert!(flags.contains(OFlags::PATH));
+        assert!(!flags.contains(OFlags::NOFOLLOW), "{flags:?}");
+        let at = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).unwrap();
+        assert_eq!(at, file);
+        // A link in its place is still refused.
+        fs::write(root.join("secret"), b"y").unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(root.join("secret"), &file).unwrap();
+        assert!(open_document(&file).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

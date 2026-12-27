@@ -201,7 +201,7 @@ impl Host for RealHost {
     fn add_documents(&mut self, app_id: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {
         let fds = files
             .iter()
-            .map(|f| info::open_checked(f).map_err(|e| format!("{}: {e}", f.display())))
+            .map(|f| info::open_document(f).map_err(|e| format!("{}: {e}", f.display())))
             .collect::<Result<Vec<_>, _>>()?;
         let handles: Vec<Fd<'_>> = fds.iter().map(|fd| Fd::from(fd.as_fd())).collect();
         // Flags: 1 reuse an existing document for the same file.

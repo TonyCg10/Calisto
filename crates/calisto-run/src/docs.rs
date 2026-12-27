@@ -116,8 +116,13 @@ pub fn forward(
     let ids = if files.is_empty() {
         Vec::new()
     } else {
-        host.add_documents(&spec.id, &files)
-            .map_err(|_| refused())?
+        match host.add_documents(&spec.id, &files) {
+            Ok(ids) => ids,
+            Err(why) => {
+                host.say(&format!("calisto-run: AddFull: {why}\n"));
+                return Err(refused());
+            }
+        }
     };
     if ids.len() != files.len() || ids.iter().any(|id| !is_doc_id(id)) {
         return Err(refused());
