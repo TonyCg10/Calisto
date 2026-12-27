@@ -677,8 +677,9 @@ profiles included, until it is removed; the messages say so. It says what it did
 what it did not, and exits with 1 when a half is missing. Before stopping `calistod`, panic
 writes `/etc/calisto/panic-left-off` if it was not running (a panic already in force keeps what the first
 one found; a stale mark goes when `calistod` runs). `--off` is the mirror: it removes the
-flag, then removes `/etc/calisto/disabled` and that file and starts `calistod` again unless panic found
-it stopped, asking for the password the same way; a cancelled password leaves the applications back
+flag, then removes `/etc/calisto/disabled` and that file and restarts `calistod` (it reads the switch only
+as it starts, and a reboot during the panic brings it up idle) unless panic found it stopped and it still is,
+asking for the password the same way; a cancelled password leaves the applications back
 and says the two commands left. `--off --dry-run` shows it. `calisto-run` reads the flag and nothing else, so
 panic and undo work with the services stopped. The manual equivalents (`nft
 delete table inet calisto` is refused while its owner lives):
