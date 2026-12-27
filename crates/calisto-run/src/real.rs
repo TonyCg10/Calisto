@@ -113,6 +113,8 @@ pub fn run_env_from_process() -> Option<RunEnv> {
         profile: env,
         bwrap: PathBuf::from(calisto_core::profile::boxspec::BWRAP),
         proxy: PathBuf::from(calisto_core::profile::boxspec::XDG_DBUS_PROXY),
+        satellite: PathBuf::from(calisto_core::profile::boxspec::XWAYLAND_SATELLITE),
+        xwayland: PathBuf::from(calisto_core::profile::boxspec::XWAYLAND),
     })
 }
 

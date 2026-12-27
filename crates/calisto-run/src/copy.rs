@@ -18,6 +18,7 @@ pub const MISMATCH: &str =
 pub const NO_PROFILE: &str = "No tiene perfil de Calisto.";
 pub const INHERITED: &str = "calisto-run: no se pudo leer /proc/self/fd; no se abre nada\n";
 pub const PROXY_NOT_READY: &str = "El filtro del bus de sesión no arrancó a tiempo.";
+pub const X_SERVER_NOT_READY: &str = "Su servidor X11 no arrancó a tiempo.";
 pub const DOCUMENTS_DOWN: &str = "El portal de documentos no responde; sin él, la aplicación no podría abrir los archivos que elijas.";
 /// Only a profile with network asks for it.
 pub const NO_LANDLOCK: &str = "Con red, este sistema no puede impedirle ver las ventanas X11: hace falta Linux 6.12 o posterior con Landlock. Quítale la red en su perfil para abrirla aislada.";

@@ -30,6 +30,16 @@ const HIDDEN: [&str; 7] = [
     "zwlr_layer_shell_v1",
 ];
 
+/// Lets every X client in and says nothing more.
+const X_STAND_IN: &str = "
+import socket, sys
+s = socket.socket(fileno=int(sys.argv[1]))
+while True:
+    c, _ = s.accept()
+    c.recv(12)
+    c.send(b'\\x01')
+";
+
 fn wayland_test() -> bool {
     std::env::var_os("CALISTO_WAYLAND_TEST").is_some_and(|v| v == "1")
 }
@@ -109,6 +119,14 @@ impl Host for Exit {
         keep: &[BorrowedFd<'_>],
         reach: Reach,
     ) -> io::Result<Child> {
+        // No compositor to serve the real one: a stand-in in the same box, on the same descriptor.
+        if let Some(at) = argv.iter().position(|w| w == "/usr/bin/xwayland-satellite") {
+            let fd = argv.last().cloned().unwrap_or_default();
+            let mut argv = argv[..at].to_vec();
+            argv.extend(["/usr/bin/python3", "-c", X_STAND_IN].map(OsString::from));
+            argv.push(fd);
+            return self.real.spawn(&argv, keep, reach);
+        }
         self.real.spawn(argv, keep, reach)
     }
     fn notify(&mut self, _: &str, body: &str, _: &str) -> Choice {
@@ -183,6 +201,8 @@ fn setup(tag: &str, network: bool) -> Setup {
         profile: env,
         bwrap: PathBuf::from("/usr/bin/bwrap"),
         proxy: PathBuf::from("/usr/bin/xdg-dbus-proxy"),
+        satellite: PathBuf::from("/usr/bin/true"),
+        xwayland: PathBuf::from("/usr/bin/true"),
     };
     Setup {
         _alone: alone,
@@ -302,6 +322,29 @@ fn with_network_the_hosts_abstract_sockets_stay_out_of_reach() {
     );
     // Only the box is confined: an unprofiled launch after it must not be.
     UnixStream::connect_addr(&address).unwrap();
+}
+
+/// With network, where the host's abstract sockets are in reach but for Landlock.
+#[test]
+fn an_x11_box_reaches_its_own_server_only() {
+    if !ready() || !Path::new("/usr/bin/python3").is_file() {
+        return;
+    }
+    let mut s = setup("x11", true);
+    let file = s.host.env().profiles_dir().join("probe.toml");
+    let mut profile = calisto_core::profile::load(&file).unwrap();
+    profile.values.x11 = true;
+    fs::write(&file, render(&profile)).unwrap();
+    let report = probe(&mut s, &["x11"]);
+    let display = report.split_whitespace().last().unwrap().to_owned();
+    assert_eq!(
+        report,
+        format!("x11 own answered\nx11 host refused\nwayland none\nx11 sockets {display}")
+    );
+    let name = format!("/tmp/.X11-unix/{display}");
+    let address = SocketAddr::from_abstract_name(&name).unwrap();
+    // The number was free on this host.
+    UnixStream::connect_addr(&address).unwrap_err();
 }
 
 #[test]

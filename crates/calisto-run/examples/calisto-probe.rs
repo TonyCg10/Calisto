@@ -1,6 +1,6 @@
 //! Test fixture for `calisto-run`'s exit tests: runs inside a real box and reports what it can reach.
 //! `ls DIR…` lists and reads, `tcp ADDR…` connects, `userns` tries a user namespace, `abstract NAME…` connects to
-//! abstract sockets, `fds` lists open descriptors, `wayland` lists globals.
+//! abstract sockets, `fds` lists open descriptors, `x11` tries its X server and the host's, `wayland` lists globals.
 //! Lines go to `$HOME/report.txt` (the profile's own home), which the test reads from outside.
 
 use std::fs::{self, OpenOptions};
@@ -18,6 +18,39 @@ fn main() {
     if let Some(Ok(mut file)) = path.map(|p| OpenOptions::new().create(true).append(true).open(p)) {
         let _ = file.write_all(lines.join("\n").as_bytes());
     }
+}
+
+/// Its own server, the host's by abstract name, the Wayland socket, and the names of the X sockets in sight.
+fn x11() -> Vec<String> {
+    let dir = "/tmp/.X11-unix";
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    let own = format!("{dir}/{}", display.replace(':', "X"));
+    let mut byte = [0u8; 1];
+    let answered = UnixStream::connect(&own).is_ok_and(|mut s| {
+        s.write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            .is_ok()
+            && s.read_exact(&mut byte).is_ok()
+    });
+    let host = (0..4).any(|n| {
+        UnixAddr::from_abstract_name(format!("{dir}/X{n}"))
+            .and_then(|a| UnixStream::connect_addr(&a))
+            .is_ok()
+    });
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::path::Path::new(&runtime).join("wayland-0").exists();
+    let names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    vec![
+        format!("x11 own {}", if answered { "answered" } else { "refused" }),
+        format!("x11 host {}", if host { "connected" } else { "refused" }),
+        format!("wayland {}", if wayland { "seen" } else { "none" }),
+        format!("x11 sockets {}", names.join(" ")),
+    ]
 }
 
 // one arm per probe mode
@@ -102,6 +135,7 @@ fn report() -> Vec<String> {
                 });
             }
         }
+        "x11" => out.extend(x11()),
         "fds" => {
             // The listing's own descriptor is one of these and is not reported.
             for entry in fs::read_dir("/proc/self/fd")

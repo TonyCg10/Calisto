@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod real;
 pub mod scope;
 pub mod secctx;
+pub mod xserver;
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -120,6 +121,9 @@ pub struct RunEnv {
     /// The `bwrap` and `xdg-dbus-proxy` programs; their absence refuses the launch.
     pub bwrap: PathBuf,
     pub proxy: PathBuf,
+    /// The two programs of a profile's own X server; only a profile with `x11` needs them.
+    pub satellite: PathBuf,
+    pub xwayland: PathBuf,
 }
 
 impl RunEnv {

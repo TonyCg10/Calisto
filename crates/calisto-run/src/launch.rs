@@ -1,5 +1,5 @@
-//! One launch (spec 5): panic flag, profile, scope, Wayland context, proxy, file arguments, bwrap, wait,
-//! cleanup; any refusal becomes the notice and, on «Abrir sin perfil esta vez», one unprofiled exec.
+//! One launch (spec 5): panic flag, profile, scope, Wayland context, proxy, X server, file arguments, bwrap,
+//! wait, cleanup; any refusal becomes the notice and, on «Abrir sin perfil esta vez», one unprofiled exec.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -16,7 +16,7 @@ use calisto_proto::is_valid_profile_name;
 
 use crate::cleanup::Cleanup;
 use crate::proxy::raw;
-use crate::{Choice, Host, Reach, Refusal, RunEnv, copy, docs, info, proxy, scope};
+use crate::{Choice, Host, Reach, Refusal, RunEnv, copy, docs, info, proxy, scope, xserver};
 
 /// How a Chromium that cannot build its sandbox ends: `SIGILL`, `SIGTRAP` or `SIGABRT`, as bwrap reports it.
 const ABORTED: [i32; 3] = [132, 133, 134];
@@ -302,6 +302,10 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     require_program(&profile, &env.profile.home, &resolved)?;
     require(&env.bwrap, "bubblewrap")?;
     require(&env.proxy, "xdg-dbus-proxy")?;
+    if profile.values.x11 {
+        require(&env.satellite, "xwayland-satellite")?;
+        require(&env.xwayland, "Xwayland")?;
+    }
 
     let instance = instance_id().map_err(|e| Refusal::new(copy::host_failed(&e.to_string())))?;
     let mut spec = box_spec(&profile, &resolved, &env.profile, &instance);
@@ -314,10 +318,14 @@ fn launch(args: &Args, host: &mut dyn Host) -> Result<i32, Refusal> {
     }
     mkdir_private(&spec.proxy_dir)?;
     mkdir_private(&spec.home_host)?;
+    if let Some(dir) = spec.x11.as_ref().and_then(|x| x.socket.parent()) {
+        mkdir_private(dir)?;
+    }
 
     cleanup.context =
         Some(host.security_context(&spec.wayland_socket, &spec.id, &spec.instance)?);
     cleanup.proxy = Some(proxy::start(host, &mut spec, &env.bwrap)?);
+    cleanup.x_server = xserver::start(host, &mut spec, &env.bwrap)?;
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| env.profile.home.clone());
     let (box_args, forwarded) = docs::forward(host, files, &cwd, &spec)?;

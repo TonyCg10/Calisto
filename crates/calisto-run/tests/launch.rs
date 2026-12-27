@@ -3,15 +3,18 @@
 use std::any::Any;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use calisto_core::profile::{Env, Offered, default_profile, render};
 use calisto_run::{Choice, Host, Outcome, Reach, Refusal, RunEnv, run};
+
+const SATELLITE: &str = "/usr/bin/xwayland-satellite";
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -22,6 +25,14 @@ enum BoxRun {
     Runs(i32, u64),
     /// Writes its info and exits 1 without an `exit-code`, as bwrap does when a mount fails.
     Fails,
+}
+
+/// What the fake X server does with its first client.
+#[derive(Clone, Copy, PartialEq)]
+enum XRun {
+    Answers,
+    Silent,
+    Dies,
 }
 
 struct Fake {
@@ -43,6 +54,9 @@ struct Fake {
     /// Runtime directories that existed when the box was spawned.
     seen: Vec<PathBuf>,
     proxies: Vec<u32>,
+    x: XRun,
+    /// Pid, socket and display of each X server started.
+    x_servers: Vec<(u32, PathBuf, String)>,
 }
 
 fn temp() -> PathBuf {
@@ -71,6 +85,8 @@ impl Fake {
                 profile,
                 bwrap: PathBuf::from("/usr/bin/true"),
                 proxy: PathBuf::from("/usr/bin/true"),
+                satellite: PathBuf::from("/usr/bin/true"),
+                xwayland: PathBuf::from("/usr/bin/true"),
             },
             run: BoxRun::Runs(0, 0),
             choice: Choice::Dismissed,
@@ -85,6 +101,8 @@ impl Fake {
             documents: Vec::new(),
             seen: Vec::new(),
             proxies: Vec::new(),
+            x: XRun::Answers,
+            x_servers: Vec::new(),
         }
     }
 
@@ -100,6 +118,13 @@ impl Fake {
         self.write_profile("mpv", &render(&profile));
     }
 
+    fn with_x11(&self) {
+        let exec = vec!["/usr/bin/env".to_owned(), "--".to_owned()];
+        let mut profile = default_profile("mpv.desktop", "mpv", exec, &Offered::default());
+        profile.values.x11 = true;
+        self.write_profile("mpv", &render(&profile));
+    }
+
     fn runtime(&self) -> &Path {
         &self.env.profile.runtime_dir
     }
@@ -107,7 +132,10 @@ impl Fake {
     fn bwrap_argv(&self) -> &[OsString] {
         self.spawned
             .iter()
-            .find(|a| !a.iter().any(|w| w == "/usr/bin/xdg-dbus-proxy"))
+            .find(|a| {
+                !a.iter()
+                    .any(|w| w == "/usr/bin/xdg-dbus-proxy" || w == SATELLITE)
+            })
             .expect("bwrap spawned")
     }
 }
@@ -175,6 +203,28 @@ impl Host for Fake {
             std::mem::forget(listener);
             let child = Command::new("sleep").arg("30").spawn()?;
             self.proxies.push(child.id());
+            return Ok(child);
+        }
+        if let Some(at) = argv.iter().position(|w| w == SATELLITE) {
+            if self.x == XRun::Dies {
+                return Command::new("false").spawn();
+            }
+            let listener = UnixListener::from(keep[0].try_clone_to_owned()?);
+            let path = listener.local_addr()?.as_pathname().unwrap().to_owned();
+            let answers = self.x == XRun::Answers;
+            std::thread::spawn(move || {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut setup = [0u8; 12];
+                client.read_exact(&mut setup).unwrap();
+                assert_eq!(setup[..4], [b'l', 0, 11, 0]);
+                if answers {
+                    client.write_all(&[1]).unwrap();
+                }
+                let _ = client.read(&mut setup);
+            });
+            let child = Command::new("sleep").arg("30").process_group(0).spawn()?;
+            let display = argv[at + 1].to_string_lossy().into_owned();
+            self.x_servers.push((child.id(), path, display));
             return Ok(child);
         }
         for dir in fs::read_dir(self.runtime().join("calisto"))?.flatten() {
@@ -761,4 +811,73 @@ fn an_appimage_that_exits_at_once_says_so() {
         }
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn an_x11_profile_starts_its_server_before_the_box() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.with_x11();
+    let argv = os(&["mpv", "--", "/usr/bin/env", "--"]);
+    assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
+    assert_eq!(fake.spawned.len(), 3);
+    assert!(fake.spawned[1].iter().any(|w| w == SATELLITE));
+    let (pid, socket, display) = fake.x_servers[0].clone();
+    let line = fake.bwrap_argv().to_vec();
+    let has = |words: &[&str]| line.windows(words.len()).any(|w| w == os(words));
+    let inside = format!("/tmp/.X11-unix/X{}", &display[1..]);
+    assert!(has(&["--ro-bind", socket.to_str().unwrap(), &inside]));
+    assert!(has(&["--setenv", "DISPLAY", &display]));
+    assert!(!line.iter().any(|w| w == "WAYLAND_DISPLAY"));
+    // It ends with the box, and nothing of it stays.
+    assert!(!alive(pid) && !socket.exists() && !fake.seen[0].exists());
+
+    // Again: a socket and a server of its own.
+    assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
+    assert_ne!(fake.x_servers[1].1, socket);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn without_the_bridge_nothing_is_created() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.with_x11();
+    fake.env.satellite = root.join("missing");
+    let argv = os(&["mpv", "--", "/usr/bin/env", "--"]);
+    assert_eq!(run(&argv, &mut fake), Outcome::Refused);
+    assert!(
+        fake.notices[0]
+            .1
+            .starts_with("No se encontró xwayland-satellite")
+    );
+    assert!(fake.spawned.is_empty() && !fake.runtime().join("calisto").exists());
+    // Nobody else needs it.
+    fake.mpv();
+    assert_eq!(run(&argv, &mut fake), Outcome::Exited(0));
+    assert!(fake.x_servers.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_x_server_that_never_answers_or_dies_is_a_refusal() {
+    let root = temp();
+    let mut fake = Fake::new(&root);
+    fake.with_x11();
+    let argv = os(&["mpv", "--", "/usr/bin/env", "--"]);
+    for (x, least, most) in [(XRun::Dies, 0, 2), (XRun::Silent, 4, 9)] {
+        fake.x = x;
+        let begun = std::time::Instant::now();
+        assert_eq!(run(&argv, &mut fake), Outcome::Refused);
+        let took = begun.elapsed().as_secs();
+        assert!((least..=most).contains(&took), "{took}");
+        assert_eq!(
+            fake.notices.last().unwrap().1,
+            "Su servidor X11 no arrancó a tiempo."
+        );
+    }
+    // The box never started, and neither helper stays.
+    assert!(fake.seen.is_empty() && fake.scopes.is_empty());
+    assert!(!alive(fake.x_servers[0].0) && fake.proxies.iter().all(|p| !alive(*p)));
+    fs::remove_dir_all(root).unwrap();
 }
