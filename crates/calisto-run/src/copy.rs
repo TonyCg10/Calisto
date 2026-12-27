@@ -95,7 +95,8 @@ pub fn host_failed(detail: &str) -> String {
 /// The terminal lines of a refusal, with the command that opens it unprofiled once.
 #[must_use]
 pub fn terminal_refusal(name: &str, reason: &str, command: &str) -> String {
-    let mut reason = reason.trim_end_matches('.').to_owned();
+    let mut reason = plain(reason.trim_end_matches('.'));
+    let command = plain(command);
     if let Some(first) = reason.chars().next() {
         let lower: String = first.to_lowercase().collect();
         reason.replace_range(..first.len_utf8(), &lower);
@@ -105,11 +106,30 @@ pub fn terminal_refusal(name: &str, reason: &str, command: &str) -> String {
     )
 }
 
+/// `text` for a terminal: a file's name may carry escape sequences or line breaks.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 pub const USAGE: &str = "uso: calisto-run [--sin-perfil] <perfil> -- <orden> [argumentos…]\n";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_name_cannot_drive_the_terminal() {
+        let text = terminal_refusal(
+            "mpv",
+            &document_refused("/a\u{1b}[2J\nb"),
+            "/usr/bin/mpv /a\u{9b}2J",
+        );
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
+        assert_eq!(text.lines().count(), 3);
+    }
 
     #[test]
     fn terminal_refusal_lowers_the_reason() {

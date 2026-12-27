@@ -201,7 +201,7 @@ impl Host for RealHost {
     fn add_documents(&mut self, app_id: &str, files: &[PathBuf]) -> Result<Vec<String>, String> {
         let fds = files
             .iter()
-            .map(|f| info::open_document(f).map_err(|e| format!("{}: {e}", f.display())))
+            .map(|f| info::open_document(f).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let handles: Vec<Fd<'_>> = fds.iter().map(|fd| Fd::from(fd.as_fd())).collect();
         // Flags: 1 reuse an existing document for the same file.
@@ -214,7 +214,7 @@ impl Host for RealHost {
                 "AddFull",
                 &(handles, 1u32, app_id, vec!["read", "write"]),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("AddFull: {e}"))?;
         let (ids, _): (Vec<String>, HashMap<String, OwnedValue>) =
             reply.body().deserialize().map_err(|e| e.to_string())?;
         Ok(ids)

@@ -119,7 +119,7 @@ pub fn forward(
         match host.add_documents(&spec.id, &files) {
             Ok(ids) => ids,
             Err(why) => {
-                host.say(&format!("calisto-run: AddFull: {why}\n"));
+                host.say(&format!("calisto-run: {}\n", copy::plain(&why)));
                 return Err(refused());
             }
         }
