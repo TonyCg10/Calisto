@@ -52,6 +52,8 @@ pub(crate) struct ProfileEnv {
     /// Flatpak installations, for the ids a profile may not take.
     pub(crate) installations: Vec<PathBuf>,
     pub(crate) offered: Offered,
+    /// What a profile's own X server needs.
+    pub(crate) x11_programs: [PathBuf; 2],
 }
 
 fn absolute(name: &str) -> Option<PathBuf> {
@@ -88,6 +90,7 @@ impl ProfileEnv {
             search_path: std::env::var("PATH").unwrap_or_default(),
             installations: crate::sources::flatpak::Layout::discover().installations,
             offered: Offered::default(),
+            x11_programs: calisto_core::profile::boxspec::x11_programs(),
         })
     }
 

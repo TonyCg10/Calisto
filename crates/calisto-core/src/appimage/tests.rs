@@ -133,6 +133,7 @@ impl Fixture {
             signature,
             key,
             electron: true,
+            x11: false,
             program: "AppRun".into(),
             args: vec!["--no-sandbox".into(), "--x".into()],
             update_line: Some("zsync|https://example.org/x.zsync".into()),
@@ -192,7 +193,12 @@ impl Fixture {
     }
 
     fn update(&self, content: &str) -> ActionResult {
-        let image = self.image(content, SigFacts::Unsigned);
+        self.update_x11(content, false)
+    }
+
+    fn update_x11(&self, content: &str, x11: bool) -> ActionResult {
+        let mut image = self.image(content, SigFacts::Unsigned);
+        image.x11 = x11;
         let plan = update(&self.ctx(), &self.installed(), &image).expect("plan");
         self.commit(&plan, Action::AppimageUpdate { name: NAME.into() })
     }
@@ -664,4 +670,56 @@ fn a_kept_home_answers_to_the_kept_pin() {
         },
     );
     assert!(!app.key_json().exists() && f.installed().pin.is_none());
+}
+
+#[test]
+fn x11_follows_the_version_and_otherwise_the_person() {
+    let f = Fixture::new("x11");
+    f.install("1.0", SigFacts::Unsigned);
+    let path = f.places.profile(NAME);
+    let text = || std::fs::read_to_string(&path).expect("profile");
+    let on = || parse(&text()).expect("profile").values.x11;
+    let by_hand = |value| {
+        let mut profile = parse(&text()).expect("profile");
+        profile.values.x11 = value;
+        std::fs::write(&path, render(&profile)).expect("write");
+    };
+    // A Calisto before 0.12 still reads both files.
+    assert!(!on() && !f.installed().state_text.contains("x11"));
+
+    let before = text();
+    let needs = f.update_x11("2.0", true);
+    assert!(on() && f.installed().state.x11);
+    assert_eq!(f.undo(&needs).status, ResultStatus::Applied);
+    assert_eq!(text(), before);
+    assert!(!f.installed().state.x11);
+
+    // Back to one that does not need it, as an update or as a rollback.
+    f.update_x11("2.1", true);
+    let image = Fixture::facts(
+        f.installed().links.previous.expect("previous"),
+        "1.0",
+        SigFacts::Unsigned,
+    );
+    let plan = rollback(&f.ctx(), &f.installed(), &image).expect("plan");
+    f.commit(&plan, Action::AppimageRollback { name: NAME.into() });
+    assert!(!on());
+    let previous = f.installed().links.previous.expect("previous");
+    let mut image = Fixture::facts(previous, "2.1", SigFacts::Unsigned);
+    image.x11 = true;
+    let plan = rollback(&f.ctx(), &f.installed(), &image).expect("plan");
+    f.commit(&plan, Action::AppimageRollback { name: NAME.into() });
+    assert!(on());
+    f.update("3.0");
+    assert!(!on());
+
+    // Neither version needs it: what the person chose stays.
+    by_hand(true);
+    f.update("4.0");
+    assert!(on());
+    // Turned off by hand, and the next one needs it all the same.
+    f.update_x11("5.0", true);
+    by_hand(false);
+    f.update_x11("6.0", true);
+    assert!(on());
 }

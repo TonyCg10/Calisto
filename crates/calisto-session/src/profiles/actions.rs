@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use calisto_core::profile::boxspec::x11_ready;
 use calisto_core::profile::{
     self, EntryError, ExecError, Profile, ProfileError, Why, default_profile, hider, menu_entry,
     parse_exec, render, validate_with, verdict_of_binary,
@@ -81,6 +82,11 @@ impl ProfilePlanner for SessionPlanner<'_> {
         match action {
             Action::ProfileCreate { entry } => create(env, entry, files),
             Action::ProfileRemove { name } => remove(env, name, files),
+            Action::ProfileSet {
+                key: ProfileKey::X11,
+                value: true,
+                ..
+            } if !x11_ready(&env.x11_programs) => Err(refused(Reason::X11Required)),
             Action::ProfileSet { name, key, value } => edit(env, name, files, |p| {
                 let slot = match key {
                     ProfileKey::Network => &mut p.values.network,
@@ -140,12 +146,14 @@ fn create(env: &ProfileEnv, entry: &str, files: &mut Overlay) -> Result<(), Plan
     if !profile::exec::fields_are_last(&args) {
         return Err(refused(Reason::InvalidTarget));
     }
-    if verdict_of_binary(&args, &env.search_path).is_some() {
+    let x11 = verdict_of_binary(&args, &env.search_path).is_some();
+    if x11 && !x11_ready(&env.x11_programs) {
         return Err(refused(Reason::X11Required));
     }
     let exec = exec_words(&args, &env.search_path);
     let mut profile = default_profile(entry, &name, exec, &env.offered);
     entry.clone_into(&mut profile.entry);
+    profile.values.x11 = x11;
     let core_env = env.core_env();
     validate_with(&profile, &core_env, &env.offered).map_err(|e| refused(reason_of(&e)))?;
 
@@ -388,6 +396,7 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
                 search_path: root.join("bin").to_string_lossy().into_owned(),
                 installations: Vec::new(),
                 offered: Offered::default(),
+                x11_programs: [root.join("satellite"), root.join("xwayland")],
                 home,
             };
             for dir in [
@@ -414,6 +423,13 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
             let path = self.tmp.path().join("bin").join(name);
             std::fs::write(&path, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// Both programs of a profile's own X server.
+        fn bridge(&self) {
+            for program in &self.env.x11_programs {
+                std::fs::write(program, "").unwrap();
+            }
         }
 
         fn with_mpv() -> Fx {
@@ -633,7 +649,7 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
     }
 
     #[test]
-    fn an_x11_entry_and_a_shell_line_get_no_profile() {
+    fn an_x11_entry_without_the_bridge_and_a_shell_line_get_no_profile() {
         let fx = Fx::new();
         fx.system(
             "audacity.desktop",
@@ -664,6 +680,65 @@ Exec=mpv --player-operation-mode=pseudo-gui -- %U\nMimeType=video/mp4;\n";
         let by_key: BTreeMap<_, _> = items.iter().map(|i| (i.key.as_str(), i)).collect();
         assert!(by_key["audacity.desktop"].x11.is_some());
         assert!(by_key["scrcpy.desktop"].shell_exec);
+    }
+
+    fn with_audacity() -> Fx {
+        let fx = Fx::new();
+        fx.system(
+            "audacity.desktop",
+            "[Desktop Entry]\nType=Application\nName=Audacity\nExec=env GDK_BACKEND=x11 audacity %F\n",
+        );
+        fx.bin("audacity");
+        fx.bridge();
+        fx
+    }
+
+    #[test]
+    fn an_x11_entry_gets_its_own_server() {
+        let fx = with_audacity();
+        let made = fx.run(
+            &[Action::ProfileCreate {
+                entry: "audacity.desktop".to_owned(),
+            }],
+            false,
+        );
+        assert_eq!(made.status, ResultStatus::Applied, "{made:?}");
+        let text = std::fs::read_to_string(fx.env.profile_path("audacity")).unwrap();
+        assert!(text.contains("\nx11 = true\n"), "{text}");
+        let item = &collect(&fx.env, &BTreeMap::new()).unwrap()[0];
+        assert!(item.values.x11 && item.error.is_none());
+        fx.undo(&made.undo_id.unwrap());
+        assert!(!fx.env.profile_path("audacity").exists());
+    }
+
+    #[test]
+    fn x11_goes_off_always_and_on_only_with_the_bridge() {
+        let fx = with_audacity();
+        fx.run(
+            &[Action::ProfileCreate {
+                entry: "audacity.desktop".to_owned(),
+            }],
+            false,
+        );
+        let path = fx.env.profile_path("audacity");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let set = |value| {
+            fx.run(
+                &[Action::ProfileSet {
+                    name: "audacity".to_owned(),
+                    key: ProfileKey::X11,
+                    value,
+                }],
+                false,
+            )
+        };
+        std::fs::remove_file(&fx.env.x11_programs[1]).unwrap();
+        assert_eq!(set(false).status, ResultStatus::Applied);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("x11"));
+        assert_eq!(set(true).reason, Some(Reason::X11Required));
+        fx.bridge();
+        assert_eq!(set(true).status, ResultStatus::Applied);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]

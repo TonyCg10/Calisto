@@ -13,12 +13,16 @@ pub const XDG_DBUS_PROXY: &str = "/usr/bin/xdg-dbus-proxy";
 /// The X server of a profile with `x11`: a bridge to Wayland and the server it starts (optional packages).
 pub const XWAYLAND_SATELLITE: &str = "/usr/bin/xwayland-satellite";
 pub const XWAYLAND: &str = "/usr/bin/Xwayland";
-/// Both programs of a profile's own X server are installed.
+/// The programs a profile's own X server needs, where the launcher looks for them.
 #[must_use]
-pub fn x11_ready() -> bool {
-    [XWAYLAND_SATELLITE, XWAYLAND]
-        .iter()
-        .all(|program| Path::new(program).is_file())
+pub fn x11_programs() -> [PathBuf; 2] {
+    [XWAYLAND_SATELLITE.into(), XWAYLAND.into()]
+}
+
+/// Both are installed.
+#[must_use]
+pub fn x11_ready(programs: &[PathBuf; 2]) -> bool {
+    programs.iter().all(|program| program.is_file())
 }
 
 /// Where X clients look for a display's socket.

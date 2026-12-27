@@ -162,6 +162,8 @@ struct Fixture<'a> {
     key: Option<&'a Key>,
     /// The content of one more file of the tree; the fake antivirus detects one that starts with `virus`.
     data: &'a str,
+    /// Its program is a binary that links X11 and no Wayland library.
+    x11: bool,
 }
 
 impl Default for Fixture<'_> {
@@ -172,6 +174,7 @@ impl Default for Fixture<'_> {
             update: "",
             key: None,
             data: "data",
+            x11: false,
         }
     }
 }
@@ -183,9 +186,14 @@ impl Fixture<'_> {
              X-AppImage-Version={}\nCategories=Utility;\n",
             self.version
         );
+        let program: &[u8] = if self.x11 {
+            b"\x7fELF\0\0\0\0libX11.so.6\0"
+        } else {
+            b"#!/bin/sh\n"
+        };
         let mut spec = FixtureSpec {
             nodes: vec![
-                Node::file("AppRun", b"#!/bin/sh\n", 0o755),
+                Node::file("AppRun", program, 0o755),
                 Node::file(self.entry, entry.as_bytes(), 0o644),
                 Node::file("app.png", b"\x89PNG\r\n\x1a\n\0\0\0\0", 0o644),
                 Node::file("data", self.data.as_bytes(), 0o644),
@@ -421,6 +429,7 @@ fn rig() -> Option<Rig> {
             units: false,
             cacert: None,
             github_api: "https://127.0.0.1:1".to_owned(),
+            x11: [tmp.path().join("satellite"), tmp.path().join("xwayland")],
         },
         updates: true,
         places,
@@ -692,6 +701,32 @@ fn install_journals_and_undoes() {
     assert_eq!(undone.status, ResultStatus::Applied, "{undone:?}");
     assert!(!rig.profile().exists());
     assert!(!app.state_json().exists() && app.links().expect("links").current.is_none());
+}
+
+#[test]
+fn an_x11_image_needs_the_bridge_and_gets_its_own_server() {
+    let Some(rig) = rig() else { return };
+    let image = Fixture {
+        x11: true,
+        ..Fixture::default()
+    };
+    let action = rig.install_action(&image.bytes());
+    let hub = hub(&rig, None);
+    for dry_run in [true, false] {
+        let answer = hub.act(&action, dry_run);
+        assert_eq!(answer.reason, Some(Reason::X11Required), "{answer:?}");
+    }
+    assert!(rig.run(&action).is_err() && !rig.profile().exists());
+
+    for program in &rig.env.tools.x11 {
+        fs::write(program, "").expect("bridge");
+    }
+    assert_eq!(hub.act(&action, true).status, ResultStatus::Applied);
+    assert_eq!(hub.act(&action, false).status, ResultStatus::Accepted);
+    finish(&hub);
+    assert!(rig.state().x11);
+    let text = fs::read_to_string(rig.profile()).expect("profile");
+    assert!(text.contains("\nx11 = true\n"), "{text}");
 }
 
 #[test]
@@ -1343,6 +1378,7 @@ fn profile_remove_refuses_an_appimage_profile() {
         search_path: String::new(),
         installations: Vec::new(),
         offered: Offered::default(),
+        x11_programs: rig.env.tools.x11.clone(),
     };
     let portal = Arc::new(crate::actions::DbusPortalStore::default());
     let backend = ActionsBackend::new(rig.env.roots.clone(), portal, rig.env.kill_switch.clone())

@@ -387,6 +387,9 @@ pub struct State {
     /// `.upd_info`, as the current image carries it.
     pub update_line: Option<String>,
     pub electron: bool,
+    /// The current image needs X11. Absent when it does not: a Calisto before 0.12 refuses the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub x11: bool,
     pub proposals: Vec<Proposal>,
     pub last_check: Option<Check>,
     pub last_scan: Scan,

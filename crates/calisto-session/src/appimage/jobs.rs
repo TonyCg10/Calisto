@@ -296,7 +296,7 @@ fn prepare(
     run.check_cancel()?;
     run.phase(JobPhase::Extract, 0, None);
     let extracted = extract(env, &version_dir, &run.cancel)?;
-    if extracted.tree.x11.is_some() {
+    if extracted.tree.x11.is_some() && !env.takes_x11() {
         return Err(Failure::new(Reason::X11Required));
     }
     // Hashed again after the reader, which held the file: what is installed is what was verified.
@@ -354,6 +354,7 @@ fn image_of(
         signature,
         key,
         electron: tree.electron.is_some(),
+        x11: tree.x11.is_some(),
         program: tree.program,
         args: tree.args,
         update_line: report.upd_info,
@@ -523,7 +524,7 @@ fn dry_install(
     if found.inspected.sha256 != request.sha256 {
         return Err(Failure::new(Reason::ChangedSince));
     }
-    if found.extracted.tree.x11.is_some() {
+    if found.extracted.tree.x11.is_some() && !env.takes_x11() {
         return Err(Failure::new(Reason::X11Required));
     }
     let name = found.inspected.name.clone();
@@ -1213,7 +1214,7 @@ impl Hub {
                     self.inspect(path)?;
                     known().ok_or_else(|| Failure::new(Reason::ChangedSince))?
                 };
-                if named.x11 {
+                if named.x11 && !env.takes_x11() {
                     return Err(Failure::new(Reason::X11Required));
                 }
                 let installed = app_of(env, &named.name)?.state_json().is_file();

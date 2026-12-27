@@ -140,6 +140,7 @@ impl Fx {
             search_path: String::new(),
             installations: Vec::new(),
             offered: calisto_core::profile::Offered::default(),
+            x11_programs: calisto_core::profile::boxspec::x11_programs(),
         };
         std::fs::create_dir_all(env.profiles_dir()).unwrap();
         std::fs::write(env.profile_path("obsidian"), "").unwrap();

@@ -317,6 +317,7 @@ mod tests {
             search_path: root.join("bin").to_string_lossy().into_owned(),
             installations: Vec::new(),
             offered: Offered::default(),
+            x11_programs: calisto_core::profile::boxspec::x11_programs(),
             home,
         }
     }

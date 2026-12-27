@@ -175,6 +175,8 @@ pub struct Image {
     /// The exported public key of a signed image, as `gpgv --keyring` takes it.
     pub key: Option<Vec<u8>>,
     pub electron: bool,
+    /// It needs X11.
+    pub x11: bool,
     /// The entry's program as a path inside the tree, `AppRun` or deeper.
     pub program: String,
     /// The entry's arguments, without field codes.
@@ -538,6 +540,7 @@ fn new_profile(ctx: &Context<'_>, name: &str, image: &Image, exec: Vec<String>) 
         name: name.to_owned(),
         electron: image.electron,
     });
+    profile.values.x11 = image.x11;
     profile
 }
 
@@ -571,6 +574,7 @@ fn stored(image: &Image, now: SystemTime) -> StoredVersion {
 fn describe(state: &mut State, image: &Image) {
     state.display.clone_from(&image.display);
     state.electron = image.electron;
+    state.x11 = image.x11;
     state.proposals.clone_from(&image.proposals);
     state.last_scan = image.scan.clone();
     state.last_failure = None;
@@ -698,6 +702,7 @@ pub fn install(
         versions: vec![stored(image, ctx.now)],
         update_line: image.update_line.clone(),
         electron: false,
+        x11: false,
         proposals: Vec::new(),
         last_check: None,
         last_scan: image.scan.clone(),
@@ -758,7 +763,8 @@ fn same_app(installed: &Installed, image: &Image) -> Result<(), Stop> {
     }
 }
 
-/// The profile and menu entry for `image`: the person's switches, paths and bus names stay. A profile
+/// The profile and menu entry for `image`: the person's switches, paths and bus names stay, but for `x11` when
+/// either version needs it. A profile
 /// broken by hand is left as it is.
 fn launcher_files(
     ctx: &Context<'_>,
@@ -782,6 +788,10 @@ fn launcher_files(
             new.exec = exec;
             if let Some(table) = &mut new.appimage {
                 table.electron = image.electron;
+            }
+            // Only a version that differs in this changes it: otherwise it is the person's choice.
+            if image.x11 || installed.state.x11 {
+                new.values.x11 = image.x11;
             }
             let write = new != old;
             (new, write)

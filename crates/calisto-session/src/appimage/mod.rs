@@ -21,6 +21,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use calisto_core::appimage::plan::Places;
 use calisto_core::fsutil::create_dir_mode;
 use calisto_core::profile::Offered;
+use calisto_core::profile::boxspec::{x11_programs, x11_ready};
 use calisto_core::{Config, Roots};
 use calisto_proto::Reason;
 
@@ -48,6 +49,8 @@ pub struct Tools {
     pub cacert: Option<PathBuf>,
     /// `https://api.github.com`, without a trailing slash.
     pub github_api: String,
+    /// What a profile's own X server needs.
+    pub x11: [PathBuf; 2],
 }
 
 /// Everything `AppImage` work needs from the system.
@@ -67,6 +70,11 @@ pub struct Env {
 }
 
 impl Env {
+    /// An application that needs X11 can be isolated: its own server can start.
+    pub(crate) fn takes_x11(&self) -> bool {
+        x11_ready(&self.tools.x11)
+    }
+
     /// The user's directories from the environment, boxes in their own units. `None` without them.
     #[must_use]
     pub fn discover(config: &Config, state_dir: &Path) -> Option<Env> {
@@ -91,6 +99,7 @@ impl Env {
                 units: true,
                 cacert: None,
                 github_api: "https://api.github.com".to_owned(),
+                x11: x11_programs(),
             },
             updates: config.appimage.updates,
         })
