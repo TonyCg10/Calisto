@@ -299,6 +299,7 @@ its release and is installed together with `calisto-session`.
 | F8 | Version 7 ([PROTOCOL-V7.md](PROTOCOL-V7.md)): areas `scans` and `quarantine`, requests `scan` and `scan_stop`, actions `quarantine_restore`, `quarantine_move`, `scan_allow_revoke`, `scan_path_add`, `scan_path_remove`, `overview.antivirus` |
 | F5-A | Version 8 ([PROTOCOL-V8.md](PROTOCOL-V8.md)): areas `profiles` and `profile_candidates`; actions to create, edit and remove a profile and to set the panic flag |
 | F5-B | Version 9 ([PROTOCOL-V9.md](PROTOCOL-V9.md)): area `appimages`; requests `appimage_inspect` and `appimage_check`; actions to install, update, roll back, remove, review a key, cancel and dismiss |
+| F5-C | Version 10 ([PROTOCOL-V10.md](PROTOCOL-V10.md)): request `handed` and action `handed_withdraw`: the files the document portal handed to a profile's application |
 
 An action's result will carry one status, in the vocabulary Celestina and
 Melibea already use: `applied`, `already`, `refused` (Calisto did not try),

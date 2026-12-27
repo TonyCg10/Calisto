@@ -41,7 +41,8 @@ may `read` are listed.
 
 - `id`: the portal's document id. `path`: the host path, lossy UTF-8.
 - `kind`: `file` or `folder`. `mode`: `rw` when the application may `write`, else `ro`.
-- `missing`: nothing is at `path` any more; `kind` is then `file`.
+- `missing`: nothing is at `path` any more; `kind` is then `file`. The service looks at the paths for at most 1 s: one
+  that hangs (a dead network mount), and those after it, are said to be a `file` that is there.
 - `items` are sorted by path, at most 256 and no more than fit in one message; `more` counts the rest.
 
 The list is read in every mode, `disabled` included. An unknown profile is answered with a `result` of status
@@ -55,16 +56,16 @@ is an `error` with code `unavailable`.
 {"version":10,"message":{"type":"result","status":"applied","dry_run":false,"undo_id":null,"warnings":[],"effects":[{"target":"handed","profile":"obsidian","path":"/home/u/Notas","mode":"rw"}]}}
 ```
 
-- `ids` is required: `null` is every document the application holds, read by the service at that moment; else 1 to
+- `ids` is required: `null` is every document the application may `read`, listed or counted in `more`, read by the service at that moment; else 1 to
   256 ids of 1 to 64 bytes `[A-Za-z0-9_-]`. It is the only action of its batch.
 - Only the profile's own documents are withdrawn: the application loses `read`, `write`, `grant-permissions` and
   `delete`, and other applications keep theirs. The document itself is not deleted. An id the application does
   not hold is skipped; when none is left the status is `already`.
-- One `handed` effect per document withdrawn. `dry_run` names them and withdraws nothing.
+- One `handed` effect per document withdrawn, as many as fit in one message. `dry_run` names them and withdraws nothing.
 - `undo_id` is `null`: the journal keeps a record that cannot be undone. The person hands the file over again
   from the application.
 - `failed` with reason `bus`: the portal refused or stopped answering; `effects` names only what was seen to be
-  gone afterwards. `failed` with reason `io`: the journal could not be written, and nothing was withdrawn.
+  gone afterwards, and none does not say that nothing was withdrawn. `failed` with reason `io`: the journal could not be written, and nothing was withdrawn.
 - A kill switch or `actions.enabled = false` refuses it with `disabled`. A portal that is absent or silent before
   anything was withdrawn is an `error` with code `unavailable`. An unknown profile is `invalid_target`.
 - A file the application already holds open stays readable through that descriptor until it closes it.

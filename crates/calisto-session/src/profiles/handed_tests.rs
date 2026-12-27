@@ -25,8 +25,12 @@ const WAIT: Duration = Duration::from_millis(500);
 struct State {
     docs: BTreeMap<String, (Vec<u8>, Apps)>,
     revoked: Vec<(String, String)>,
-    /// Ids whose revoke the portal answers with an error.
+    /// Ids whose revoke the portal refuses.
     stubborn: Vec<String>,
+    /// Ids whose revoke gets no answer.
+    unanswered: Vec<String>,
+    /// The portal lists nothing more once it has revoked something.
+    silent_after_revoke: bool,
     info_delay: Duration,
     infos: usize,
 }
@@ -73,6 +77,9 @@ impl Portal for Fake {
     fn list(&mut self, app_id: &str) -> Result<Vec<(String, Vec<u8>)>, Unavailable> {
         drop(self.mute.lock());
         let state = self.state.lock().unwrap();
+        if state.silent_after_revoke && !state.revoked.is_empty() {
+            return Err(Unavailable);
+        }
         Ok(state
             .docs
             .iter()
@@ -93,8 +100,11 @@ impl Portal for Fake {
 
     fn revoke(&mut self, id: &str, app_id: &str) -> Result<(), Unavailable> {
         let mut state = self.state.lock().unwrap();
-        if state.stubborn.iter().any(|s| s == id) {
+        if state.unanswered.iter().any(|s| s == id) {
             return Err(Unavailable);
+        }
+        if state.stubborn.iter().any(|s| s == id) {
+            return Ok(());
         }
         state.revoked.push((id.to_owned(), app_id.to_owned()));
         if let Some(doc) = state.docs.get_mut(id) {
@@ -363,6 +373,68 @@ fn one_that_stays_fails_and_the_effects_name_only_what_left() {
 }
 
 #[test]
+fn a_revoke_without_an_answer_keeps_its_record() {
+    let fx = Fx::new();
+    fx.two();
+    fx.fake.state.lock().unwrap().unanswered = vec!["folder".to_owned()];
+    let result = fx.withdraw(Some(&["folder"]), false);
+    assert_eq!(
+        (result.status, result.reason),
+        (ResultStatus::Failed, Some(Reason::Bus))
+    );
+    assert!(result.effects.is_empty());
+    assert_eq!(fx.journal().len(), 1);
+}
+
+#[test]
+fn unread_afterwards_nothing_is_claimed_and_the_record_stays() {
+    let fx = Fx::new();
+    fx.two();
+    fx.fake.state.lock().unwrap().silent_after_revoke = true;
+    let result = fx.withdraw(None, false);
+    assert_eq!(
+        (result.status, result.reason),
+        (ResultStatus::Failed, Some(Reason::Bus))
+    );
+    assert!(result.effects.is_empty());
+    assert_eq!(fx.fake.revoked().len(), 2);
+    assert_eq!(fx.journal().len(), 1);
+}
+
+/// As a folder on a network mount whose server is gone.
+#[test]
+fn a_path_that_hangs_stops_neither_the_listing_nor_the_withdrawal() {
+    let mut fx = Fx::new();
+    let (folder, _) = fx.two();
+    fx.fake.add("dead", b"/zz/dead", &[(APP, RW)]);
+    let (release, hang) = mpsc::channel::<()>();
+    fx.documents = Documents::start_looking(fx.fake.clone(), WAIT, move |path| {
+        if path.starts_with("/zz") {
+            let _ = hang.recv();
+        }
+        look_at(path)
+    })
+    .unwrap();
+    for first in [true, false] {
+        let begun = Instant::now();
+        let (items, _) = fx.read();
+        assert!(begun.elapsed() < 2 * LOOK_WAIT, "{:?}", begun.elapsed());
+        let find = |id: &str| items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!((find("dead").kind, find("dead").missing), UNSEEN);
+        // Paths looked at before the one that hangs keep their answer.
+        let known = find("folder").kind == HandedKind::Folder;
+        assert_eq!(known, first);
+        assert_eq!(find("folder").path, folder.to_string_lossy());
+    }
+    let result = fx.withdraw(None, false);
+    assert_eq!(
+        (result.status, result.effects.len()),
+        (ResultStatus::Applied, 3)
+    );
+    drop(release);
+}
+
+#[test]
 fn without_a_journal_nothing_is_withdrawn() {
     let fx = Fx::new();
     fx.two();
@@ -515,7 +587,7 @@ fn the_kill_switch_stops_the_withdrawal_at_the_socket() {
 }
 
 #[test]
-fn a_silent_portal_does_not_hold_the_action_lane() {
+fn a_silent_listing_does_not_hold_the_action_lane() {
     let fx = Fx::new();
     let slow = Documents::start(fx.fake.clone(), Duration::from_secs(5)).unwrap();
     let service = service(&fx, slow, "no-kill");
@@ -536,6 +608,38 @@ fn a_silent_portal_does_not_hold_the_action_lane() {
         drop(held);
         assert!(matches!(listing.join().unwrap(), Message::Handed { .. }));
     });
+}
+
+#[test]
+fn a_withdrawal_goes_alone_in_its_batch() {
+    let fx = Fx::new();
+    fx.two();
+    let service = service(&fx, fx.documents.clone(), "no-kill");
+    let withdraw = Action::HandedWithdraw {
+        name: "obsidian".to_owned(),
+        ids: None,
+    };
+    let remove = Action::ProfileRemove {
+        name: "obsidian".to_owned(),
+    };
+    for actions in [
+        vec![withdraw.clone(), withdraw.clone()],
+        vec![remove, withdraw],
+    ] {
+        let request = Request::Act {
+            dry_run: false,
+            actions,
+        };
+        let Message::Result(result) = ask_at(&service, 10, request) else {
+            panic!("result")
+        };
+        assert_eq!(
+            (result.status, result.reason),
+            (ResultStatus::Refused, Some(Reason::InvalidTarget))
+        );
+    }
+    assert!(fx.fake.revoked().is_empty());
+    assert!(fx.env.profile_path("obsidian").is_file());
 }
 
 /// `org.freedesktop.portal.Documents` as the real one answers, on a private peer connection.

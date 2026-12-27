@@ -373,11 +373,13 @@ change never reaches a running instance.
 - **Files.** An argument that is an existing local file or a `file://` URI
   goes into the document portal for the profile's id and is replaced by its
   path under `$XDG_RUNTIME_DIR/doc/`. The box gets that file only.
-- **What was handed over.** The document portal keeps what a person chose in its file chooser, or opened with the
-  application, until somebody takes it back (0.11.0; `calisto perfil ver` and `perfil retirar`, protocol v10). The
-  list is read on request, in every mode: the portal announces no change. Withdrawing follows the kill switch,
+- **What was handed over.** The document portal keeps what a person chose in its file chooser until somebody
+  takes it back, and what the person opened with the application for the session (0.11.0; `calisto perfil ver`
+  and `perfil retirar`, protocol v10). The list is read on request, in every mode: the portal announces no change. Withdrawing follows the kill switch,
   revokes the profile's application only and reads again to say what is gone; its journal record is not undoable
-  (D61). One thread asks the portal, with a 5 s deadline per question, so a silent one holds no action lane. A file
+  (D61). One thread asks the portal, with a 5 s deadline per question: a listing holds no action lane, a
+  withdrawal holds it for at most three questions. Another looks at the paths, so one on a dead network mount
+  cannot stop a withdrawal. A file
   the application already holds open stays readable until it closes it. Removing a profile withdraws nothing: the
   grants show again if a profile gets the same name.
 - **X11.** Not offered. An entry that forces X11 in `Exec`, or whose binary

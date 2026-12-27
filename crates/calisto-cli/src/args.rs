@@ -537,6 +537,10 @@ fn withdraw_of(rest: &[String]) -> Result<Command, ArgsError> {
     if !is_valid_profile_name(name) {
         return Err(ArgsError::UnexpectedArgument(name.clone()));
     }
+    // It would name the current directory: what an unset variable in a script gives.
+    if path.as_deref() == Some("") {
+        return Err(ArgsError::MissingValue("retirar"));
+    }
     Ok(Command::Profile(ProfileCommand::Withdraw {
         name: name.clone(),
         path,
@@ -1304,6 +1308,8 @@ mod tests {
         ] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }
+        let empty = ["perfil", "retirar", "mpv", ""].map(str::to_owned);
+        assert!(parse_args(empty.into_iter()).is_err());
         assert!(parse("perfil saltar a").is_err());
         assert_eq!(parse("panic").unwrap().command, Command::Panic { on: true });
         assert_eq!(

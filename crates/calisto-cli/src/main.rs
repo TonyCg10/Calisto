@@ -107,7 +107,8 @@ fn undo_ids(
                 Forward::Unknown(message) => return Err((lines, message.clone())),
             }
         }
-        if withdraws(&id, roots) {
+        // `--all` already leaves these out.
+        if target.is_some() && withdraws(&id, roots) {
             return Err((lines, copy::withdrawal_kept(&id)));
         }
         let result = calisto_core::undo_journal(&id, roots, portal, now);

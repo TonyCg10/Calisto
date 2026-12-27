@@ -391,7 +391,16 @@ impl Cmd<'_> {
                 ids,
             }],
         };
-        let result = match self.send(&request)? {
+        let answer = self.send(&request).map_err(|e| match e {
+            // The request may have arrived: the service can still withdraw it.
+            Stop::Client(ClientError::Io(_) | ClientError::Closed) => Stop::Say(format!(
+                "{}\n{}",
+                words::WITHDRAW_UNCONFIRMED,
+                words::look_again(name)
+            )),
+            other => other,
+        })?;
+        let result = match answer {
             Message::Result(result) => result,
             Message::Error(e) if e.code == ErrorCode::Unavailable => {
                 return Err(Stop::Say(words::HANDED_SILENT.to_owned()));

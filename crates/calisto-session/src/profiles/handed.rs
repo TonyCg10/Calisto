@@ -22,6 +22,9 @@ use super::ProfileEnv;
 pub(crate) const PORTAL_DEADLINE: Duration = Duration::from_secs(5);
 /// Questions waiting for the one thread that talks to the portal; past it the portal is not answering.
 const QUEUE: usize = 16;
+/// The longest a listing waits to know what is at its paths. One on a dead network mount never
+/// answers, and no deadline cuts a `stat`.
+const LOOK_WAIT: Duration = Duration::from_secs(1);
 /// Bytes of a message left for items or effects, past which the rest is only counted.
 const LIST_BYTES: usize = MAX_MESSAGE_BYTES - 4096;
 
@@ -43,6 +46,7 @@ pub(crate) trait Portal: Send {
     fn list(&mut self, app_id: &str) -> Result<Vec<(String, Vec<u8>)>, Unavailable>;
     /// `None` when the document is gone.
     fn info(&mut self, id: &str) -> Result<Option<Apps>, Unavailable>;
+    /// `Ok` when the portal answered, a refusal included; an error may still take effect later.
     fn revoke(&mut self, id: &str, app_id: &str) -> Result<(), Unavailable>;
 }
 
@@ -109,9 +113,16 @@ impl Portal for DocumentPortal {
     }
 
     fn revoke(&mut self, id: &str, app_id: &str) -> Result<(), Unavailable> {
-        self.call("RevokePermissions", &(id, app_id, &PERMISSIONS[..]))
-            .map(drop)
-            .map_err(|_| Unavailable)
+        match self.call("RevokePermissions", &(id, app_id, &PERMISSIONS[..])) {
+            Ok(_) => Ok(()),
+            // Any other error may be the bus speaking for a portal that never finished.
+            Err(zbus::Error::MethodError(name, ..))
+                if name.starts_with("org.freedesktop.portal.Error.") =>
+            {
+                Ok(())
+            }
+            Err(_) => Err(Unavailable),
+        }
     }
 }
 
@@ -123,14 +134,29 @@ fn in_time(deadline: Instant) -> Result<(), Unavailable> {
     }
 }
 
+/// A document the application may read, as the portal tells it: nothing here touches the path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    id: String,
+    /// The host path, without its final NUL.
+    path: Vec<u8>,
+    mode: PathMode,
+}
+
+impl Held {
+    fn shown_path(&self) -> String {
+        String::from_utf8_lossy(&self.path).into_owned()
+    }
+}
+
 /// Every document `app_id` may read, sorted by path.
 fn collect(
     portal: &mut dyn Portal,
     app_id: &str,
     deadline: Instant,
-) -> Result<Vec<HandedItem>, Unavailable> {
+) -> Result<Vec<Held>, Unavailable> {
     in_time(deadline)?;
-    let mut items = Vec::new();
+    let mut all = Vec::new();
     for (id, mut path) in portal.list(app_id)? {
         in_time(deadline)?;
         let Some(apps) = portal.info(&id)? else {
@@ -150,21 +176,27 @@ fn collect(
         while path.last() == Some(&0) {
             path.pop();
         }
-        let found = std::fs::metadata(Path::new(OsStr::from_bytes(&path)));
-        items.push(HandedItem {
-            id,
-            path: String::from_utf8_lossy(&path).into_owned(),
-            kind: if found.as_ref().is_ok_and(std::fs::Metadata::is_dir) {
-                HandedKind::Folder
-            } else {
-                HandedKind::File
-            },
-            mode,
-            missing: found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-        });
+        all.push(Held { id, path, mode });
     }
-    items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
-    Ok(items)
+    all.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
+    Ok(all)
+}
+
+/// What is at a path: its kind, and whether nothing is.
+type Look = (HandedKind, bool);
+/// What is said of a path nobody could look at in time.
+const UNSEEN: Look = (HandedKind::File, false);
+
+fn look_at(path: &Path) -> Look {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_dir() => (HandedKind::Folder, false),
+        Ok(_) => (HandedKind::File, false),
+        Err(e) => (
+            HandedKind::File,
+            matches!(e.kind(), NotFound | NotADirectory),
+        ),
+    }
 }
 
 /// How many of `list` fit in one message.
@@ -178,28 +210,31 @@ fn fitting<T: Serialize>(list: &[T]) -> usize {
         .count()
 }
 
-/// The items one answer lists and how many it leaves out.
-fn cut(mut items: Vec<HandedItem>) -> (Vec<HandedItem>, u32) {
-    let all = items.len();
-    items.truncate(MAX_HANDED);
-    items.truncate(fitting(&items));
-    let more = u32::try_from(all - items.len()).unwrap_or(u32::MAX);
-    (items, more)
-}
-
 type Job = Box<dyn FnOnce(&mut dyn Portal) + Send>;
+/// Paths to look at, until when, and where each look goes.
+type Looks = (Vec<Vec<u8>>, Instant, mpsc::Sender<Look>);
 
 /// The one thread that talks to the portal, so a silent one holds no more than this thread, its
-/// connection and [`QUEUE`] questions, and every caller gets an answer within the deadline.
+/// connection and [`QUEUE`] questions, and every caller gets an answer within the deadline. A second
+/// thread looks at the paths: one that hangs there stops neither the listing nor a withdrawal.
 #[derive(Clone)]
 pub(crate) struct Documents {
     jobs: SyncSender<Job>,
+    looks: SyncSender<Looks>,
     wait: Duration,
 }
 
 impl Documents {
     /// `None` when the thread cannot start.
-    pub(crate) fn start(mut portal: impl Portal + 'static, wait: Duration) -> Option<Documents> {
+    pub(crate) fn start(portal: impl Portal + 'static, wait: Duration) -> Option<Documents> {
+        Documents::start_looking(portal, wait, look_at)
+    }
+
+    fn start_looking(
+        mut portal: impl Portal + 'static,
+        wait: Duration,
+        look: impl Fn(&Path) -> Look + Send + 'static,
+    ) -> Option<Documents> {
         let (jobs, queue) = mpsc::sync_channel::<Job>(QUEUE);
         thread::Builder::new()
             .name("calisto-documents".to_owned())
@@ -209,7 +244,24 @@ impl Documents {
                 }
             })
             .ok()?;
-        Some(Documents { jobs, wait })
+        let (looks, paths) = mpsc::sync_channel::<Looks>(QUEUE);
+        thread::Builder::new()
+            .name("calisto-handed-paths".to_owned())
+            .spawn(move || {
+                for (paths, deadline, seen) in paths {
+                    for path in paths {
+                        if in_time(deadline).is_err()
+                            || seen
+                                .send(look(Path::new(OsStr::from_bytes(&path))))
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Documents { jobs, looks, wait })
     }
 
     fn ask<T: Send + 'static>(
@@ -227,26 +279,64 @@ impl Documents {
         answer.recv_timeout(self.wait).map_err(|_| Unavailable)?
     }
 
-    fn all(&self, app_id: &str) -> Result<Vec<HandedItem>, Unavailable> {
+    fn all(&self, app_id: &str) -> Result<Vec<Held>, Unavailable> {
         let app_id = app_id.to_owned();
         self.ask(move |portal, deadline| collect(portal, &app_id, deadline))
     }
 
     /// What `app_id` may read: the listed items and the count of the rest.
     pub(crate) fn read(&self, app_id: &str) -> Result<(Vec<HandedItem>, u32), Unavailable> {
-        self.all(app_id).map(cut)
+        let mut held = self.all(app_id)?;
+        let all = held.len();
+        held.truncate(MAX_HANDED);
+        let looks = self.look(&held);
+        let mut items: Vec<HandedItem> = held
+            .into_iter()
+            .zip(looks)
+            .map(|(held, (kind, missing))| HandedItem {
+                path: held.shown_path(),
+                id: held.id,
+                kind,
+                mode: held.mode,
+                missing,
+            })
+            .collect();
+        items.truncate(fitting(&items));
+        let more = u32::try_from(all - items.len()).unwrap_or(u32::MAX);
+        Ok((items, more))
     }
 
-    /// Tries every id until the deadline; only reading again says what is gone.
-    fn revoke(&self, app_id: &str, ids: Vec<String>) {
+    /// What is at each path, [`UNSEEN`] from the first one that takes too long.
+    fn look(&self, held: &[Held]) -> Vec<Look> {
+        let deadline = Instant::now() + LOOK_WAIT;
+        let (seen, looks) = mpsc::channel();
+        let paths = held.iter().map(|held| held.path.clone()).collect();
+        let mut out = Vec::with_capacity(held.len());
+        if self.looks.try_send((paths, deadline, seen)).is_ok() {
+            while out.len() < held.len()
+                && let Ok(look) =
+                    looks.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                out.push(look);
+            }
+        }
+        out.resize(held.len(), UNSEEN);
+        out
+    }
+
+    /// Tries every id until the deadline; only reading again says what is gone. Whether the portal
+    /// answered all of them: one it did not may still be withdrawn later.
+    fn revoke(&self, app_id: &str, ids: Vec<String>) -> bool {
         let app_id = app_id.to_owned();
-        let _ = self.ask(move |portal, deadline| {
+        self.ask(move |portal, deadline| {
+            let mut answered = true;
             for id in ids {
                 in_time(deadline)?;
-                let _ = portal.revoke(&id, &app_id);
+                answered &= portal.revoke(&id, &app_id).is_ok();
             }
-            Ok(())
-        });
+            Ok(answered)
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -323,9 +413,9 @@ pub(crate) fn withdraw(
         let asked: HashSet<&String> = ids.iter().collect();
         targets.retain(|item| asked.contains(&item.id));
     }
-    let effect = |item: &HandedItem| Effect::Handed {
+    let effect = |item: &Held| Effect::Handed {
         profile: name.clone(),
-        path: item.path.clone(),
+        path: item.shown_path(),
         mode: item.mode,
     };
     if targets.is_empty() || dry_run {
@@ -344,7 +434,7 @@ pub(crate) fn withdraw(
         Ok(id) => id,
         Err(reason) => return failure(ResultStatus::Failed, reason),
     };
-    documents.revoke(
+    let answered = documents.revoke(
         &app_id,
         targets.iter().map(|item| item.id.clone()).collect(),
     );
@@ -359,7 +449,7 @@ pub(crate) fn withdraw(
         .map(effect)
         .collect();
     let complete = gone.len() == targets.len();
-    if gone.is_empty() {
+    if gone.is_empty() && answered {
         calisto_core::discard_withdrawal(roots, &record);
     }
     let mut done = result(ResultStatus::Applied, false, gone);
